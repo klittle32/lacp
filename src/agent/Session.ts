@@ -72,6 +72,8 @@ export interface Session {
   readonly ownMessages: Set<string>
   /** Runs of turns lacp ended itself; their late frames are ignored (a cancellation's fibers). */
   readonly abandonedRuns: Set<string>
+  /** The unrecognized Letta frame and delta types already logged, so each is logged once (frame fiber). */
+  readonly unrecognized: Set<string>
   /**
    * Background subagents that will report back (not silent): running in
    * Letta's last snapshot, not yet reported (frame fiber).
@@ -176,6 +178,7 @@ export const makeSession = Effect.fnUntraced(function*(input: SessionInput) {
     commands: input.commands,
     ownMessages: new Set(),
     abandonedRuns: new Set(),
+    unrecognized: new Set(),
     backgroundSubagents: new Set(),
     queuedNotifications: 0,
     mcpServers: input.mcpServers,

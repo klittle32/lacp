@@ -1,0 +1,210 @@
+/**
+ * `scripts/frame-fixtures.ts`: a trace log becomes frames with their structure,
+ * types and ids, and without the text, tool payloads, paths and secrets.
+ * `fixtures/letta-trace.txt` is a log as lacp writes it at trace level.
+ */
+import { NodeServices } from "@effect/platform-node"
+import { assert, describe, it } from "@effect/vitest"
+import { Array as Arr, Effect, FileSystem, Option, Path, pipe, Schema, String as Str } from "effect"
+import {
+  type CapturedFrame,
+  captureFrames,
+  parseTraceLine,
+  PATH,
+  sanitizeFrame,
+  SECRET,
+  TEXT
+} from "../scripts/frame-fixtures.ts"
+import { idle, setupV2, text } from "./helpers/AcpClient.ts"
+import * as Fake from "./helpers/FakeLetta.ts"
+
+const Json = Schema.fromJsonString(Schema.Unknown)
+
+const capturedLog = Effect.gen(function*() {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const file = yield* path.fromFileUrl(new URL("./fixtures/letta-trace.txt", import.meta.url))
+  const log = yield* fs.readFileString(file)
+  // The frames are `unknown`; the tests read into them freely.
+  const frames: ReadonlyArray<{ readonly direction: string; readonly frame: any }> = captureFrames(log)
+  return { log, frames }
+}).pipe(Effect.provide(NodeServices.layer))
+
+/** What the fixture log holds that must not survive. */
+const PRIVATE = [
+  "rocket",
+  "Ada",
+  "/Users",
+  "sk-fixture",
+  "Bearer",
+  "thrust",
+  "quiet",
+  "manifest",
+  "classified",
+  "satellite",
+  "balloon",
+  "countdown",
+  "launch",
+  "notes.md",
+  "private note",
+  "persona",
+  "fuel",
+  "Toggle",
+  "overwrite",
+  "lacp"
+]
+
+describe("frame fixtures", () => {
+  it.effect("reads the frames of a trace log in order and skips every other line", () =>
+    Effect.gen(function*() {
+      const { frames, log } = yield* capturedLog
+      assert.strictEqual(Str.split(log, "\n").length, 20)
+      assert.deepStrictEqual(Arr.map(frames, (f) => `${f.direction} ${f.frame.type}`), [
+        "sent runtime_start",
+        "received runtime_start_response",
+        "received update_device_status",
+        "sent input",
+        "received input_response",
+        "received update_loop_status",
+        "received stream_delta",
+        "received stream_delta",
+        "received stream_delta",
+        "received stream_delta",
+        "received control_request",
+        "sent input",
+        "received stream_delta",
+        "received update_memory_sync",
+        "received stream_delta",
+        "received turn_finished"
+      ])
+      assert.deepStrictEqual(
+        parseTraceLine("timestamp=2026-12-01T10:00:00.000Z level=DEBUG fiber=#2 message=\"Letta accepted the prompt\""),
+        Option.none()
+      )
+      assert.deepStrictEqual(
+        parseTraceLine("timestamp=2026-12-01T10:00:00.000Z level=TRACE fiber=#2 message=\"letta <-\" message=[] x=1"),
+        Option.some<CapturedFrame>({ direction: "received", frame: [] })
+      )
+    }))
+
+  it.effect("removes text, tool payloads, paths and secrets", () =>
+    Effect.gen(function*() {
+      const { frames, log } = yield* capturedLog
+      const fixture = yield* Schema.encodeEffect(Json)(frames)
+      for (const word of PRIVATE) {
+        assert.isTrue(Str.includes(log, word), `the log holds ${word}`)
+        assert.isFalse(Str.includes(fixture, word), `the fixture holds ${word}`)
+      }
+
+      const deltas = pipe(
+        frames,
+        Arr.filter((f) => f.frame.type === "stream_delta"),
+        Arr.map((f) => f.frame.delta)
+      )
+      assert.deepStrictEqual(deltas[0], { message_type: "user_message", id: "u-1", otid: "msg-1", content: TEXT })
+      assert.strictEqual(deltas[1].reasoning, TEXT)
+      assert.deepStrictEqual(deltas[2].content, [{ type: "text", text: TEXT }])
+      assert.deepStrictEqual(deltas[4], {
+        message_type: "tool_return_message",
+        id: "t-2",
+        run_id: "run-1",
+        tool_call_id: "call-1",
+        status: "success",
+        tool_return: SECRET,
+        stdout: [TEXT, PATH],
+        stderr: []
+      })
+
+      // Tool arguments are JSON in a string: the shape stays, the values and a path used as a key go.
+      assert.strictEqual(deltas[3].tool_call.name, "Bash")
+      assert.deepStrictEqual(yield* Schema.decodeUnknownEffect(Json)(deltas[3].tool_call.arguments), {
+        command: SECRET,
+        cwd: PATH,
+        env: { API_TOKEN: SECRET },
+        "<key-3>": TEXT
+      })
+
+      const request = frames[10]?.frame.request
+      assert.deepStrictEqual(request.input, { file_path: PATH, content: TEXT, type: TEXT })
+      assert.deepStrictEqual(request.permission_suggestions, [{ id: "allow-write", text: TEXT }])
+      assert.strictEqual(request.blocked_path, PATH)
+      assert.strictEqual(request.diffs[0].fileName, PATH)
+      assert.deepStrictEqual(request.diffs[0].hunks[0].lines, [
+        { type: "remove", content: TEXT },
+        { type: "add", content: TEXT }
+      ])
+
+      const prompt = frames[3]?.frame.payload.messages[0]
+      assert.deepStrictEqual(prompt, {
+        role: "user",
+        content: [{ type: "text", text: TEXT }],
+        client_message_id: "msg-1"
+      })
+      assert.strictEqual(frames[0]?.frame.cwd, PATH)
+    }))
+
+  it.effect("keeps structure, types, statuses and ids, and redacts a field it does not know", () =>
+    Effect.gen(function*() {
+      const { frames } = yield* capturedLog
+      assert.deepStrictEqual(frames[5]?.frame, {
+        type: "update_loop_status",
+        runtime: { agent_id: "agent-7f3a", conversation_id: "conv-91bc" },
+        event_seq: 1,
+        emitted_at: "2026-12-01T10:00:00.000Z",
+        idempotency_key: "k-1",
+        loop_status: { status: "PROCESSING_API_RESPONSE", active_run_ids: ["run-1"] }
+      })
+      assert.deepStrictEqual(frames[15]?.frame.usage, { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 })
+      assert.strictEqual(frames[1]?.frame.agent.model, "anthropic/claude-sonnet-4-5")
+
+      // A frame type lacp does not know: unknown fields and unknown containers are redacted by default.
+      const unknown = frames[13]?.frame
+      assert.strictEqual(unknown.type, "update_memory_sync")
+      assert.strictEqual(unknown.status, "syncing")
+      assert.strictEqual(unknown.access_token, SECRET)
+      assert.strictEqual(unknown.note, TEXT)
+      assert.deepStrictEqual(unknown.blocks, [{ id: TEXT, label: TEXT, value: TEXT }])
+      assert.strictEqual(unknown.attempts, 2)
+    }))
+
+  it("does not keep a value under an allowed key that is not an identifier", () => {
+    assert.deepStrictEqual(
+      sanitizeFrame({
+        type: "x",
+        status: "it failed while reading the diary",
+        run_id: "sk-fixture-not-a-real-key-0000000000",
+        tool_name: "/Users/ada/bin/tool",
+        api_key: 12345,
+        stop_reason: "max_tokens",
+        delta: { id: "ok-1", input: { id: "diary" } }
+      }),
+      {
+        type: "x",
+        status: TEXT,
+        run_id: SECRET,
+        tool_name: PATH,
+        api_key: SECRET,
+        stop_reason: "max_tokens",
+        delta: { id: "ok-1", input: { id: TEXT } }
+      }
+    )
+  })
+
+  it.live("replays through FakeLetta", () =>
+    Effect.gen(function*() {
+      const { frames } = yield* capturedLog
+      const fake = yield* Fake.make
+      const { client, sessionId } = yield* setupV2(fake)
+      yield* client.request("session/prompt", { sessionId, prompt: text("hello") })
+      const conversation = yield* fake.conversation
+      for (const captured of frames) {
+        if (captured.direction === "received") yield* fake.emit(Fake.captured(conversation, captured.frame))
+      }
+      yield* client.update(idle)
+      const updates = yield* client.updates
+      const said = Arr.findFirst(updates, (u) => u.sessionUpdate === "agent_message_chunk")
+      assert.strictEqual(Option.getOrThrow(said).content.text, TEXT)
+      assert.isTrue(Arr.some(updates, (u) => u.sessionUpdate === "agent_thought_chunk"))
+      assert.isTrue(Arr.some(updates, (u) => u.sessionUpdate === "tool_call_update" && u.toolCallId === "call-1"))
+    }))
+})

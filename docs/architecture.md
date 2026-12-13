@@ -155,6 +155,11 @@ message) and the time since the turn began: accepted or queued, first output, ap
 background work, cancellation, and the end with its stop reason. The end is logged at info, the steps at debug.
 Prompts and tool input are never logged.
 
+A frame or stream delta that does not decode is dropped, and logged at debug once per type per session
+(`noteUnrecognized` in `Frames.ts`): `Dropped a Letta frame of the unrecognized type "…" (keys: …)`. The line names
+the type and its top-level keys and no value. It says whether the type is new to lacp or a known type whose payload
+did not decode. [Capturing frames](development/capturing-frames.md) turns such frames into test fixtures.
+
 ## The Letta connection
 
 `LettaAppServer` owns one connection at a time. The first use resolves the host's `letta` (`LettaExecutable`).

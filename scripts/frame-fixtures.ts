@@ -1,0 +1,207 @@
+/**
+ * Turns an lacp trace log into sanitized Letta frames for test fixtures.
+ *
+ * At trace level lacp logs every App Server frame it receives (`letta <-`) and
+ * every command it sends (`letta ->`). Those lines hold prompts, tool input
+ * and output, file paths and sometimes credentials. {@link captureFrames}
+ * reads them back and keeps only what a fixture needs: the structure, the
+ * frame and message types, the statuses and the ids.
+ *
+ * The sanitizer is an allow-list. A string survives only when its key is in
+ * {@link KEPT} (or ends in `id`, `ids` or `_at`), every object above it is a
+ * known protocol container ({@link STRUCTURE}), and the value itself looks
+ * like an identifier. Anything else, including a field Letta adds tomorrow,
+ * becomes a placeholder.
+ */
+import { Array as Arr, Option, pipe, Predicate, Record as Rec, Schema, String as Str } from "effect"
+
+/** One frame from a trace log: `received` from Letta (`letta <-`) or `sent` to it (`letta ->`). */
+export interface CapturedFrame {
+  readonly direction: "received" | "sent"
+  readonly frame: unknown
+}
+
+/** Stands in for text: prompts, messages, tool input and output, descriptions. */
+export const TEXT = "<redacted>"
+/** Stands in for a file path. */
+export const PATH = "/redacted/path"
+/** Stands in for anything credential-like. */
+export const SECRET = "<secret>"
+
+/** Keys whose string values are kept verbatim (inside known containers, when the value looks like an identifier). */
+const KEPT: ReadonlySet<string> = new Set([
+  "type",
+  "message_type",
+  "subtype",
+  "kind",
+  "role",
+  "mode",
+  "status",
+  "stop_reason",
+  "disposition",
+  "behavior",
+  "event_type",
+  "backend",
+  "otid",
+  "tool_name",
+  "idempotency_key",
+  "date",
+  "model",
+  "handle",
+  "model_handle",
+  "provider_type",
+  "reasoning_effort",
+  "effort",
+  "letta_code_version",
+  "current_permission_mode",
+  "media_type",
+  "mimeType",
+  "supported_commands",
+  "applied_to"
+])
+
+/** Keys kept only under one parent: a tool's name is structure, an agent's or a skill's name is not. */
+const KEPT_UNDER: ReadonlySet<string> = new Set(["tool_call.name", "tool_calls.name"])
+
+/**
+ * Protocol containers: an object under one of these keys may hold kept fields.
+ * An object under any other key (a tool's `input`, a request `body`) is
+ * opaque: its shape is kept and every string in it is replaced.
+ */
+const STRUCTURE: ReadonlySet<string> = new Set([
+  "runtime",
+  "runtimes",
+  "delta",
+  "device_status",
+  "loop_status",
+  "request",
+  "payload",
+  "decision",
+  "tool_call",
+  "tool_calls",
+  "subagents",
+  "queue",
+  "removed",
+  "usage",
+  "agent",
+  "conversation",
+  "conversations",
+  "messages",
+  "entries",
+  "model_settings",
+  "llm_config",
+  "reasoning",
+  "event_data",
+  "mod_commands",
+  "current_available_skills",
+  "permission_suggestions",
+  "created",
+  "capabilities",
+  "diffs",
+  "hunks",
+  "lines",
+  "content",
+  "source",
+  "result",
+  "updates",
+  "external_tools",
+  "tools",
+  "client_info",
+  "create_conversation"
+])
+
+const ID_KEY = /(?:^|_)ids?$/
+const TIMESTAMP_KEY = /_at$/
+/** A key that names a credential (`token`, but not the `prompt_tokens` counts). */
+const CREDENTIAL_KEY = /pass(?:word|phrase)|secret|token(?!s)|api[_-]?key|authori[sz]ation|credential|cookie|bearer/i
+/** A value shaped like a credential, whatever its key. */
+const CREDENTIAL_VALUE =
+  /(?:^|[^A-Za-z0-9])(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|xox[abprs]-|AKIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{8,}\.|Bearer\s|-----BEGIN/
+const PATH_VALUE = /^(?:~|\.{1,2})?[/\\]|^[A-Za-z]:[/\\]|^file:/
+/** What a kept value may look like: an identifier, an enum member, a timestamp or a model handle. */
+const IDENTIFIER_VALUE = /^[\w.:@/+-]{0,128}$/
+/** A key that is safe to keep as an object's key; a path or a sentence used as a key is not. */
+const PLAIN_KEY = /^[\w.:-]{1,64}$/
+
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+const decodeJsonString = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.String))
+const encodeJson = Schema.encodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+
+const keptKey = (parent: string, key: string) =>
+  KEPT.has(key) || ID_KEY.test(key) || TIMESTAMP_KEY.test(key) || KEPT_UNDER.has(`${parent}.${key}`)
+
+/** The placeholder for a string that is not kept; JSON carried in a string (tool arguments) keeps its shape. */
+const redact = (key: string, value: string): string => {
+  if (value === "") return value
+  if (CREDENTIAL_KEY.test(key)) return SECRET
+  return pipe(
+    decodeJson(value),
+    Option.filter(Predicate.isObjectOrArray),
+    Option.flatMap((json) => encodeJson(sanitize(json, key, key, false))),
+    Option.getOrElse(() => CREDENTIAL_VALUE.test(value) ? SECRET : PATH_VALUE.test(value) ? PATH : TEXT)
+  )
+}
+
+const sanitizeString = (parent: string, key: string, value: string, structural: boolean): string =>
+  structural && keptKey(parent, key) && !CREDENTIAL_KEY.test(key) && !CREDENTIAL_VALUE.test(value) &&
+    !PATH_VALUE.test(value) && IDENTIFIER_VALUE.test(value)
+    ? value
+    : redact(key, value)
+
+/**
+ * Sanitizes the value at `key` inside the object at `parent`. `structural` is
+ * true while every object above is a protocol container; an array stands for
+ * its items.
+ */
+const sanitize = (value: unknown, parent: string, key: string, structural: boolean): unknown => {
+  if (Predicate.isString(value)) return sanitizeString(parent, key, value, structural)
+  if (Arr.isArray(value)) return Arr.map(value, (item) => sanitize(item, parent, key, structural))
+  if (Predicate.isObject(value)) return sanitizeObject(value, key, structural && STRUCTURE.has(key))
+  // Numbers and booleans carry no text; under a credential key they go all the same.
+  return Predicate.isNotNullish(value) && CREDENTIAL_KEY.test(key) ? SECRET : value
+}
+
+const sanitizeObject = (record: { readonly [key: string]: unknown }, key: string, structural: boolean): unknown =>
+  pipe(
+    Rec.toEntries(record),
+    Arr.map(([child, value], index): [string, unknown] => [
+      PLAIN_KEY.test(child) ? child : `<key-${index}>`,
+      sanitize(value, key, child, structural)
+    ]),
+    Rec.fromEntries
+  )
+
+/** Sanitizes one frame or command: see the module comment for what survives. */
+export const sanitizeFrame = (frame: unknown): unknown =>
+  Predicate.isObject(frame) ? sanitizeObject(frame, "", true) : sanitize(frame, "", "", false)
+
+const TRACE = /(?:^| )message="letta (<-|->)" message=/
+const BARE_WORD = /^\S*/
+
+/** The logfmt value at the start of `text`: a JSON-quoted string, or a bare word. */
+const logfmtValue = (text: string): Option.Option<string> => {
+  if (!Str.startsWith(text, "\"")) return Option.fromNullishOr(BARE_WORD.exec(text)?.[0])
+  let end = 1
+  while (end < text.length && text[end] !== "\"") end += text[end] === "\\" ? 2 : 1
+  return decodeJsonString(Str.slice(text, 0, end + 1))
+}
+
+/** Reads the frame a trace line logged; any other log line is `None`. */
+export const parseTraceLine = (line: string): Option.Option<CapturedFrame> => {
+  const match = TRACE.exec(line)
+  if (match === null) return Option.none()
+  return pipe(
+    logfmtValue(Str.slice(line, match.index + match[0].length)),
+    Option.flatMap(decodeJson),
+    Option.map((frame): CapturedFrame => ({ direction: match[1] === "<-" ? "received" : "sent", frame }))
+  )
+}
+
+/** Every frame in a trace log, in order and sanitized. */
+export const captureFrames = (log: string): ReadonlyArray<CapturedFrame> =>
+  pipe(
+    Str.split(log, "\n"),
+    Arr.map(parseTraceLine),
+    Arr.getSomes,
+    Arr.map((captured): CapturedFrame => ({ direction: captured.direction, frame: sanitizeFrame(captured.frame) }))
+  )

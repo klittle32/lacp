@@ -6,7 +6,7 @@
  * (unknown keys are ignored) because Letta Code ships very frequently and the
  * protocol describes itself as alpha.
  */
-import { Schema } from "effect"
+import { Array as Arr, Option, Order, Record as Rec, Schema } from "effect"
 import { opt, optNull } from "../SchemaUtil.ts"
 
 export const SUPPORTED_PROTOCOL_VERSION = 1
@@ -454,6 +454,11 @@ export const RuntimeFrame = Schema.Union([
 ])
 export type RuntimeFrame = typeof RuntimeFrame.Type
 
+/** Every `type` {@link RuntimeFrame} decodes: a frame of another type is one lacp does not know. */
+export const RUNTIME_FRAME_TYPES: ReadonlySet<string> = new Set(
+  Arr.map(RuntimeFrame.members, (member) => member.fields.type.literal)
+)
+
 // --- stream_delta payloads (`delta.message_type`) ---
 
 export const TextPart = Schema.Struct({ type: Schema.Literal("text"), text: Schema.String })
@@ -582,3 +587,23 @@ export const Delta = Schema.Union([
   UsageDelta
 ])
 export type Delta = typeof Delta.Type
+
+/** Every `message_type` {@link Delta} decodes: a delta of another type is one lacp does not know. */
+export const DELTA_MESSAGE_TYPES: ReadonlySet<string> = new Set(
+  Arr.flatMap(Delta.members, (member): ReadonlyArray<string> => {
+    const type = member.fields.message_type
+    return "literals" in type ? type.literals : [type.literal]
+  })
+)
+
+const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
+
+/**
+ * The top-level key names of a frame or delta, sorted, for the log. Key names
+ * are protocol field names; the values (prompts, tool input) are never read.
+ */
+export const topLevelKeys = (value: unknown): ReadonlyArray<string> =>
+  Option.match(decodeRecord(value), {
+    onNone: () => [],
+    onSome: (record) => Arr.sort(Rec.keys(record), Order.String)
+  })
