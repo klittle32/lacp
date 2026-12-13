@@ -466,29 +466,45 @@ describe("ACP v2 sessions", () => {
       const conversation = yield* fake.conversation
       assert.isString(reply.result.messageId)
       yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "running")
+      const beforeReply = yield* client.updates
+      const echoAt = Arr.findFirstIndex(beforeReply, (u) => u.sessionUpdate === "user_message")
+      const runningAt = Arr.findFirstIndex(
+        beforeReply,
+        (u) => u.sessionUpdate === "state_update" && u.state === "running"
+      )
+      assert.ok(Option.isSome(echoAt))
+      assert.ok(Option.isSome(runningAt))
+      if (Option.isSome(echoAt) && Option.isSome(runningAt)) {
+        assert.ok(echoAt.value < runningAt.value)
+        const echo = beforeReply[echoAt.value]
+        assert.strictEqual(echo.messageId, reply.result.messageId)
+        assert.deepStrictEqual(echo.content, text("hello"))
+      }
       yield* fake.emit(
         Fake.delta(conversation, { message_type: "assistant_message", id: "a", otid: "o", content: "hi" })
       )
       yield* fake.emit(Fake.turnFinished(conversation))
       const idle = yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "idle")
       assert.deepStrictEqual(idle, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" })
-      // Prompts are not echoed by default: T3 Code would show the echo as a second message.
-      assert.notInclude(Arr.map(yield* client.updates, (u) => u.sessionUpdate), "user_message")
     }))
 
-  it.live("echoes prompts as user_message with --echo-prompts", () =>
+  it.live("omits the prompt echo when echoPrompts is false", () =>
     Effect.gen(function*() {
       const fake = yield* Fake.make
-      const client = yield* start(fake, { echoPrompts: true })
+      const client = yield* start(fake, { echoPrompts: false })
       yield* client.request("initialize", initializeHybrid)
       const created = yield* client.request("session/new", { cwd: "/work" })
-      const reply = yield* client.request("session/prompt", {
+      yield* client.request("session/prompt", {
         sessionId: created.result.sessionId,
         prompt: text("hello")
       })
-      const echo = yield* client.update((u) => u.sessionUpdate === "user_message")
-      assert.strictEqual(echo.messageId, reply.result.messageId)
-      assert.deepStrictEqual(echo.content, text("hello"))
+      const conversation = yield* fake.conversation
+      yield* fake.emit(
+        Fake.delta(conversation, { message_type: "assistant_message", id: "a", otid: "o", content: "hi" })
+      )
+      yield* fake.emit(Fake.turnFinished(conversation))
+      yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "idle")
+      assert.notInclude(Arr.map(yield* client.updates, (u) => u.sessionUpdate), "user_message")
     }))
 
   it.live("reports errors after insertion as idle with stopReason error", () =>
