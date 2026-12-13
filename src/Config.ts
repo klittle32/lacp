@@ -61,9 +61,8 @@ export interface LacpConfigShape {
   /** How long a turn whose background work finished waits for the follow-up turn to start. */
   readonly backgroundGrace: Duration.Duration
   /**
-   * ACP v2: send each prompt back to the client as a `user_message`. Off by
-   * default: T3 Code renders the echo as a second message, including the
-   * instructions it adds to prompts.
+   * ACP v2 sends each prompt back to the client as a `user_message`. On by
+   * default. T3 Nightly finishes the turn from that update.
    */
   readonly echoPrompts: boolean
   readonly startupTimeout: Duration.Duration
@@ -83,7 +82,7 @@ export class LacpConfig extends Context.Service<LacpConfig, LacpConfigShape>()("
     cancelGrace: Duration.seconds(15),
     waitForBackground: true,
     backgroundGrace: Duration.seconds(20),
-    echoPrompts: false,
+    echoPrompts: true,
     startupTimeout: Duration.seconds(60)
   }
 

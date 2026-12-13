@@ -327,6 +327,8 @@ const startThread = (page: Page, base: string, prompt: string) => {
           timeout: 120_000
         })
     )
+    // This nightly leaves the model picker open over the composer.
+    yield* ui(step, () => page.keyboard.press("Escape"))
     yield* ui(step, () => page.locator("[data-testid=\"composer-editor\"]").first().click())
     yield* ui(step, () => page.keyboard.type(prompt))
     yield* ui(step, () => page.keyboard.press("Enter"))
