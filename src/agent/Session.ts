@@ -5,13 +5,14 @@
  * below says which (see {@link Session}). `Agent.ts` opens and operates
  * sessions; `Frames.ts` handles their runtime's frames.
  */
-import { Deferred, Effect, FiberHandle, FiberSet, Option, type Path, Scope, Semaphore, Stream } from "effect"
+import { Deferred, Effect, FiberHandle, Option, type Path, Scope, Semaphore, Stream } from "effect"
 import type { Command } from "../domain/Events.ts"
 import type { LettaConnection } from "../letta/AppServer.ts"
 import { RuntimeExternalToolsUpdateResponse, type RuntimeScope } from "../letta/Protocol.ts"
 import * as Translator from "../letta/Translator.ts"
 import type * as Bridge from "../mcp/Bridge.ts"
 import type { McpServerConfig } from "../mcp/Config.ts"
+import * as Operations from "./Operations.ts"
 import type { SessionSettings, Target } from "./Settings.ts"
 import type * as Turn from "./Turn.ts"
 
@@ -35,7 +36,14 @@ export interface Attachment {
  *   frame fiber, the held turn's grace fiber, a cancellation's fibers, the
  *   connection watch, a slash command's fiber, or a request fiber (cancel,
  *   close);
- * - the _permission fibers_: one per approval request (`Frames.onControlRequest`).
+ * - the _permission fibers_: one per approval request (`Frames.onControlRequest`),
+ *   kept in `permissions` under Letta's `request_id`;
+ * - the _tool call fibers_: one per bridged MCP tool call
+ *   (`Frames.onExternalToolCall`), kept in `mcpCalls` under Letta's
+ *   `request_id`. They write no field of the session.
+ *
+ * Both kinds of fiber are owned by the session's scope and can be interrupted
+ * one at a time (`Frames.interruptApproval`, `Frames.interruptMcpCall`).
  */
 export interface Session {
   /**
@@ -49,7 +57,17 @@ export interface Session {
   readonly scope: Scope.Closeable
   readonly translator: Translator.Translator
   readonly turnLock: Semaphore.Semaphore
-  readonly permissions: FiberSet.FiberSet<void, never>
+  /**
+   * The approval requests awaiting the client's answer, by Letta's
+   * `request_id`. Cleared when the turn ends; closing the session interrupts
+   * the rest.
+   */
+  readonly permissions: Operations.Operations
+  /**
+   * The bridged MCP tool calls in flight, by Letta's `request_id`. They
+   * outlive the turn; closing the session interrupts them.
+   */
+  readonly mcpCalls: Operations.Operations
   /** The grace period of a held turn whose background work is done (see Frames.releaseWhenSettled). */
   readonly grace: FiberHandle.FiberHandle<void, never>
   /**
@@ -97,7 +115,8 @@ export interface Session {
   localCommand: boolean
   /**
    * Approval requests awaiting the client's answer: counted up by the frame
-   * fiber, down by the permission fibers, reset by the turn-ending fibers.
+   * fiber, down by each permission fiber as it ends (answered, interrupted or
+   * replaced), reset by the turn-ending fibers.
    */
   approvals: number
   /** The client's MCP servers, bridged into Letta as external tools. */
@@ -167,7 +186,8 @@ export const makeSession = Effect.fnUntraced(function*(input: SessionInput) {
     scope: input.scope,
     translator: Translator.make(translatorContext(input.path, input.cwd, input.settings, input.mcp)),
     turnLock: yield* Semaphore.make(1),
-    permissions: yield* Scope.provide(FiberSet.make<void, never>(), input.scope),
+    permissions: yield* Scope.provide(Operations.make, input.scope),
+    mcpCalls: yield* Scope.provide(Operations.make, input.scope),
     grace: yield* Scope.provide(FiberHandle.make<void, never>(), input.scope),
     attachment: Option.none(),
     setupLock: yield* Semaphore.make(1),
