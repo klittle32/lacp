@@ -10,7 +10,7 @@ class EffectGateFailed extends Schema.TaggedError<EffectGateFailed, { readonly b
 
 const CODE = /\.(?:[cm]?ts|tsx|[cm]?js)$/
 
-const SKIP = new Set(["node_modules", "dist", ".git", "coverage"])
+const SKIP = new Set(["node_modules", "dist", ".git", ".repos", "coverage"])
 
 const walk = (directory: string): Effect.Effect<Array<string>, never, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {

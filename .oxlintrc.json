@@ -75,7 +75,8 @@
   "ignorePatterns": [
     "dist",
     "test/fixtures/**/*.mjs",
-    "node_modules"
+    "node_modules",
+    ".repos"
   ],
   "overrides": [
     {

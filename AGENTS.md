@@ -8,19 +8,21 @@ Guidance for AI coding agents working in this repository.
 program. It drives the host's own `letta` install as an App Server and serves ACP v1 and v2 over stdio. Read
 `README.md` for the user-facing picture and `docs/architecture.md` for the module map.
 
+## Write Effect Code
+
+When writing Effect code, inspect @.repos/effect/ for examples of idiomatic usage, tests, module structure, and API design. Treat it as the source of truth for Effect patterns.
+
 ## Learning more about Effect
 
-This repository uses the Effect Typescript library.
+This repository uses the Effect Typescript library. The matching source is vendored at `.repos/effect/`
+(the `effect` version in `package.json`). That tree is read-only reference material.
+See `docs/development/vendored-source.md` when bumping it.
 
-Before writing any Effect code, first read `node_modules/effect/AGENTS.md` **completely**, and follow the links
-in the file when required.
+Before writing any Effect code, read `.repos/effect/LLMS.md`. When an API is unclear, read its source, tests,
+and examples under `.repos/effect/` (see `docs/agents/effect-guidance.md`).
 
-If you need to learn more about particular Effect APIs and concepts that the guide doesn't cover, search through
-the source code in `node_modules/effect/src`. Prefer the installed `.d.ts` files and `node_modules/effect/ai-docs/src/`
-over memory or web pages — Effect v4 renamed much of v3.
-
-Project skills installed from `Effect-TS/skills` live in `.agents/skills/` (`effect-ts`, and `effect-v3-to-v4` for a
-v3 migration only). Refresh them with `npx skills add Effect-TS/skills -y --skill '*' --copy`.
+Do not edit files under `.repos/` and do not import from `.repos/`. Application code imports the installed
+packages (`effect`, `@effect/platform-node`, `@effect/vitest`).
 
 ## Effect
 
@@ -80,8 +82,8 @@ Do not add another allowed module without a reason written next to it in this fi
 ```sh
 npm install        # also patches tsc with the Effect Language Service (effect-tsgo patch)
 npm run check      # tsc (TypeScript 7) with Effect diagnostics
-npm run lint       # oxlint (Effect rules, warnings are errors) + dprint + the Effect gate
-npm run lint-fix   # oxlint --fix + dprint fmt
+npm run lint       # oxlint --disable-nested-config (does not load .repos/effect/.oxlintrc.json) + dprint + the Effect gate
+npm run lint-fix   # oxlint --disable-nested-config --fix + dprint fmt
 npm test           # vitest
 npm run verify     # check, lint, test, and build
 LACP_E2E_LETTA="$(command -v letta)" npm test   # also run end-to-end tests against a real Letta Code
