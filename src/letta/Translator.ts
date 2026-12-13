@@ -28,9 +28,11 @@ import {
   type CommandEnd,
   type ControlRequest,
   Delta,
+  DELTA_MESSAGE_TYPES,
   TextPart,
   type ToolCallDelta,
   type ToolReturnDelta,
+  topLevelKeys,
   type UsageDelta
 } from "./Protocol.ts"
 import * as Tools from "./Tools.ts"
@@ -90,6 +92,17 @@ export type TranslatedEvent =
     readonly terminal: boolean
     readonly clientMessageIds: ReadonlyArray<string>
   }
+  /**
+   * A delta that was dropped: its `message_type` is one lacp does not know, or
+   * (`known`) one it knows whose payload did not decode. Only the type and the
+   * top-level key names are reported, never a value.
+   */
+  | {
+    readonly _tag: "Unrecognized"
+    readonly messageType: Option.Option<string>
+    readonly known: boolean
+    readonly keys: ReadonlyArray<string>
+  }
 
 interface ToolState {
   name: string
@@ -116,6 +129,7 @@ const MAX_OUTPUT = 20_000
 const PLAN_ID = "plan"
 
 const decodeDelta = Schema.decodeUnknownOption(Delta)
+const decodeMessageType = Schema.decodeUnknownOption(Schema.Struct({ message_type: Schema.String }))
 const decodeArguments = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
 const isTextPart = Schema.is(TextPart)
 
@@ -167,6 +181,17 @@ const retryNotice = (retry: {
 })
 
 const clip = (text: string) => (text.length > MAX_OUTPUT ? `${Str.slice(text, 0, MAX_OUTPUT)}\n… (truncated)` : text)
+
+/** Reports a delta that did not decode, by its type and key names alone. */
+const unrecognized = (delta: unknown): TranslatedEvent => {
+  const messageType = Option.map(decodeMessageType(delta), (d) => d.message_type)
+  return {
+    _tag: "Unrecognized",
+    messageType,
+    known: Option.exists(messageType, (type) => DELTA_MESSAGE_TYPES.has(type)),
+    keys: topLevelKeys(delta)
+  }
+}
 
 export const make = (context: TranslatorContext): Translator => {
   const tools = new Map<string, ToolState>()
@@ -452,7 +477,7 @@ export const make = (context: TranslatorContext): Translator => {
       : [event({ _tag: "AgentMessageChunk", messageId: `command-${d.command_id}`, content: Content.text(d.output) })]
 
   const translate = (delta: unknown): ReadonlyArray<TranslatedEvent> =>
-    Option.match(decodeDelta(delta), { onNone: () => [], onSome: translateDelta })
+    Option.match(decodeDelta(delta), { onNone: () => [unrecognized(delta)], onSome: translateDelta })
 
   return {
     delta: translate,

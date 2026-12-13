@@ -4,7 +4,7 @@
  * Commands are recorded and answered by overridable handlers; tests push
  * runtime frames (stream deltas, approvals, turn ends) with `emit`.
  */
-import { Array as Arr, Deferred, Effect, Number, Option, pipe, PubSub, Ref, Schema } from "effect"
+import { Array as Arr, Deferred, Effect, Number, Option, pipe, Predicate, PubSub, Ref, Schema } from "effect"
 import type { Frame, LettaConnection, Reply } from "../../src/letta/AppServer.ts"
 import { LettaRequestFailed } from "../../src/letta/Errors.ts"
 import { type Command, FrameHeader } from "../../src/letta/Protocol.ts"
@@ -148,6 +148,21 @@ export const turnFinished = (conversationId: string, stopReason = "end_turn", ex
   stop_reason: stopReason,
   ...extra
 })
+
+/**
+ * A frame captured from a real Letta Code (`npm run capture:frames`, see
+ * docs/development/capturing-frames.md), addressed to `conversationId` so the
+ * session under test receives it: `fake.emit(Fake.captured(conversation, frame))`.
+ */
+export const captured = (conversationId: string, frame: unknown): Record<string, unknown> => {
+  const record = Predicate.isObject(frame) ? frame : {}
+  const scope = record["runtime"]
+  return {
+    ...record,
+    ...(Predicate.isObject(scope) ? { runtime: { ...scope, conversation_id: conversationId } } : {}),
+    ...(Predicate.isString(record["conversation_id"]) ? { conversation_id: conversationId } : {})
+  }
+}
 
 export const make = Effect.gen(function*() {
   const frames = yield* PubSub.unbounded<Frame>()

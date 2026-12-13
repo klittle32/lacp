@@ -38,9 +38,11 @@ import {
   type ExternalToolCallRequest,
   type LoopStatus,
   type QueueUpdate,
+  RUNTIME_FRAME_TYPES,
   RuntimeFrame,
   type StreamDelta,
   type SubagentState,
+  topLevelKeys,
   type TurnFinished
 } from "../letta/Protocol.ts"
 import * as Translator from "../letta/Translator.ts"
@@ -272,6 +274,36 @@ const onControlRequest = Effect.fnUntraced(
   }
 )
 
+const FRAME = { label: "frame", field: "type" }
+const DELTA = { label: "delta", field: "message_type" }
+
+/**
+ * Logs a dropped Letta frame or delta at debug, once per type per session. The
+ * line names the type and its top-level keys and never a value: prompts and
+ * tool input stay out of the log. A type lacp does not know is told apart from
+ * a known type whose payload did not decode.
+ */
+const noteUnrecognized = (
+  session: Session,
+  what: typeof FRAME,
+  dropped: { readonly type: Option.Option<string>; readonly known: boolean; readonly keys: ReadonlyArray<string> }
+) =>
+  Effect.suspend(() => {
+    const seen = `${what.label}:${dropped.known ? "undecoded" : "unknown"}:${Option.getOrElse(dropped.type, () => "")}`
+    if (session.unrecognized.has(seen)) return Effect.void
+    session.unrecognized.add(seen)
+    const keys = `(keys: ${Arr.join(dropped.keys, ", ")})`
+    return Effect.logDebug(
+      Option.match(dropped.type, {
+        onNone: () => `Dropped a Letta ${what.label} without a ${what.field} ${keys}`,
+        onSome: (type) =>
+          dropped.known
+            ? `Dropped a Letta ${what.label} of the known ${what.field} "${type}" that did not decode ${keys}`
+            : `Dropped a Letta ${what.label} of the unrecognized ${what.field} "${type}" ${keys}`
+      })
+    ).pipe(Effect.annotateLogs({ session: session.id }))
+  })
+
 const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame: StreamDelta) {
   // Subagent streams are summarised by their parent tool call.
   if (frame.subagent_id !== undefined && frame.subagent_id !== null) return
@@ -285,6 +317,10 @@ const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame:
   }
   for (const item of session.translator.delta(frame.delta)) {
     switch (item._tag) {
+      case "Unrecognized": {
+        yield* noteUnrecognized(session, DELTA, { type: item.messageType, known: item.known, keys: item.keys })
+        continue
+      }
       case "SubagentsReported": {
         // The report is the reliable end of a subagent: once the turn that started it
         // has ended, Letta Code may never send the subagent's final state.
@@ -441,7 +477,15 @@ export const consume = (
     Effect.flatMap((frame) =>
       (frame.header.runtime?.conversation_id ?? frame.header.conversation_id) ===
         attachment.runtime.conversation_id
-        ? Option.match(decodeRuntimeFrame(frame.raw), { onNone: () => Effect.void, onSome: handle }).pipe(
+        ? Option.match(decodeRuntimeFrame(frame.raw), {
+          onNone: () =>
+            noteUnrecognized(session, FRAME, {
+              type: Option.some(frame.header.type),
+              known: RUNTIME_FRAME_TYPES.has(frame.header.type),
+              keys: topLevelKeys(frame.raw)
+            }),
+          onSome: handle
+        }).pipe(
           Effect.catchCause((cause) => Effect.logError(`Failed to handle a Letta ${frame.header.type} frame`, cause))
         )
         : Effect.void
