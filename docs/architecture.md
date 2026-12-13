@@ -22,9 +22,12 @@ src/
 │   ├── V1.ts, V2.ts      method descriptors and schemas per protocol version
 │   ├── Mcp.ts            the client's `mcpServers` (v1 or v2 shape) → MCP server configs
 │   └── ProjectV1.ts, ProjectV2.ts   domain events → session/update per version
-├── domain/Events.ts      the version-neutral session model (v2-shaped)
+├── domain/
+│   ├── Events.ts         the version-neutral session model (v2-shaped)
+│   └── ClientProfile.ts  the client resolved at `initialize`: protocol version, capabilities, and the quirk table
 ├── agent/
-│   ├── AcpServer.ts      initialize negotiation; v1 and v2 method sets over the core
+│   ├── AcpServer.ts      initialize negotiation; v1 and v2 feature lists (capability + handlers) over the core
+│   ├── Features.ts       a feature pairs an advertised capability with its handlers; a surface is their sum
 │   ├── Agent.ts          the core service: opening sessions, their runtimes and the public operations (turns, history)
 │   ├── Session.ts        the session record (which fiber mutates each field), its translator and MCP tool updates
 │   ├── Frames.ts         a runtime's frames → events, approvals, turn ends (held turns, grace), over an explicit `Deps`
@@ -34,7 +37,7 @@ src/
 │   ├── Settings.ts       a session's model, effort and mode: config options and applying changes (a service)
 │   ├── SessionIds.ts     lacp's own ids for sessions created before their conversation, and their conversations
 │   ├── Errors.ts         the core's errors, mapped onto JSON-RPC errors by AcpServer
-│   ├── Client.ts         the client port: emit events / request permission on the negotiated surface
+│   ├── Client.ts         the client port: the client's profile; emit events / request permission on its surface
 │   └── Prompt.ts         ACP prompt content → Letta message content; slash-command detection
 ├── letta/
 │   ├── Executable.ts     finds and validates the host's `letta`; picks Node or Bun for `letta.js`
@@ -54,6 +57,22 @@ src/
     ├── McpClient.ts      initialize, paginated tools/list, list_changed, tools/call, roots/list, ping
     └── Bridge.ts         McpBridges: a session's servers as Letta external tools (names, definitions, results)
 ```
+
+## The client profile
+
+`initialize` resolves one `ClientProfile` (`domain/ClientProfile.ts`) and hands it to `AcpClient.select`. It holds
+the negotiated protocol version, the client's name and version, its capabilities in a version-neutral shape
+(`terminalAuth`, `notices`, `elicitation.form` / `.url`), and its quirks. `V1.clientProfile` and `V2.clientProfile`
+read each version's request into it. The core asks `AcpClient.profile` whether the client supports a feature; the
+projectors take their settings from it (`ProjectV1.features`, `ProjectV2.features`).
+
+Quirks are the things lacp does because of who the client is, not what it advertised. They live in one table,
+`QUIRKS`, each with its reason, the protocol version it was seen on, and the client names it applies to. No other
+module checks a client's name.
+
+What the agent advertises and what it serves come from one list per version (`agent/Features.ts`). A feature is
+either `advertised` (a capability plus at least one handler) or `baseline` (methods the protocol has no capability
+for). `Features.surface` folds the list into the `initialize` capabilities and the method dispatcher.
 
 ## Sessions and conversations
 
@@ -105,7 +124,7 @@ id) start their runtime at once.
    unavailable MCP servers) go out as `notice` where the client presents them: v1 clients that advertise
    `session.notices`, and v2 clients other than T3 Code. T3 Code's ACP draft predates notices and shows one as an
    empty "Unsupported ACP update" row, so it gets each as a finished tool call (failed for errors) with the
-   notice's text.
+   notice's text (the `noticesAsToolCalls` quirk).
 
 Cancellation sends `abort_message` and ends the turn as soon as Letta acknowledges the abort: Letta reports the end
 of an aborted turn only once the model request settles, which takes as long as the model stays silent. If Letta

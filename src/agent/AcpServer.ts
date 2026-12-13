@@ -2,6 +2,10 @@
  * The ACP agent surface: version negotiation plus the v1 and v2 method sets,
  * both thin adapters over the version-neutral {@link Agent} core.
  *
+ * Each version's surface is a list of features (see `Features.ts`): the
+ * capabilities `initialize` advertises and the methods it serves both come
+ * from that list.
+ *
  * Negotiation follows the v2 rules (which also satisfy v1 clients): the agent
  * selects the highest version it supports that is at or below the requested
  * one. A client that asks for v2 but sends a v1-shaped request is answered as
@@ -14,14 +18,16 @@ import * as ProjectV2 from "../acp/ProjectV2.ts"
 import * as V1 from "../acp/V1.ts"
 import * as V2 from "../acp/V2.ts"
 import { LacpConfig } from "../Config.ts"
+import type { ClientProfile } from "../domain/ClientProfile.ts"
 import type { Command, ConfigOption } from "../domain/Events.ts"
 import { ErrorCode, RpcError } from "../jsonrpc/JsonRpc.ts"
 import * as Method from "../jsonrpc/Method.ts"
 import { JsonRpcPeer } from "../jsonrpc/Peer.ts"
 import { AGENT_NAME, AGENT_TITLE, VERSION } from "../Version.ts"
 import { Agent, type SessionSummary } from "./Agent.ts"
-import { AcpClient, showsOptionsForEveryModel } from "./Client.ts"
+import { AcpClient } from "./Client.ts"
 import type { AgentError } from "./Errors.ts"
+import * as Features from "./Features.ts"
 import { MODE_CONFIG_ID, MODEL_CONFIG_ID } from "./Settings.ts"
 
 /** The terminal-auth method: the client re-runs `lacp setup`, which runs the host's `letta setup`. */
@@ -122,53 +128,69 @@ export class AcpServer extends Context.Service<AcpServer, {
           Effect.map((setup) => v1Options(setup.configOptions))
         )
 
-      const v1 = Method.router([
-        Method.handle(V1.Authenticate, authenticate),
-        Method.handle(V1.NewSession, (params) =>
-          Mcp.fromWire(1, params.mcpServers).pipe(
-            Effect.flatMap((mcpServers) => rpc(agent.newSession({ cwd: params.cwd, mcpServers }))),
-            Effect.map((setup) => ({
-              sessionId: setup.sessionId,
-              ...v1Options(setup.configOptions)
-            }))
-          )),
-        Method.handle(V1.LoadSession, loadV1(true)),
-        Method.handle(V1.ResumeSession, loadV1(false)),
-        Method.handle(V1.ListSessions, listSessions),
-        Method.handle(V1.CloseSession, closeSession),
-        Method.handle(
-          V1.SetSessionMode,
-          ({ modeId, sessionId }) => rpc(agent.setConfigOption(sessionId, MODE_CONFIG_ID, modeId)).pipe(Effect.as({}))
+      /** The v1 surface: each capability is advertised by the feature that handles it. */
+      const v1 = Features.surface<V1.AgentCapabilities>({}, [
+        Features.advertised((c) => ({ ...c, loadSession: true }), [Method.handle(V1.LoadSession, loadV1(true))]),
+        Features.advertised(
+          (c) => ({ ...c, promptCapabilities: { image: true, audio: false, embeddedContext: true } }),
+          [
+            Method.handle(
+              V1.Prompt,
+              Effect.fnUntraced(function*({ prompt, sessionId }) {
+                const handle = yield* rpc(agent.prompt(sessionId, prompt))
+                const result = yield* handle.completion.pipe(Effect.onInterrupt(() => agent.cancel(sessionId)))
+                if (result.stopReason === "error") {
+                  const error = Option.getOrElse(
+                    result.error,
+                    () => ({ code: ErrorCode.InternalError, message: "Letta Code failed" })
+                  )
+                  return yield* RpcError.of(error.code, error.message)
+                }
+                return { stopReason: result.stopReason }
+              })
+            ),
+            Method.handleNotification(V1.Cancel, ({ sessionId }) => agent.cancel(sessionId))
+          ]
         ),
-        Method.handle(
-          LegacySetModel,
-          ({ modelId, sessionId }) =>
-            rpc(agent.setConfigOption(sessionId, MODEL_CONFIG_ID, modelId)).pipe(Effect.as({}))
-        ),
-        Method.handle(V1.SetSessionConfigOption, (params) =>
-          "type" in params
-            ? Effect.fail(
-              RpcError.invalidParams({ configId: params.configId, reason: "boolean options are not supported" })
-            )
-            : rpc(agent.setConfigOption(params.sessionId, params.configId, params.value)).pipe(
-              Effect.map((options) => ({ configOptions: ProjectV1.configOptions(options) }))
-            )),
-        Method.handle(
-          V1.Prompt,
-          Effect.fnUntraced(function*({ prompt, sessionId }) {
-            const handle = yield* rpc(agent.prompt(sessionId, prompt))
-            const result = yield* handle.completion.pipe(Effect.onInterrupt(() => agent.cancel(sessionId)))
-            if (result.stopReason === "error") {
-              const error = Option.getOrElse(
-                result.error,
-                () => ({ code: ErrorCode.InternalError, message: "Letta Code failed" })
+        Features.advertised((c) => ({ ...c, mcpCapabilities: { http: true, sse: false } }), [
+          Method.handle(V1.NewSession, (params) =>
+            Mcp.fromWire(1, params.mcpServers).pipe(
+              Effect.flatMap((mcpServers) => rpc(agent.newSession({ cwd: params.cwd, mcpServers }))),
+              Effect.map((setup) => ({
+                sessionId: setup.sessionId,
+                ...v1Options(setup.configOptions)
+              }))
+            ))
+        ]),
+        Features.advertised((c) => ({ ...c, sessionCapabilities: { ...c.sessionCapabilities, list: {} } }), [
+          Method.handle(V1.ListSessions, listSessions)
+        ]),
+        Features.advertised((c) => ({ ...c, sessionCapabilities: { ...c.sessionCapabilities, resume: {} } }), [
+          Method.handle(V1.ResumeSession, loadV1(false))
+        ]),
+        Features.advertised((c) => ({ ...c, sessionCapabilities: { ...c.sessionCapabilities, close: {} } }), [
+          Method.handle(V1.CloseSession, closeSession)
+        ]),
+        Features.baseline([
+          Method.handle(V1.Authenticate, authenticate),
+          Method.handle(
+            V1.SetSessionMode,
+            ({ modeId, sessionId }) => rpc(agent.setConfigOption(sessionId, MODE_CONFIG_ID, modeId)).pipe(Effect.as({}))
+          ),
+          Method.handle(
+            LegacySetModel,
+            ({ modelId, sessionId }) =>
+              rpc(agent.setConfigOption(sessionId, MODEL_CONFIG_ID, modelId)).pipe(Effect.as({}))
+          ),
+          Method.handle(V1.SetSessionConfigOption, (params) =>
+            "type" in params
+              ? Effect.fail(
+                RpcError.invalidParams({ configId: params.configId, reason: "boolean options are not supported" })
               )
-              return yield* RpcError.of(error.code, error.message)
-            }
-            return { stopReason: result.stopReason }
-          })
-        ),
-        Method.handleNotification(V1.Cancel, ({ sessionId }) => agent.cancel(sessionId))
+              : rpc(agent.setConfigOption(params.sessionId, params.configId, params.value)).pipe(
+                Effect.map((options) => ({ configOptions: ProjectV1.configOptions(options) }))
+              ))
+        ])
       ])
 
       // --- v2 ---------------------------------------------------------------
@@ -179,65 +201,79 @@ export class AcpServer extends Context.Service<AcpServer, {
           Effect.flatMap((state) => client.emit(sessionId, { _tag: "State", state }))
         )
 
-      /** The v2 method set, for a client that does or does not show one session's options for all models. */
-      const v2 = (everyModel: boolean) =>
-        Method.router([
-          Method.handle(V2.Login, authenticate),
-          Method.handle(
-            V2.Logout,
-            () =>
-              Effect.logInfo("auth/logout: sign out with Letta Code itself (`letta setup`); nothing to do here").pipe(
-                Effect.as({})
-              )
+      /** The v2 surface for one client: its profile says whether it shows one session's options for all models. */
+      const v2 = (profile: ClientProfile) => {
+        const everyModel = profile.quirks.everyModelOptions
+        return Features.surface<V2.AgentCapabilities>({}, [
+          Features.advertised(
+            (c) => ({ ...c, session: { ...c.session, prompt: { image: {}, embeddedContext: {} } } }),
+            [
+              Method.handle(V2.Prompt, ({ prompt, sessionId }) =>
+                // Once inserted, a v2 prompt must not be answered with an error, so the
+                // receipt is produced uninterruptibly. Waiting for the session's previous
+                // turn stays interruptible (see Agent.prompt), so it can be cancelled.
+                rpc(agent.prompt(sessionId, prompt)).pipe(
+                  Effect.map((handle) => ({ messageId: handle.messageId })),
+                  Effect.uninterruptible
+                )),
+              Method.handleNotification(V2.Cancel, ({ sessionId }) => agent.cancel(sessionId))
+            ]
           ),
-          Method.handle(V2.NewSession, (params) =>
-            Mcp.fromWire(2, params.mcpServers).pipe(
-              Effect.flatMap((mcpServers) => rpc(agent.newSession({ cwd: params.cwd, mcpServers }))),
-              Effect.map((setup) => ({
-                sessionId: setup.sessionId,
-                configOptions: ProjectV2.configOptions(setup.configOptions, everyModel),
-                availableCommands: commandsV2(setup.commands)
-              }))
-            )),
-          Method.handle(V2.ResumeSession, (params) => {
-            const replayFrom = params.replayFrom
-            if (replayFrom !== undefined && replayFrom !== null && replayFrom.type !== "start") {
-              return Effect.fail(RpcError.invalidParams({ replayFrom }))
-            }
-            return Mcp.fromWire(2, params.mcpServers).pipe(
-              Effect.flatMap((mcpServers) =>
-                rpc(agent.loadSession({
-                  sessionId: params.sessionId,
-                  cwd: params.cwd,
-                  replay: replayFrom?.type === "start",
-                  mcpServers
+          Features.advertised((c) => ({ ...c, session: { ...c.session, mcp: { stdio: {}, http: {} } } }), [
+            Method.handle(V2.NewSession, (params) =>
+              Mcp.fromWire(2, params.mcpServers).pipe(
+                Effect.flatMap((mcpServers) => rpc(agent.newSession({ cwd: params.cwd, mcpServers }))),
+                Effect.map((setup) => ({
+                  sessionId: setup.sessionId,
+                  configOptions: ProjectV2.configOptions(setup.configOptions, everyModel),
+                  availableCommands: commandsV2(setup.commands)
                 }))
-              ),
-              Effect.tap((setup) => snapshot(setup.sessionId)),
-              Effect.map((setup) => ({
-                configOptions: ProjectV2.configOptions(setup.configOptions, everyModel),
-                availableCommands: commandsV2(setup.commands)
-              }))
-            )
-          }),
-          Method.handle(V2.ListSessions, listSessions),
-          Method.handle(V2.CloseSession, closeSession),
-          Method.handle(V2.SetSessionConfigOption, (params) =>
-            params.type !== "id" || typeof params.value !== "string"
-              ? Effect.fail(RpcError.invalidParams({ configId: params.configId, type: params.type }))
-              : rpc(agent.setConfigOption(params.sessionId, params.configId, params.value)).pipe(
-                Effect.map((options) => ({ configOptions: ProjectV2.configOptions(options, everyModel) }))
               )),
-          Method.handle(V2.Prompt, ({ prompt, sessionId }) =>
-            // Once inserted, a v2 prompt must not be answered with an error, so the
-            // receipt is produced uninterruptibly. Waiting for the session's previous
-            // turn stays interruptible (see Agent.prompt), so it can be cancelled.
-            rpc(agent.prompt(sessionId, prompt)).pipe(
-              Effect.map((handle) => ({ messageId: handle.messageId })),
-              Effect.uninterruptible
-            )),
-          Method.handleNotification(V2.Cancel, ({ sessionId }) => agent.cancel(sessionId))
+            Method.handle(V2.ResumeSession, (params) => {
+              const replayFrom = params.replayFrom
+              if (replayFrom !== undefined && replayFrom !== null && replayFrom.type !== "start") {
+                return Effect.fail(RpcError.invalidParams({ replayFrom }))
+              }
+              return Mcp.fromWire(2, params.mcpServers).pipe(
+                Effect.flatMap((mcpServers) =>
+                  rpc(agent.loadSession({
+                    sessionId: params.sessionId,
+                    cwd: params.cwd,
+                    replay: replayFrom?.type === "start",
+                    mcpServers
+                  }))
+                ),
+                Effect.tap((setup) => snapshot(setup.sessionId)),
+                Effect.map((setup) => ({
+                  configOptions: ProjectV2.configOptions(setup.configOptions, everyModel),
+                  availableCommands: commandsV2(setup.commands)
+                }))
+              )
+            })
+          ]),
+          Features.baseline([
+            Method.handle(V2.Login, authenticate),
+            Method.handle(
+              V2.Logout,
+              () =>
+                Effect.logInfo("auth/logout: sign out with Letta Code itself (`letta setup`); nothing to do here").pipe(
+                  Effect.as({})
+                )
+            ),
+            Method.handle(V2.ListSessions, listSessions),
+            Method.handle(V2.CloseSession, closeSession),
+            Method.handle(
+              V2.SetSessionConfigOption,
+              (params) =>
+                params.type !== "id" || typeof params.value !== "string"
+                  ? Effect.fail(RpcError.invalidParams({ configId: params.configId, type: params.type }))
+                  : rpc(agent.setConfigOption(params.sessionId, params.configId, params.value)).pipe(
+                    Effect.map((options) => ({ configOptions: ProjectV2.configOptions(options, everyModel) }))
+                  )
+            )
+          ])
         ])
+      }
 
       // --- initialize -------------------------------------------------------
 
@@ -251,19 +287,17 @@ export class AcpServer extends Context.Service<AcpServer, {
         const v2Request = config.maxAcpVersion >= 2 && requested >= 2 ? decodeV2Initialize(raw) : Option.none()
 
         if (Option.isSome(v2Request)) {
-          const capabilities = v2Request.value.capabilities ?? {}
-          yield* client.select({ version: 2, capabilities, client: v2Request.value.info })
-          yield* Ref.set(surface, Option.some(v2(showsOptionsForEveryModel(v2Request.value.info))))
+          const profile = V2.clientProfile(v2Request.value)
+          const { capabilities, dispatcher } = v2(profile)
+          yield* client.select(profile)
+          yield* Ref.set(surface, Option.some(dispatcher))
           yield* Effect.logInfo(`ACP v2 negotiated with ${v2Request.value.info.name} ${v2Request.value.info.version}`)
           yield* agent.warmup
-          const terminal = capabilities.auth?.terminal !== undefined && capabilities.auth.terminal !== null
           return yield* encodeV2Initialize({
             protocolVersion: V2.PROTOCOL_VERSION,
             info: agentInfo,
-            capabilities: {
-              session: { prompt: { image: {}, embeddedContext: {} }, mcp: { stdio: {}, http: {} } }
-            },
-            authMethods: offerSetup(terminal)
+            capabilities,
+            authMethods: offerSetup(profile.capabilities.terminalAuth)
               ? [{
                 type: "terminal",
                 methodId: SETUP_METHOD_ID,
@@ -286,22 +320,16 @@ export class AcpServer extends Context.Service<AcpServer, {
           decodeV1Initialize(raw),
           (): V1.InitializeRequest => ({ protocolVersion: requested })
         )
-        const capabilities = v1Request.clientCapabilities ?? {}
-        yield* client.select({ version: 1, capabilities })
-        yield* Ref.set(surface, Option.some(v1))
+        const profile = V1.clientProfile(v1Request)
+        yield* client.select(profile)
+        yield* Ref.set(surface, Option.some(v1.dispatcher))
         const name = v1Request.clientInfo?.name ?? "an unnamed client"
         yield* Effect.logInfo(`ACP v1 negotiated with ${name} (requested v${requested})`)
         yield* agent.warmup
-        const terminal = capabilities.auth?.terminal === true || capabilities._meta?.["terminal-auth"] === true
         return yield* encodeV1Initialize({
           protocolVersion: V1.PROTOCOL_VERSION,
-          agentCapabilities: {
-            loadSession: true,
-            promptCapabilities: { image: true, audio: false, embeddedContext: true },
-            mcpCapabilities: { http: true, sse: false },
-            sessionCapabilities: { list: {}, resume: {}, close: {} }
-          },
-          authMethods: offerSetup(terminal)
+          agentCapabilities: v1.capabilities,
+          authMethods: offerSetup(profile.capabilities.terminalAuth)
             ? [{
               type: "terminal",
               id: SETUP_METHOD_ID,

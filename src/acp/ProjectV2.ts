@@ -8,6 +8,7 @@
  */
 import { Array as Arr, pipe, String as Str } from "effect"
 import { Base64 } from "effect/encoding"
+import * as ClientProfile from "../domain/ClientProfile.ts"
 import {
   type ConfigOption,
   type DiffHunk,
@@ -151,6 +152,20 @@ export interface ProjectorFeatures {
   /** The client shows one session's config options for all models (see `configOptions`). */
   readonly everyModelOptions: boolean
 }
+
+/**
+ * What the projector does for the client `initialize` resolved. The echo
+ * setting and the notice id prefix belong to this connection, not the client.
+ */
+export const features = (
+  profile: ClientProfile.ClientProfile,
+  connection: Pick<ProjectorFeatures, "echoPrompts" | "noticeIdPrefix">
+): ProjectorFeatures => ({
+  echoPrompts: connection.echoPrompts,
+  notices: ClientProfile.presentsNotices(profile),
+  noticeIdPrefix: connection.noticeIdPrefix,
+  everyModelOptions: profile.quirks.everyModelOptions
+})
 
 /** A notice as a finished tool call, which every client shows. */
 const noticeToolCall = (toolCallId: string, notice: Extract<SessionEvent, { readonly _tag: "Notice" }>): Updates => [{
