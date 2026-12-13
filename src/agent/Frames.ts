@@ -19,7 +19,6 @@ import {
   Effect,
   Equal,
   FiberHandle,
-  FiberSet,
   type LogLevel,
   Match,
   Option,
@@ -36,6 +35,7 @@ import {
   type ControlRequest,
   type DeviceStatus,
   type ExternalToolCallRequest,
+  type ExternalToolResult,
   type LoopStatus,
   type QueueUpdate,
   RUNTIME_FRAME_TYPES,
@@ -47,6 +47,7 @@ import {
 } from "../letta/Protocol.ts"
 import * as Translator from "../letta/Translator.ts"
 import type { AcpClient } from "./Client.ts"
+import * as Operations from "./Operations.ts"
 import type { Attachment, Session } from "./Session.ts"
 import { configOptions, decodePermissionMode } from "./Settings.ts"
 import type { TurnResult } from "./Turn.ts"
@@ -143,7 +144,8 @@ export const completeTurn = Effect.fnUntraced(function*(deps: Deps, session: Ses
     session.ownMessages.delete(turn.value.clientMessageId)
     yield* Deferred.succeed(turn.value.done, result)
   }
-  yield* FiberSet.clear(session.permissions)
+  // Letta is told nothing about the approvals the turn leaves unanswered: its turn is over.
+  yield* Operations.clear(session.permissions)
   session.approvals = 0
 })
 
@@ -241,38 +243,79 @@ const decide = (decision: PermissionDecision) => {
   return { behavior: "allow" as const }
 }
 
+/**
+ * Asks the client to approve a tool call and gives Letta its answer.
+ *
+ * The request is an operation of the session under Letta's `request_id`:
+ *
+ * - interrupted by id ({@link interruptApproval}), Letta is told the tool
+ *   call is denied, with a message saying the request was cancelled, so its
+ *   tool call does not wait for an answer that will not come;
+ * - replaced (Letta sent the `request_id` again, as it does for an approval
+ *   it recovers after a restart), the new request answers;
+ * - cleared at the end of the turn, or stopped by the session closing, Letta
+ *   is told nothing: the turn is over, or the approval stays pending in Letta
+ *   for whoever opens the conversation next.
+ *
+ * In each case the client's pending `session/request_permission` is
+ * cancelled (the peer sends `$/cancel_request` for it).
+ */
 const onControlRequest = Effect.fnUntraced(
   function*(deps: Deps, session: Session, attachment: Attachment, frame: ControlRequest) {
     const { events, request } = session.translator.permission(frame.request)
     const tool = frame.request.tool_name
+    const answer = (decision: ReturnType<typeof decide>) =>
+      attachment.connection.send({
+        type: "input",
+        runtime: attachment.runtime,
+        payload: { kind: "approval_response", request_id: frame.request_id, decision }
+      }).pipe(
+        Effect.catch((error) => Effect.logWarning(`Could not answer a Letta approval: ${error.message}`)),
+        Effect.andThen(
+          Effect.suspend(() =>
+            Option.isSome(session.turn) && session.approvals === 0
+              ? setForeground(deps, session, "running")
+              : Effect.void
+          )
+        )
+      )
     yield* emitAll(deps, session, events)
     session.approvals += 1
     yield* setForeground(deps, session, "requires_action")
     yield* logTurn(session, `Waiting for the client to approve ${tool}`)
-    yield* deps.client.requestPermission(session.id, request).pipe(
-      Effect.flatMap((decision) => {
-        const answer = decide(decision)
-        return logTurn(session, `The client answered the approval for ${tool}: ${answer.behavior}`).pipe(
-          Effect.andThen(attachment.connection.send({
-            type: "input",
-            runtime: attachment.runtime,
-            payload: { kind: "approval_response", request_id: frame.request_id, decision: answer }
-          }))
-        )
-      }),
-      Effect.catch((error) => Effect.logWarning(`Could not answer a Letta approval: ${error.message}`)),
-      Effect.ensuring(Effect.sync(() => {
-        session.approvals = Math.max(0, session.approvals - 1)
-      })),
-      Effect.andThen(
-        Effect.suspend(() =>
-          Option.isSome(session.turn) && session.approvals === 0 ? setForeground(deps, session, "running") : Effect.void
-        )
+    yield* Operations.run(
+      session.permissions,
+      frame.request_id,
+      deps.client.requestPermission(session.id, request).pipe(
+        Effect.ensuring(Effect.sync(() => {
+          session.approvals = Math.max(0, session.approvals - 1)
+        }))
       ),
-      FiberSet.run(session.permissions)
+      {
+        onDone: (decision) => {
+          const decided = decide(decision)
+          return logTurn(session, `The client answered the approval for ${tool}: ${decided.behavior}`).pipe(
+            Effect.andThen(answer(decided))
+          )
+        },
+        onStopped: (why) =>
+          why === "interrupted"
+            ? logTurn(session, `The approval for ${tool} was interrupted`).pipe(
+              Effect.andThen(answer({ behavior: "deny", message: "The approval request was cancelled." }))
+            )
+            : Effect.void
+      }
     )
   }
 )
+
+/**
+ * Interrupts one approval request, by Letta's `request_id`, and returns once
+ * Letta has its answer (a denial) and the client's permission request is
+ * cancelled. An unknown or already answered id is a no-op.
+ */
+export const interruptApproval = (session: Session, requestId: string): Effect.Effect<void> =>
+  Operations.interrupt(session.permissions, requestId)
 
 const FRAME = { label: "frame", field: "type" }
 const DELTA = { label: "delta", field: "message_type" }
@@ -376,16 +419,42 @@ const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame:
   }
 })
 
-/** Runs a bridged MCP tool for Letta and returns its result. */
-const onExternalToolCall = (session: Session, attachment: Attachment, frame: ExternalToolCallRequest) =>
-  session.mcp.call(frame.tool_name, frame.input).pipe(
-    Effect.flatMap((result) =>
-      attachment.connection.send({ type: "external_tool_call_response", request_id: frame.request_id, result })
-    ),
-    Effect.catch((error) => Effect.logWarning(`Could not return an MCP tool result to Letta: ${error.message}`)),
-    Effect.forkIn(session.scope),
-    Effect.asVoid
-  )
+/**
+ * Runs a bridged MCP tool for Letta and returns its result.
+ *
+ * The call is an operation of the session under Letta's `request_id`, and
+ * Letta gets exactly one result for it. A call that is interrupted by id
+ * ({@link interruptMcpCall}) or by the session closing answers with an error
+ * result, so Letta's tool call does not hang; one that is replaced (Letta
+ * sent the `request_id` again) leaves the answer to the new call. Either way
+ * the MCP server is sent `notifications/cancelled` for its `tools/call`.
+ */
+const onExternalToolCall = (session: Session, attachment: Attachment, frame: ExternalToolCallRequest) => {
+  const respond = (result: ExternalToolResult) =>
+    attachment.connection.send({ type: "external_tool_call_response", request_id: frame.request_id, result }).pipe(
+      Effect.catch((error) => Effect.logWarning(`Could not return an MCP tool result to Letta: ${error.message}`))
+    )
+  const stopped = (text: string): ExternalToolResult => ({ content: [{ type: "text", text }], is_error: true })
+  return Operations.run(session.mcpCalls, frame.request_id, session.mcp.call(frame.tool_name, frame.input), {
+    onDone: respond,
+    onStopped: (why) =>
+      why === "replaced"
+        ? Effect.void
+        : respond(stopped(
+          why === "closed"
+            ? "The session was closed before the tool call finished."
+            : "The tool call was interrupted."
+        ))
+  })
+}
+
+/**
+ * Interrupts one bridged MCP tool call, by Letta's `request_id`, and returns
+ * once Letta has its result (an error). An unknown or already finished id is
+ * a no-op.
+ */
+export const interruptMcpCall = (session: Session, requestId: string): Effect.Effect<void> =>
+  Operations.interrupt(session.mcpCalls, requestId)
 
 const onDeviceStatus = Effect.fnUntraced(function*(deps: Deps, session: Session, frame: DeviceStatus) {
   const status = frame.device_status

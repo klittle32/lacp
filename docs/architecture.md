@@ -31,6 +31,7 @@ src/
 │   ├── Agent.ts          the core service: opening sessions, their runtimes and the public operations (turns, history)
 │   ├── Session.ts        the session record (which fiber mutates each field), its translator and MCP tool updates
 │   ├── Frames.ts         a runtime's frames → events, approvals, turn ends (held turns, grace), over an explicit `Deps`
+│   ├── Operations.ts     a session's in-flight MCP tool calls and approval requests, by Letta's `request_id`
 │   ├── Runtime.ts        `runtime_start` for a conversation: lacp's client info and flags, frames subscribed first
 │   ├── Turn.ts           a turn's phase (Submitted, Queued, Running, Held) and its transitions
 │   ├── AgentResolver.ts  which Letta agent a session uses: configured, the host's last one, or a new one
@@ -125,7 +126,9 @@ id in a later one.
 3. The session's frame fiber (`agent/Frames.ts`) decodes App Server frames for its conversation (`RuntimeFrame`)
    and routes them by type (`Match`):
    - `stream_delta` → `Translator` → events (message/thought chunks, tool-call upserts, terminals, plans, usage);
-   - `control_request` → a permission request to the client, answered back as an `approval_response`;
+   - `control_request` → a permission request to the client, answered back as an `approval_response`. Each one is
+     kept under its `request_id`; interrupting one (`Frames.interruptApproval`) cancels the client's request and
+     answers Letta with a denial. No ACP method reaches these interrupts yet;
    - `turn_finished` → remaining tool calls are closed, `State(idle, stopReason)` is emitted and the turn resolves.
      If the turn started background subagents that are still running (`update_subagent_state`, not silent) or a
      `task_notification` is queued (`update_queue`), the result is held instead: the subagent's report comes in a
@@ -205,7 +208,9 @@ tools_.
 3. `runtime_start` carries the tools as `external_tools`, named `mcp__<server>__<tool>` (sanitized, at most 64
    characters) with `auto_background: false` and Letta's maximum timeout.
 4. Letta sends `external_tool_call_request` frames on the runtime's channel; the session runs the call with
-   `tools/call` and answers with `external_tool_call_response`. Errors become `is_error` results.
+   `tools/call` and answers with `external_tool_call_response`. Errors become `is_error` results. Each call is
+   kept under its `request_id` (`agent/Operations.ts`): interrupting one (`Frames.interruptMcpCall`) or closing
+   the session sends the server `notifications/cancelled` and still answers Letta once, with an error result.
 5. On `notifications/tools/list_changed` the client refreshes its list and the session sends
    `runtime_external_tools_update` (when Letta Code advertises that capability).
 
