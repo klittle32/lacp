@@ -55,7 +55,7 @@ import { AGENT_NAME, AGENT_TITLE, VERSION } from "../Version.ts"
 import { AgentResolver } from "./AgentResolver.ts"
 import { AcpClient } from "./Client.ts"
 import { type AgentError, PromptRejected, SessionNotFound, unavailable } from "./Errors.ts"
-import { completeTurn, consume, type Deps, emitAll, logTurn, onTurnFinished, setForeground, watch } from "./Frames.ts"
+import { completeTurn, consume, type Deps, logTurn, onTurnFinished, setForeground, watch } from "./Frames.ts"
 import { plainText, slashCommand, toLettaContent } from "./Prompt.ts"
 import { type StartedRuntime, startRuntime } from "./Runtime.ts"
 import { type Attachment, makeSession, type Session, targetOf, translatorContext } from "./Session.ts"
@@ -68,10 +68,30 @@ import * as Turn from "./Turn.ts"
 // Public model
 // ---------------------------------------------------------------------------
 
+/**
+ * How many pages of history ({@link History.PAGE_SIZE} messages each) a replay
+ * emits at most: the conversation's latest 1,000 messages.
+ */
+export const REPLAY_PAGE_CAP = 10
+
+/** What a history replay covered. */
+export interface ReplayResult {
+  /**
+   * The replay reached the start of the conversation: the client was sent
+   * all of it. False when older messages were left out at {@link REPLAY_PAGE_CAP}.
+   */
+  readonly complete: boolean
+}
+
+/** A session with nothing to replay was replayed whole. */
+const NOTHING_TO_REPLAY: ReplayResult = { complete: true }
+
 export interface SessionSetup {
   readonly sessionId: string
   readonly configOptions: ReadonlyArray<ConfigOption>
   readonly commands: ReadonlyArray<Command>
+  /** The replay the session was loaded with; none when it was opened without one. */
+  readonly history: Option.Option<ReplayResult>
 }
 
 export type { TurnResult } from "./Turn.ts"
@@ -101,7 +121,11 @@ export class Agent extends Context.Service<Agent, {
     readonly cwd: string
     readonly mcpServers: ReadonlyArray<McpServerConfig>
   }): Effect.Effect<SessionSetup, AgentError>
-  /** Attaches to an existing conversation; with `replay`, its history is emitted first. */
+  /**
+   * Attaches to an existing conversation. With `replay`, its history is
+   * emitted first, the session's live events are held until it is out, and
+   * the setup's `history` says whether that was all of it.
+   */
   loadSession(input: {
     readonly sessionId: string
     readonly cwd: string
@@ -124,7 +148,11 @@ export class Agent extends Context.Service<Agent, {
     value: string
   ): Effect.Effect<ReadonlyArray<ConfigOption>, AgentError>
   closeSession(sessionId: string): Effect.Effect<void>
-  /** The foreground state of a session, for v2 `session/resume` snapshots. */
+  /**
+   * The foreground state of a session, for v2 `session/resume` snapshots. It
+   * waits its turn at the session's gate to the client, so it is the state
+   * the client has been told: events held for a replay are out first.
+   */
   foreground(sessionId: string): Effect.Effect<"idle" | "running" | "requires_action">
 }>()("lacp/agent/Agent") {
   static readonly layer = Layer.effect(
@@ -149,8 +177,29 @@ export class Agent extends Context.Service<Agent, {
           Effect.flatMap((lock) => Semaphore.withPermits(lock, 1)(effect)),
           Effect.scoped
         )
+      /**
+       * Runs `effect` holding the session's gate to the client (see
+       * `Session.live`), so it waits while the session's history is replayed.
+       * A session that is not open has no gate.
+       */
+      const whenLive = (sessionId: string) => <A, E>(effect: Effect.Effect<A, E>) =>
+        Effect.suspend(() => {
+          const session = sessions.get(sessionId)
+          return session === undefined ? effect : Semaphore.withPermits(session.live, 1)(effect)
+        })
+      /**
+       * The client as the sessions see it. An event waits for the session's
+       * gate and is sent holding it. A permission request waits for the gate
+       * and is sent once it is free, without holding it while the client decides.
+       */
+      const live = AcpClient.of({
+        ...client,
+        emit: (sessionId, event) => whenLive(sessionId)(client.emit(sessionId, event)),
+        requestPermission: (sessionId, request) =>
+          whenLive(sessionId)(Effect.void).pipe(Effect.andThen(client.requestPermission(sessionId, request)))
+      })
       /** What the frame handlers (Frames.ts) need from here. */
-      const deps: Deps = { config, client }
+      const deps: Deps = { config, client: live }
 
       const uuid = crypto.uuidV4()
 
@@ -167,7 +216,7 @@ export class Agent extends Context.Service<Agent, {
           return session === undefined ? Effect.fail(new SessionNotFound({ sessionId })) : Effect.succeed(session)
         }))
 
-      const emit = (session: Session, event: SessionEvent) => client.emit(session.id, event)
+      const emit = (session: Session, event: SessionEvent) => live.emit(session.id, event)
 
       // --- runtimes ---------------------------------------------------------
 
@@ -269,7 +318,7 @@ export class Agent extends Context.Service<Agent, {
        * config options. The commands and any unavailable MCP servers follow as
        * updates, right after the response.
        */
-      const publish = Effect.fnUntraced(function*(session: Session) {
+      const publish = Effect.fnUntraced(function*(session: Session, history: Option.Option<ReplayResult>) {
         yield* Effect.gen(function*() {
           if (session.commands.length > 0) {
             yield* emit(session, { _tag: "AvailableCommands", commands: session.commands })
@@ -287,21 +336,43 @@ export class Agent extends Context.Service<Agent, {
         return {
           sessionId: session.id,
           configOptions: configOptions(session.settings),
-          commands: session.commands
+          commands: session.commands,
+          history
         } satisfies SessionSetup
       })
 
-      /** Emits the conversation's history (its latest 1,000 messages), oldest first. */
-      const replay = Effect.fnUntraced(function*(session: Session, conn: LettaConnection, conversationId: string) {
-        const pages = yield* History.pages(conn, conversationId).pipe(
-          Stream.take(10),
-          Stream.runCollect,
-          Effect.mapError(unavailable)
-        )
-        const history = Translator.make(translatorContext(path, session.cwd, session.settings, session.mcp))
-        for (const row of Arr.reverse(pages.flat())) yield* emitAll(deps, session, history.history(row))
-        yield* emitAll(deps, session, history.finishTurn("end_turn"))
-      })
+      /**
+       * Emits the conversation's history, oldest first: its latest
+       * {@link REPLAY_PAGE_CAP} pages, and whether that is all of it.
+       *
+       * The replay holds the session's gate to the client from before it asks
+       * Letta until its last update is out, so the session's live events,
+       * whichever fiber sends them, wait and then follow the history in the
+       * order they were sent. A permission request waits the same way; one the
+       * client already has stays open and can be answered meanwhile. The gate
+       * opens however the replay ends, so after a failed or interrupted replay
+       * no more history is sent and the held events go out.
+       */
+      const replay = (session: Session, conn: LettaConnection, conversationId: string) =>
+        Semaphore.withPermits(session.live, 1)(Effect.gen(function*() {
+          // One page past the cap tells a history that ends at the cap from one that goes on.
+          const pages = yield* History.pages(conn, conversationId).pipe(
+            Stream.take(REPLAY_PAGE_CAP + 1),
+            Stream.runCollect,
+            Effect.mapError(unavailable)
+          )
+          const complete = Option.match(Arr.get(pages, REPLAY_PAGE_CAP), {
+            onNone: () => true,
+            onSome: (older) => older.length === 0
+          })
+          const history = Translator.make(translatorContext(path, session.cwd, session.settings, session.mcp))
+          // Straight to the client: this fiber holds the gate.
+          const send = (events: ReadonlyArray<SessionEvent>) =>
+            Effect.forEach(events, (event) => client.emit(session.id, event), { discard: true })
+          for (const row of Arr.reverse(Arr.take(pages, REPLAY_PAGE_CAP).flat())) yield* send(history.history(row))
+          yield* send(history.finishTurn("end_turn"))
+          return { complete } satisfies ReplayResult
+        }))
 
       /**
        * Opens a session that has no Letta conversation yet, without touching
@@ -409,8 +480,9 @@ export class Agent extends Context.Service<Agent, {
       /**
        * Opens a session on a stored conversation in a new scope: Letta and the
        * client's MCP servers connect concurrently, then the runtime starts with
-       * the MCP tools. Replayed history comes before the session goes live. The
-       * scope is closed again if opening fails.
+       * the MCP tools. Replayed history comes before the session goes live: the
+       * runtime's frames wait in its subscription until `attach`. The scope is
+       * closed again if opening fails.
        */
       const openSession = (input: {
         readonly sessionId: string
@@ -441,9 +513,11 @@ export class Agent extends Context.Service<Agent, {
               path
             })
             sessions.set(session.id, session)
-            if (input.replay) yield* replay(session, conn, input.conversationId)
+            const history = input.replay
+              ? Option.some(yield* replay(session, conn, input.conversationId))
+              : Option.none()
             yield* settle(session, yield* attach(session, started, conn))
-            return { session, conversation: stored.conversation }
+            return { session, conversation: stored.conversation, history }
           }))
 
       // --- operations -------------------------------------------------------
@@ -460,7 +534,7 @@ export class Agent extends Context.Service<Agent, {
             (session.mcp.connected.length > 0 ? ` with MCP servers: ${Arr.join(session.mcp.connected, ", ")}` : "") +
             "; Letta creates its conversation with the first prompt"
         )
-        return yield* publish(session)
+        return yield* publish(session, Option.none())
       })
 
       /**
@@ -490,21 +564,28 @@ export class Agent extends Context.Service<Agent, {
           ? open
           : undefined
         if (open !== undefined && existing === undefined) yield* closeOpenSession(open.id)
+        /** What replaying a session without a conversation reports. */
+        const nothing = input.replay ? Option.some(NOTHING_TO_REPLAY) : Option.none()
         if (existing !== undefined) {
-          if (Option.isSome(existing.attachment)) {
-            const attachment = yield* ensureAttached(existing, existing.attachment.value)
-            if (input.replay) yield* replay(existing, attachment.connection, attachment.runtime.conversation_id)
-          }
-          return yield* publish(existing)
+          if (Option.isNone(existing.attachment)) return yield* publish(existing, nothing)
+          const attachment = yield* ensureAttached(existing, existing.attachment.value)
+          // The session is live, perhaps mid-turn: the replay holds its events (see `replay`).
+          const history = input.replay
+            ? Option.some(yield* replay(existing, attachment.connection, attachment.runtime.conversation_id))
+            : Option.none()
+          return yield* publish(existing, history)
         }
         const conversationId = sessionIds.isProvisional(input.sessionId)
           ? yield* sessionIds.conversationOf(input.sessionId)
           : Option.some(input.sessionId)
         if (Option.isNone(conversationId)) {
           // A session that never had a prompt: there is nothing to replay, and still no conversation.
-          return yield* publish(yield* openPending(input))
+          return yield* publish(yield* openPending(input), nothing)
         }
-        const { conversation, session } = yield* openSession({ ...input, conversationId: conversationId.value })
+        const { conversation, history, session } = yield* openSession({
+          ...input,
+          conversationId: conversationId.value
+        })
         const title = Option.filter(
           Option.fromNullishOr(conversation.summary ?? conversation.description),
           Str.isNonEmpty
@@ -517,7 +598,7 @@ export class Agent extends Context.Service<Agent, {
             ...(Option.isSome(updatedAt) ? { updatedAt: updatedAt.value } : {})
           })
         }
-        return yield* publish(session)
+        return yield* publish(session, history)
       }, (effect, input) => withSessionLock(input.sessionId)(effect))
 
       const listSessions = Effect.fn("Agent.listSessions")(function*(input: {
@@ -798,7 +879,7 @@ export class Agent extends Context.Service<Agent, {
         cancel,
         setConfigOption,
         closeSession,
-        foreground: (sessionId) => Effect.sync(() => sessions.get(sessionId)?.foreground ?? "idle")
+        foreground: (sessionId) => whenLive(sessionId)(Effect.sync(() => sessions.get(sessionId)?.foreground ?? "idle"))
       })
     })
   )

@@ -77,6 +77,37 @@ conversations under the id they were created for. A `lacp-` id without a convers
 session again. Sessions opened on a stored conversation (`session/load`, `session/resume` with a conversation
 id) start their runtime at once.
 
+## History replay
+
+`session/load`, and `session/resume` with `replayFrom`, emit the conversation's stored messages before they answer
+(`replay` in `agent/Agent.ts`). `letta/History.ts` reads them newest first in pages of `PAGE_SIZE` (100). A replay
+emits at most `REPLAY_PAGE_CAP` (10) pages, so the latest 1,000 messages, oldest first, through a translator of its
+own. It reads one page past the cap, only to tell a history that ends at the cap from one that goes on.
+`loadSession` returns the outcome as the setup's `history`: `complete` is true when the client was sent the
+conversation from its start, false when older messages were left out, and there is none when no replay was asked
+for. A session without a conversation replays as complete. Nothing on the wire reports this yet.
+
+A session's live events never mix with its history. Each session has a gate to the client (`Session.live`, a
+semaphore of one permit) that `Agent` puts in front of `AcpClient` for the core and the frame handlers: an event
+is sent holding the gate, and a permission request is sent once the gate is free. A replay holds the gate from
+before its first request to Letta until its last update is out. The session's fibers that send meanwhile (the
+frame fiber, a turn-ending fiber, a slash command) wait at the gate in the order they asked and go on when the
+replay is over, so held events follow the history in order, and a turn cannot be answered before its own events.
+A waiting frame fiber leaves later frames in its subscription. The gate opens however the replay ends: after a
+failed or cancelled replay the request fails as before, the session and its turn are untouched, and the held
+events go out.
+
+- A session being opened has no frame fiber until `attach`, after the replay; its runtime's frames wait in the
+  subscription taken before `runtime_start`.
+- A session that is already open, perhaps mid-turn, is the case the gate is for.
+- A permission request that Letta raises during a replay is sent to the client after the history, with the
+  events around it. One the client already has stays open; its answer goes to Letta at once, and the state
+  change that follows waits.
+- The v2 `session/resume` state snapshot reads the state through the gate (`Agent.foreground`), so it comes after
+  the held events and matches what the client was told.
+- Anything that must sit between the history and the live events has to be emitted inside `replay`, while the
+  gate is held.
+
 ## Flow of a prompt
 
 1. The client sends `session/prompt`. `AcpServer` decodes it with the negotiated version's schema and calls
