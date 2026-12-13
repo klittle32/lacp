@@ -102,6 +102,7 @@ const setup = Effect.gen(function*() {
   const asks = new Map<string, Array<Ask>>()
   const client = AcpClient.of({
     select: () => Effect.void,
+    profile: Effect.succeedNone,
     emit: (_sessionId, event) => Ref.update(events, (all) => [...all, event]),
     requestPermission: (_sessionId, request) =>
       Effect.gen(function*() {
