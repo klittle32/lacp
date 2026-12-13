@@ -5,7 +5,8 @@
  * Inputs are decoded leniently (unknown keys are dropped); outputs only carry
  * fields defined by the spec.
  */
-import { Schema } from "effect"
+import { Option, Predicate, Schema } from "effect"
+import * as ClientProfile from "../domain/ClientProfile.ts"
 import { notification, request } from "../jsonrpc/Method.ts"
 import { opt, optNull } from "../SchemaUtil.ts"
 import {
@@ -59,6 +60,29 @@ export const InitializeRequest = Schema.Struct({
 })
 export type InitializeRequest = typeof InitializeRequest.Type
 
+/**
+ * The profile of the client that sent a v1 `initialize`. Terminal auth is a
+ * boolean, or the `terminal-auth` extension older clients put in `_meta`.
+ */
+export const clientProfile = (request: InitializeRequest): ClientProfile.ClientProfile => {
+  const capabilities = request.clientCapabilities ?? {}
+  return ClientProfile.make({
+    protocolVersion: PROTOCOL_VERSION,
+    client: Option.map(Option.fromNullishOr(request.clientInfo), (info) => ({
+      name: info.name,
+      version: info.version
+    })),
+    capabilities: {
+      terminalAuth: capabilities.auth?.terminal === true || capabilities._meta?.["terminal-auth"] === true,
+      notices: Predicate.isNotNullish(capabilities.session?.notices),
+      elicitation: {
+        form: Predicate.isNotNullish(capabilities.elicitation?.form),
+        url: Predicate.isNotNullish(capabilities.elicitation?.url)
+      }
+    }
+  })
+}
+
 export const AgentCapabilities = Schema.Struct({
   loadSession: opt(Schema.Boolean),
   promptCapabilities: opt(Schema.Struct({
@@ -80,6 +104,7 @@ export const AgentCapabilities = Schema.Struct({
   auth: opt(Schema.Struct({ logout: Marker })),
   _meta: Meta
 })
+export type AgentCapabilities = typeof AgentCapabilities.Type
 
 export const AuthMethod = Schema.Union([
   Schema.Struct({

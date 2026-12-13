@@ -7,6 +7,7 @@
  * terminal output is rendered as tool-call text.
  */
 import { Array as Arr, Option, pipe, String as Str } from "effect"
+import * as ClientProfile from "../domain/ClientProfile.ts"
 import {
   type ConfigOption,
   type PermissionRequest,
@@ -21,6 +22,11 @@ import type * as V1 from "./V1.ts"
 export interface ClientFeatures {
   readonly notices: boolean
 }
+
+/** What the projector does for the client `initialize` resolved. */
+export const features = (profile: ClientProfile.ClientProfile): ClientFeatures => ({
+  notices: ClientProfile.presentsNotices(profile)
+})
 
 type Updates = ReadonlyArray<V1.SessionUpdate>
 

@@ -6,7 +6,8 @@
  * receipt plus `state_update` notifications, makes `tool_call_update` an
  * upsert, and turns capability booleans into `{}` markers.
  */
-import { Schema } from "effect"
+import { Option, Predicate, Schema } from "effect"
+import * as ClientProfile from "../domain/ClientProfile.ts"
 import { notification, request } from "../jsonrpc/Method.ts"
 import { opt, optNull } from "../SchemaUtil.ts"
 import {
@@ -50,6 +51,26 @@ export const InitializeRequest = Schema.Struct({
 })
 export type InitializeRequest = typeof InitializeRequest.Type
 
+/**
+ * The profile of the client that sent a v2 `initialize`. Capabilities are
+ * `{}` markers, and the draft needs none for `notice` updates.
+ */
+export const clientProfile = (request: InitializeRequest): ClientProfile.ClientProfile => {
+  const capabilities = request.capabilities ?? {}
+  return ClientProfile.make({
+    protocolVersion: PROTOCOL_VERSION,
+    client: Option.some({ name: request.info.name, version: request.info.version }),
+    capabilities: {
+      terminalAuth: Predicate.isNotNullish(capabilities.auth?.terminal),
+      notices: true,
+      elicitation: {
+        form: Predicate.isNotNullish(capabilities.elicitation?.form),
+        url: Predicate.isNotNullish(capabilities.elicitation?.url)
+      }
+    }
+  })
+}
+
 export const AgentCapabilities = Schema.Struct({
   session: optNull(Schema.Struct({
     prompt: optNull(Schema.Struct({ image: Marker, audio: Marker, embeddedContext: Marker, _meta: Meta })),
@@ -61,6 +82,7 @@ export const AgentCapabilities = Schema.Struct({
   auth: Marker,
   _meta: Meta
 })
+export type AgentCapabilities = typeof AgentCapabilities.Type
 
 export const AuthMethod = Schema.Union([
   Schema.Struct({

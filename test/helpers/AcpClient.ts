@@ -28,6 +28,7 @@ import { AcpClient } from "../../src/agent/Client.ts"
 import { SessionIds } from "../../src/agent/SessionIds.ts"
 import { Settings } from "../../src/agent/Settings.ts"
 import { LacpConfig, type LacpConfigShape } from "../../src/Config.ts"
+import type { ClientProfile } from "../../src/domain/ClientProfile.ts"
 import { Host, type HostShape } from "../../src/Host.ts"
 import { JsonRpcPeer } from "../../src/jsonrpc/Peer.ts"
 import { Transport } from "../../src/jsonrpc/Transport.ts"
@@ -77,6 +78,8 @@ export interface TestClient {
   /** Agent-to-client requests received so far. */
   readonly agentRequests: Effect.Effect<ReadonlyArray<Message>>
   setPermissionPolicy(policy: PermissionPolicy): Effect.Effect<void>
+  /** The client profile the server resolved at `initialize` (none before it). */
+  readonly profile: Effect.Effect<Option.Option<ClientProfile>>
 }
 
 export const allowOnce: PermissionPolicy = (params) => ({
@@ -198,7 +201,8 @@ export const startWith = <E>(
           }
         }).pipe(Effect.scoped),
       agentRequests: Ref.get(agentRequests),
-      setPermissionPolicy: (p) => Ref.set(policy, p)
+      setPermissionPolicy: (p) => Ref.set(policy, p),
+      profile: Context.get(context, AcpClient).profile
     }
     return client
   })

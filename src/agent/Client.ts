@@ -4,43 +4,30 @@
  * The core emits version-neutral events and asks for permission; this service
  * projects both onto whichever protocol version `initialize` negotiated.
  */
-import { Context, Effect, Layer, Option, Ref, String as Str } from "effect"
+import { Context, Effect, Layer, Option, Ref } from "effect"
 import { SecureRandom } from "effect/crypto/SecureRandom"
-import type { Implementation } from "../acp/Content.ts"
 import * as ProjectV1 from "../acp/ProjectV1.ts"
 import * as ProjectV2 from "../acp/ProjectV2.ts"
 import * as V1 from "../acp/V1.ts"
 import * as V2 from "../acp/V2.ts"
 import { LacpConfig } from "../Config.ts"
+import type { ClientProfile } from "../domain/ClientProfile.ts"
 import type { PermissionDecision, PermissionRequest, SessionEvent } from "../domain/Events.ts"
 import { JsonRpcPeer } from "../jsonrpc/Peer.ts"
 
-export type Surface =
-  | { readonly version: 1; readonly capabilities: V1.ClientCapabilities }
-  | { readonly version: 2; readonly capabilities: V2.ClientCapabilities; readonly client: Implementation }
-
-/**
- * Whether a v2 client presents `notice` updates. The v2 draft needs no
- * capability for them, but T3 Code, built on an earlier draft, shows each one
- * as an "Unsupported ACP update" row without its text.
- */
-const presentsNotices = (client: Implementation) => client.name !== "t3-code"
-
-/**
- * Whether a v2 client shows one session's config options for all models.
- * T3 Code (as `t3-code` and the `t3-code-provider-*` connections it checks
- * providers with) opens a session per provider and offers its options with
- * every model in its picker, before a thread's own session exists.
- */
-export const showsOptionsForEveryModel = (client: Implementation) => Str.startsWith(client.name, "t3-code")
-
 type Selected =
-  | { readonly version: 1; readonly projector: ProjectV1.ProjectorV1 }
-  | { readonly version: 2; readonly projector: ProjectV2.ProjectorV2 }
+  | { readonly version: 1; readonly profile: ClientProfile; readonly projector: ProjectV1.ProjectorV1 }
+  | { readonly version: 2; readonly profile: ClientProfile; readonly projector: ProjectV2.ProjectorV2 }
 
 export class AcpClient extends Context.Service<AcpClient, {
-  /** Fixes the protocol surface after `initialize`. */
-  select(surface: Surface): Effect.Effect<void>
+  /** Fixes the client's profile, and with it the protocol surface, at `initialize`. */
+  select(profile: ClientProfile): Effect.Effect<void>
+  /**
+   * The profile `initialize` resolved (none before it): the protocol version,
+   * the client's capabilities and its known quirks. Read it to decide whether
+   * this client supports a feature.
+   */
+  readonly profile: Effect.Effect<Option.Option<ClientProfile>>
   emit(sessionId: string, event: SessionEvent): Effect.Effect<void>
   requestPermission(sessionId: string, request: PermissionRequest): Effect.Effect<PermissionDecision>
 }>()("lacp/agent/AcpClient") {
@@ -58,23 +45,20 @@ export class AcpClient extends Context.Service<AcpClient, {
           : { _tag: "Cancelled" }
 
       return AcpClient.of({
-        select: Effect.fnUntraced(function*(surface) {
-          const projector: Selected = surface.version === 1
-            ? {
-              version: 1,
-              projector: ProjectV1.makeProjector({ notices: surface.capabilities.session?.notices != null })
-            }
+        select: Effect.fnUntraced(function*(profile) {
+          const projector: Selected = profile.protocolVersion === 1
+            ? { version: 1, profile, projector: ProjectV1.makeProjector(ProjectV1.features(profile)) }
             : {
               version: 2,
-              projector: ProjectV2.makeProjector({
+              profile,
+              projector: ProjectV2.makeProjector(ProjectV2.features(profile, {
                 echoPrompts: config.echoPrompts,
-                notices: presentsNotices(surface.client),
-                noticeIdPrefix: `notice-${yield* crypto.uuidV4()}`,
-                everyModelOptions: showsOptionsForEveryModel(surface.client)
-              })
+                noticeIdPrefix: `notice-${yield* crypto.uuidV4()}`
+              }))
             }
           yield* Ref.set(selected, Option.some(projector))
         }),
+        profile: Effect.map(Ref.get(selected), Option.map((s) => s.profile)),
         emit: Effect.fnUntraced(function*(sessionId, event) {
           const surface = yield* Ref.get(selected)
           if (Option.isNone(surface)) return

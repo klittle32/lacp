@@ -55,6 +55,7 @@ const setup = Effect.gen(function*() {
     AcpClient,
     AcpClient.of({
       select: () => Effect.void,
+      profile: Effect.succeedNone,
       emit: (_sessionId, event) =>
         event._tag === "SessionInfo" && interruptOnSessionInfo.armed ? interruptSelf : Effect.void,
       requestPermission: () => Effect.die("no permission requests here")
