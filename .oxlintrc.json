@@ -1,7 +1,8 @@
 {
   "$schema": "./node_modules/@effect/tsgo/oxlint-schema.json",
   "extends": [
-    "./node_modules/@effect/tsgo/oxlint-presets/recommended.json"
+    "./node_modules/@effect/tsgo/oxlint-presets/recommended.json",
+    "./node_modules/@effect/tsgo/oxlint-presets/effect-native.json"
   ],
   "plugins": [
     "typescript",
@@ -22,6 +23,7 @@
     "reportUnusedDisableDirectives": "error"
   },
   "rules": {
+    "effecttsgo/abort-controller-in-effect": "error",
     "effecttsgo/async-function": "error",
     "effecttsgo/crypto-random-uuid": "error",
     "effecttsgo/crypto-random-uuid-in-effect": "error",
@@ -38,10 +40,18 @@
     "effecttsgo/global-random-in-effect": "error",
     "effecttsgo/global-timers": "error",
     "effecttsgo/global-timers-in-effect": "error",
+    "effecttsgo/instance-of-schema": "error",
     "effecttsgo/new-promise": "error",
     "effecttsgo/node-builtin-import": "error",
+    "effecttsgo/prefer-effect-array": "error",
+    "effecttsgo/prefer-effect-number": "error",
+    "effecttsgo/prefer-effect-record": "error",
+    "effecttsgo/prefer-effect-string": "error",
     "effecttsgo/process-env": "error",
     "effecttsgo/process-env-in-effect": "error",
+    "effecttsgo/promise-all-in-effect": "error",
+    "effecttsgo/promise-race-in-effect": "error",
+    "effecttsgo/schema-sync": "error",
     "effecttsgo/try-catch-in-effect-gen": "error",
     "typescript/consistent-type-imports": [
       "error",

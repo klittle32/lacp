@@ -7,7 +7,7 @@
  * Effort is applied through the model's catalog preset where it has one, and
  * with `letta model set --reasoning` otherwise; the mode is device state.
  */
-import { Cache, Context, Duration, Effect, Equal, Exit, Layer, Match, Option, Schema } from "effect"
+import { Array as Arr, Cache, Context, Duration, Effect, Equal, Exit, Layer, Match, Option, Schema } from "effect"
 import { LacpConfig } from "../Config.ts"
 import type { ConfigOption } from "../domain/Events.ts"
 import { LettaAppServer, type LettaConnection } from "../letta/AppServer.ts"
@@ -115,7 +115,7 @@ export const configOptions = (settings: SessionSettings): ReadonlyArray<ConfigOp
       onNone: () => Option.getOrElse(settings.model, () => "")
     })
     const choices = Models.modelChoices(settings.models)
-    if (!choices.some((c) => c.value === current)) choices.unshift({ value: current, name: current })
+    if (!Arr.some(choices, (c) => c.value === current)) choices.unshift({ value: current, name: current })
     options.push({ id: MODEL_CONFIG_ID, name: "Model", category: "model", currentValue: current, options: choices })
   }
   const levels = choosable(Option.match(choice, { onNone: () => [], onSome: (c) => c.levels }))
@@ -138,7 +138,7 @@ export const configOptions = (settings: SessionSettings): ReadonlyArray<ConfigOp
     description: "When Letta Code asks before running tools",
     category: "mode",
     currentValue: Option.getOrElse(settings.mode, () => DEFAULT_PERMISSION_MODE),
-    options: MODES.map((m) => ({ value: m.value, name: m.name, description: m.description }))
+    options: Arr.map(MODES, (m) => ({ value: m.value, name: m.name, description: m.description }))
   })
   return options
 }

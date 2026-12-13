@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Option } from "effect"
+import { Array as Arr, Option, pipe } from "effect"
 import * as Models from "../src/letta/Models.ts"
 import type { ModelEntry } from "../src/letta/Protocol.ts"
 
@@ -22,17 +22,20 @@ describe("Models.catalog", () => {
     const [choice] = Models.catalog([opus("high"), opus("none"), opus("medium")])
     assert.strictEqual(choice?.key, "anthropic/claude-opus")
     assert.strictEqual(choice?.name, "Claude Opus · anthropic")
-    assert.deepStrictEqual(choice?.presets.map((p) => p.effort), ["none", "medium", "high"])
+    assert.deepStrictEqual(
+      choice === undefined ? undefined : Arr.map(choice.presets, (p) => p.effort),
+      ["none", "medium", "high"]
+    )
     assert.deepStrictEqual(choice?.levels, ["none", "medium", "high"])
   })
 
   it("keeps context-window variants as separate models", () => {
     const choices = Models.catalog([opus("medium"), opus("medium", 1_000_000)])
-    assert.deepStrictEqual(choices.map((c) => c.key), [
+    assert.deepStrictEqual(Arr.map(choices, (c) => c.key), [
       "anthropic/claude-opus@200000",
       "anthropic/claude-opus@1000000"
     ])
-    assert.deepStrictEqual(choices.map((c) => c.name), [
+    assert.deepStrictEqual(Arr.map(choices, (c) => c.name), [
       "Claude Opus · anthropic · 200K",
       "Claude Opus · anthropic · 1M"
     ])
@@ -60,7 +63,7 @@ describe("Models.catalog", () => {
       [grok("low"), grok("medium"), grok("high"), own],
       [{ id: "lc-xai/grok-4.7", handle: "lc-xai/grok-4.7", context_window_limit: 500_000, reasoning_levels: [] }]
     )
-    const byok = choices.find((c) => c.handle === "lc-xai/grok-4.7")
+    const byok = pipe(choices, Arr.findFirst((c) => c.handle === "lc-xai/grok-4.7"), Option.getOrUndefined)
     assert.deepStrictEqual(byok?.levels, ["low", "medium", "high"])
     assert.deepStrictEqual(byok?.presets, [])
   })
@@ -126,6 +129,6 @@ describe("Models helpers", () => {
   })
 
   it("formats context windows", () => {
-    assert.deepStrictEqual([200_000, 1_000_000, 1_500_000].map(Models.formatTokens), ["200K", "1M", "1.5M"])
+    assert.deepStrictEqual(Arr.map([200_000, 1_000_000, 1_500_000], Models.formatTokens), ["200K", "1M", "1.5M"])
   })
 })

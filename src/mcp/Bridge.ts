@@ -6,7 +6,22 @@
  * a failing server cannot leak or block the others), registers their tools with
  * the session's Letta runtime, and executes Letta's tool calls against them.
  */
-import { Context, Effect, Exit, Layer, Match, Option, PubSub, Schema, Scope, Semaphore, Stream } from "effect"
+import {
+  Array as Arr,
+  Context,
+  Effect,
+  Exit,
+  Layer,
+  Match,
+  Option,
+  pipe,
+  PubSub,
+  Schema,
+  Scope,
+  Semaphore,
+  Stream,
+  String as Str
+} from "effect"
 import { HttpClient } from "effect/http"
 import { ChildProcessSpawner } from "effect/process"
 import type { ToolKind } from "../acp/Content.ts"
@@ -50,18 +65,19 @@ export const empty: McpBridge = {
 const hash = (text: string) => {
   let h = 0x811c9dc5
   for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i)
+    h ^= pipe(text, Str.charCodeAt(i), Option.getOrElse(() => 0))
     h = Math.imul(h, 0x01000193)
   }
   return (h >>> 0).toString(36)
 }
 
-const sanitize = (text: string) => text.replace(/[^A-Za-z0-9_-]/g, "_")
+const sanitize = (text: string) => Str.replace(text, /[^A-Za-z0-9_-]/g, "_")
 
 /** `mcp__<server>__<tool>`, restricted to the characters and length model APIs accept. */
 export const lettaToolName = (server: string, tool: string) => {
   const name = `mcp__${sanitize(server)}__${sanitize(tool)}`
-  return name.length <= MAX_NAME ? name : `${name.slice(0, MAX_NAME - 9)}_${hash(name).padStart(8, "0").slice(0, 8)}`
+  const suffix = pipe(hash(name), Str.padStart(8, "0"), Str.slice(0, 8))
+  return name.length <= MAX_NAME ? name : `${Str.slice(name, 0, MAX_NAME - 9)}_${suffix}`
 }
 
 const decodeContent = Schema.decodeUnknownOption(Mcp.Content)
@@ -122,9 +138,10 @@ export const connectAll = Effect.fnUntraced(function*(
     }),
     { concurrency: "unbounded" }
   )
-  const connections = results.flatMap((r) => (r._tag === "Success" ? [r.success] : []))
-  const failures = results.flatMap((r): Array<McpFailure> =>
-    r._tag === "Failure" ? [{ server: r.failure.server, message: r.failure.message }] : []
+  const connections = Arr.flatMap(results, (r) => (r._tag === "Success" ? [r.success] : []))
+  const failures = Arr.flatMap(
+    results,
+    (r): Array<McpFailure> => r._tag === "Failure" ? [{ server: r.failure.server, message: r.failure.message }] : []
   )
   for (const failure of failures) yield* Effect.logWarning(`MCP server ${failure.server}: ${failure.message}`)
 
@@ -193,7 +210,7 @@ export const connectAll = Effect.fnUntraced(function*(
         )
       }),
     changes: Stream.fromPubSub(changes),
-    connected: connections.map((c) => c.server.name),
+    connected: Arr.map(connections, (c) => c.server.name),
     failures
   } satisfies McpBridge
 })

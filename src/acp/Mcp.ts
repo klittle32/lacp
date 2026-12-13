@@ -3,13 +3,17 @@
  * version-neutral MCP server configs. Entries that do not decode, or use the
  * unsupported SSE transport, are skipped with a warning.
  */
-import { Effect, Option, Schema } from "effect"
+import { Array as Arr, Effect, Option, pipe, Record as Rec, Schema } from "effect"
 import type { McpServerConfig } from "../mcp/Config.ts"
 import * as V1 from "./V1.ts"
 import * as V2 from "./V2.ts"
 
 const record = (pairs: ReadonlyArray<{ readonly name: string; readonly value: string }> | undefined) =>
-  Object.fromEntries((pairs ?? []).map((p) => [p.name, p.value]))
+  pipe(
+    pairs ?? [],
+    Arr.map((p): [string, string] => [p.name, p.value]),
+    Rec.fromEntries
+  )
 
 const decodeV1 = Schema.decodeUnknownOption(V1.McpServer)
 const decodeV2 = Schema.decodeUnknownOption(V2.McpServer)

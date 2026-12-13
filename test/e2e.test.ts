@@ -8,7 +8,19 @@
  */
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Config, Effect, FileSystem, Layer, Option, Path, Predicate, Schedule, Schema } from "effect"
+import {
+  Array as Arr,
+  Config,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  pipe,
+  Predicate,
+  Schedule,
+  Schema
+} from "effect"
 import { fileURLToPath } from "node:url"
 import type { LettaRuntime } from "../src/Config.ts"
 import { layerWebSocket, LettaAppServer } from "../src/letta/AppServer.ts"
@@ -129,13 +141,20 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
         prompt: [{ type: "text", text: "please inspect $TRANSCRIPT_PATH" }]
       })
       yield* client.update((u) => u.sessionUpdate === "user_message" && u.messageId === second.result.messageId)
-      const from = (yield* client.updates).findIndex((u) => u.messageId === second.result.messageId)
+      const from = pipe(
+        yield* client.updates,
+        Arr.findFirstIndex((u) => u.messageId === second.result.messageId),
+        Option.getOrElse(() => -1)
+      )
       yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "idle", from)
       const turn = (yield* client.updates).slice(from)
-      assert.isTrue(turn.some((u) => u.sessionUpdate === "state_update" && u.state === "requires_action"))
-      assert.isTrue(turn.some((u) => u.sessionUpdate === "terminal_update" && u.command !== undefined))
+      assert.isTrue(Arr.some(turn, (u) => u.sessionUpdate === "state_update" && u.state === "requires_action"))
+      assert.isTrue(Arr.some(turn, (u) => u.sessionUpdate === "terminal_update" && u.command !== undefined))
       assert.isTrue(
-        turn.some((u) => u.sessionUpdate === "tool_call_update" && (u.status === "completed" || u.status === "failed"))
+        Arr.some(
+          turn,
+          (u) => u.sessionUpdate === "tool_call_update" && (u.status === "completed" || u.status === "failed")
+        )
       )
       const [permission] = yield* client.agentRequests
       assert.strictEqual(permission?.method, "session/request_permission")
@@ -149,8 +168,12 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
       const resumed = yield* client.request("session/resume", { sessionId, cwd, replayFrom: { type: "start" } })
       assert.isDefined(resumed.result.configOptions)
       const replayed = (yield* client.updates).slice(resumedFrom)
-      assert.isTrue(replayed.some((u) => u.sessionUpdate === "agent_message_chunk" && u.content.text === "pong"))
-      assert.isTrue(replayed.some((u) => u.sessionUpdate === "user_message_chunk" && u.content.text.includes("hello")))
+      assert.isTrue(
+        Arr.some(replayed, (u) => u.sessionUpdate === "agent_message_chunk" && u.content.text === "pong")
+      )
+      assert.isTrue(
+        Arr.some(replayed, (u) => u.sessionUpdate === "user_message_chunk" && u.content.text.includes("hello"))
+      )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 180_000)
 
   it.live("ACP v2: the client's MCP servers are registered with Letta as external tools", () =>
@@ -169,7 +192,7 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
       yield* client.update((u) => u.sessionUpdate === "agent_message_chunk" && u.content.text === "pong")
       // T3 Code gets notices as tool calls: none may report the server as unavailable.
       assert.isFalse(
-        (yield* client.updates).some((u) => u.sessionUpdate === "notice" || /unavailable/.test(u.title ?? ""))
+        Arr.some(yield* client.updates, (u) => u.sessionUpdate === "notice" || /unavailable/.test(u.title ?? ""))
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 180_000)
 
@@ -199,11 +222,13 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
           Effect.timeout("60 seconds")
         )
         assert.strictEqual(ended.stopReason, "end_turn")
-        const texts = (yield* client.updates).filter((u) => u.sessionUpdate === "agent_message_chunk").map((u) =>
-          u.content.text
+        const texts = pipe(
+          yield* client.updates,
+          Arr.filter((u) => u.sessionUpdate === "agent_message_chunk"),
+          Arr.map((u) => u.content.text)
         )
         assert.deepStrictEqual(texts, ["Started a worker; it will report back.", "Here is the listing: a.txt b.txt"])
-        assert.isFalse((yield* client.updates).some((u) => u.sessionUpdate === "user_message_chunk"))
+        assert.isFalse(Arr.some(yield* client.updates, (u) => u.sessionUpdate === "user_message_chunk"))
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     180_000
   )
@@ -258,7 +283,7 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
       })
       assert.deepStrictEqual(reply.result, { stopReason: "end_turn" })
       assert.isTrue(
-        (yield* client.updates).some((u) => u.sessionUpdate === "agent_message_chunk" && u.content.text === "pong")
+        Arr.some(yield* client.updates, (u) => u.sessionUpdate === "agent_message_chunk" && u.content.text === "pong")
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 180_000)
 })

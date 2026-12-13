@@ -1,6 +1,6 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Context, Effect, FileSystem, Layer, Option, Path, Ref, Schema } from "effect"
+import { Array as Arr, Context, Effect, FileSystem, Layer, Option, Path, Ref, Schema } from "effect"
 import { AgentResolver } from "../src/agent/AgentResolver.ts"
 import { LacpConfig, type LacpConfigShape } from "../src/Config.ts"
 import { Host } from "../src/Host.ts"
@@ -78,7 +78,7 @@ describe("AgentResolver", () => {
       assert.strictEqual(error._tag, "AgentUnavailable")
       assert.isFalse(error.auth)
       assert.include(error.message, "ECONNREFUSED")
-      const asked = (yield* Ref.get(fake.commands)).filter((c) => c.type === "agent_retrieve")
+      const asked = Arr.filter(yield* Ref.get(fake.commands), (c) => c.type === "agent_retrieve")
       assert.strictEqual(asked.length, 1)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
@@ -113,7 +113,7 @@ describe("AgentResolver", () => {
       yield* writeSettings(cwd, "settings.local.json", { lastAgent: "agent-project" })
       assert.strictEqual(yield* resolver.resolve(fake.connection, cwd), "agent-project")
       assert.strictEqual(yield* resolver.resolve(fake.connection, cwd), "agent-project")
-      const asked = (yield* Ref.get(fake.commands)).filter((c) => c.type === "agent_retrieve")
+      const asked = Arr.filter(yield* Ref.get(fake.commands), (c) => c.type === "agent_retrieve")
       assert.strictEqual(asked.length, 1)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 

@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Fiber, Option, Ref } from "effect"
+import { Array as Arr, Effect, Fiber, Option, pipe, Ref } from "effect"
 import { AGENT_NAME, AGENT_TITLE, VERSION } from "../src/Version.ts"
 import { initializeHybrid, initializeV1, isInput, setupV1, setupV2, start, text } from "./helpers/AcpClient.ts"
 import * as Fake from "./helpers/FakeLetta.ts"
@@ -90,7 +90,13 @@ describe("ACP v1 sessions", () => {
       // Until the first prompt there is no runtime to report its commands, so the built-ins stand in.
       const builtins = yield* client.update((u) => u.sessionUpdate === "available_commands_update")
       assert.include(builtins.availableCommands.map((c: any) => c.name), "compact")
-      assert.isUndefined((yield* Ref.get(fake.commands)).find((c) => c.type === "runtime_start"))
+      assert.isUndefined(
+        pipe(
+          yield* Ref.get(fake.commands),
+          Arr.findFirst((c) => c.type === "runtime_start"),
+          Option.getOrUndefined
+        )
+      )
 
       // The first prompt starts the conversation, whose runtime reports the commands it has.
       yield* client.request("session/prompt", { sessionId, prompt: text("hello") }).pipe(Effect.forkChild)
@@ -100,7 +106,11 @@ describe("ACP v1 sessions", () => {
       )
       assert.deepStrictEqual(commands.availableCommands.map((c: any) => c.name), ["compact", "init", "plan"])
       assert.deepStrictEqual(commands.availableCommands[2].input, { hint: "<on|off>" })
-      const start = (yield* Ref.get(fake.commands)).find((c) => c.type === "runtime_start") as any
+      const start = pipe(
+        yield* Ref.get(fake.commands),
+        Arr.findFirst((c) => c.type === "runtime_start"),
+        Option.getOrUndefined
+      ) as any
       assert.strictEqual(start.agent_id, Fake.AGENT_ID)
       assert.strictEqual(start.cwd, "/work")
       assert.deepStrictEqual(start.client_info, agentInfo)
@@ -134,17 +144,24 @@ describe("ACP v1 sessions", () => {
       const reply = yield* Fiber.join(prompt)
       assert.deepStrictEqual(reply.result, { stopReason: "end_turn" })
       const updates = yield* client.updates
-      const kinds = updates.map((u) => u.sessionUpdate)
+      const kinds = Arr.map(updates, (u) => u.sessionUpdate)
       assert.include(kinds, "agent_thought_chunk")
       assert.deepStrictEqual(
-        updates.filter((u) => u.sessionUpdate === "agent_message_chunk").map((u) => [u.messageId, u.content.text]),
+        pipe(
+          updates,
+          Arr.filter((u) => u.sessionUpdate === "agent_message_chunk"),
+          Arr.map((u) => [u.messageId, u.content.text])
+        ),
         [["o-a", "Hel"], ["o-a", "lo"]]
       )
-      assert.deepStrictEqual(updates.find((u) => u.sessionUpdate === "usage_update"), {
-        sessionUpdate: "usage_update",
-        used: 1234,
-        size: 200_000
-      })
+      assert.deepStrictEqual(
+        pipe(updates, Arr.findFirst((u) => u.sessionUpdate === "usage_update"), Option.getOrUndefined),
+        {
+          sessionUpdate: "usage_update",
+          used: 1234,
+          size: 200_000
+        }
+      )
       assert.notInclude(kinds, "state_update")
       assert.notInclude(kinds, "user_message")
     }))
@@ -179,7 +196,11 @@ describe("ACP v1 sessions", () => {
       yield* fake.waitFor((c) => c.type === "abort_message")
       yield* fake.emit(Fake.turnFinished(conversation, "cancelled"))
       assert.deepStrictEqual((yield* Fiber.join(prompt)).result, { stopReason: "cancelled" })
-      const last = (yield* client.updates).findLast((u) => u.toolCallId === "call-1")
+      const last = pipe(
+        yield* client.updates,
+        Arr.findLast((u) => u.toolCallId === "call-1"),
+        Option.getOrUndefined
+      )
       assert.strictEqual(last.status, "failed")
     }))
 
@@ -311,9 +332,13 @@ describe("ACP v1 sessions", () => {
       const command = (yield* fake.waitFor((c) => c.type === "execute_command")) as any
       assert.strictEqual(command.command_id, "compact")
       assert.strictEqual(command.args, "now")
-      const output = (yield* client.updates).find((u) => u.sessionUpdate === "agent_message_chunk")
+      const output = pipe(
+        yield* client.updates,
+        Arr.findFirst((u) => u.sessionUpdate === "agent_message_chunk"),
+        Option.getOrUndefined
+      )
       assert.strictEqual(output.content.text, "Compacted.")
-      assert.isUndefined((yield* Ref.get(fake.commands)).find(isInput))
+      assert.isUndefined(pipe(yield* Ref.get(fake.commands), Arr.findFirst(isInput), Option.getOrUndefined))
     }))
 
   it.live("loads a session by replaying its history before responding", () =>
@@ -344,7 +369,7 @@ describe("ACP v1 sessions", () => {
       const loaded = yield* client.request("session/load", { sessionId: "conv-old", cwd: "/work", mcpServers: [] })
       assert.strictEqual(loaded.result.modes.currentModeId, "standard")
       const updates = yield* client.updates
-      assert.deepStrictEqual(updates.slice(0, 3).map((u) => u.sessionUpdate), [
+      assert.deepStrictEqual(Arr.map(updates.slice(0, 3), (u) => u.sessionUpdate), [
         "user_message_chunk",
         "tool_call",
         "agent_message_chunk"
@@ -367,15 +392,15 @@ describe("ACP v1 sessions", () => {
       const client = yield* start(fake)
       yield* client.request("initialize", initializeV1)
       yield* client.request("session/load", { sessionId: "conv-old", cwd: "/work", mcpServers: [] })
-      const replayed = (yield* client.updates).filter((u) => u.sessionUpdate === "agent_message_chunk")
-      assert.deepStrictEqual(replayed.map((u) => u.content.text), [
+      const replayed = Arr.filter(yield* client.updates, (u) => u.sessionUpdate === "agent_message_chunk")
+      assert.deepStrictEqual(Arr.map(replayed, (u) => u.content.text), [
         "Message m1",
         "Message m2",
         "Message m3",
         "Message m4"
       ])
-      const requests = (yield* Ref.get(fake.commands)).filter((c) => c.type === "conversation_messages_list")
-      assert.deepStrictEqual(requests.map((c: any) => c.query.before), [undefined, "m3"])
+      const requests = Arr.filter(yield* Ref.get(fake.commands), (c) => c.type === "conversation_messages_list")
+      assert.deepStrictEqual(Arr.map(requests, (c: any) => c.query.before), [undefined, "m3"])
     }))
 
   it.live("lists sessions for a project", () =>
@@ -414,7 +439,7 @@ describe("ACP v1 sessions", () => {
       )
       yield* fake.emit(Fake.turnFinished(conversation))
       assert.deepStrictEqual((yield* Fiber.join(prompt)).result, { stopReason: "end_turn" })
-      assert.notInclude((yield* client.updates).map((u) => u.sessionUpdate), "user_message_chunk")
+      assert.notInclude(Arr.map(yield* client.updates, (u) => u.sessionUpdate), "user_message_chunk")
     }))
 })
 
@@ -448,7 +473,7 @@ describe("ACP v2 sessions", () => {
       const idle = yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "idle")
       assert.deepStrictEqual(idle, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" })
       // Prompts are not echoed by default: T3 Code would show the echo as a second message.
-      assert.notInclude((yield* client.updates).map((u) => u.sessionUpdate), "user_message")
+      assert.notInclude(Arr.map(yield* client.updates, (u) => u.sessionUpdate), "user_message")
     }))
 
   it.live("echoes prompts as user_message with --echo-prompts", () =>
@@ -518,12 +543,14 @@ describe("ACP v2 sessions", () => {
       }))
       yield* fake.emit(Fake.turnFinished(conversation))
       yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "idle")
-      const terminals = (yield* client.updates).filter((u) => u.sessionUpdate === "terminal_update")
+      const terminals = Arr.filter(yield* client.updates, (u) => u.sessionUpdate === "terminal_update")
       assert.strictEqual(terminals[0].command, "npm test")
       assert.strictEqual(Buffer.from(terminals[1].output.data, "base64").toString(), "all tests passed\n")
       assert.deepStrictEqual(terminals[1].exitStatus, { exitCode: 0 })
-      const final = (yield* client.updates).findLast((u) =>
-        u.sessionUpdate === "tool_call_update" && u.toolCallId === "sh"
+      const final = pipe(
+        yield* client.updates,
+        Arr.findLast((u) => u.sessionUpdate === "tool_call_update" && u.toolCallId === "sh"),
+        Option.getOrUndefined
       )
       assert.strictEqual(final.status, "completed")
       assert.deepStrictEqual(final.content, [{ type: "terminal", terminalId: "sh" }])
@@ -578,7 +605,7 @@ describe("ACP v2 sessions", () => {
         { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Earlier answer" } },
         { sessionUpdate: "session_info_update", title: "Earlier work" }
       ])
-      assert.isTrue(updates.some((u) => u.sessionUpdate === "state_update" && u.state === "idle"))
+      assert.isTrue(Arr.some(updates, (u) => u.sessionUpdate === "state_update" && u.state === "idle"))
 
       const bad = yield* client.request("session/resume", {
         sessionId: "conv-old",

@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { type Cause, Context, Deferred, Effect, Fiber, Layer, Queue, Schema } from "effect"
+import { Array as Arr, type Cause, Context, Deferred, Effect, Fiber, Layer, Queue, Schema, String as Str } from "effect"
 import { RpcError } from "../src/jsonrpc/JsonRpc.ts"
 import * as Method from "../src/jsonrpc/Method.ts"
 import { JsonRpcPeer } from "../src/jsonrpc/Peer.ts"
@@ -36,7 +36,7 @@ describe("JsonRpcPeer", () => {
       const { peer, receive, send } = yield* harness
       const notes: Array<number> = []
       yield* Effect.forkScoped(peer.serve(Method.router([
-        Method.handle(Echo, ({ text }) => Effect.succeed({ text: text.toUpperCase() })),
+        Method.handle(Echo, ({ text }) => Effect.succeed({ text: Str.toUpperCase(text) })),
         Method.handleNotification(Note, ({ n }) => Effect.sync(() => void notes.push(n)))
       ])))
 
@@ -80,7 +80,7 @@ describe("JsonRpcPeer", () => {
         { jsonrpc: "2.0", id: 2, method: "echo", params: { text: "b" } }
       ])
       const reply = yield* receive
-      assert.isTrue(Array.isArray(reply))
+      assert.isTrue(Arr.isArray(reply))
       assert.deepStrictEqual(reply.map((r: any) => r.result.text), ["a", "b"])
     }))
 

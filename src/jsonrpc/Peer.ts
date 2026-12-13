@@ -199,7 +199,7 @@ export const makePeer = Effect.fnUntraced(function*(
       Effect.matchEffect({
         onFailure: (error) => write(failure(null, RpcError.parseError({ reason: error.message }))),
         onSuccess: (json) => {
-          if (!Array.isArray(json)) {
+          if (!Arr.isArray(json)) {
             return classify(dispatcher, json).pipe(
               Effect.flatMap(Option.match({
                 onNone: () => Effect.void,
@@ -211,7 +211,7 @@ export const makePeer = Effect.fnUntraced(function*(
           if (json.length === 0) return write(failure(null, RpcError.invalidRequest({ reason: "empty batch" })))
           // A batch: answered by one array holding a response per request.
           return Effect.forEach(json, (raw) => classify(dispatcher, raw)).pipe(
-            Effect.map((items) => items.flatMap(Option.toArray)),
+            Effect.map((items) => Arr.flatMap(items, Option.toArray)),
             Effect.flatMap((items) =>
               Effect.forEach(items, (item) => respond(dispatcher, item), { concurrency: "unbounded" }).pipe(
                 Effect.flatMap((responses) => Arr.isReadonlyArrayNonEmpty(responses) ? write(responses) : Effect.void),

@@ -6,7 +6,7 @@
  * - Streamable HTTP: each message is POSTed; the reply is JSON or an SSE stream.
  *   Server-initiated messages arrive on an optional GET event stream.
  */
-import { type Cause, Effect, FiberSet, Option, Queue, Schema, type Scope, Stream } from "effect"
+import { type Cause, Effect, FiberSet, Option, Queue, Schema, type Scope, Stream, String as Str } from "effect"
 import { Sse } from "effect/encoding"
 import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -24,7 +24,7 @@ type Stdio = Extract<McpServerConfig, { readonly _tag: "Stdio" }>
 type Http = Extract<McpServerConfig, { readonly _tag: "Http" }>
 
 const lines = <E>(stream: Stream.Stream<Uint8Array, E>) =>
-  stream.pipe(Stream.decodeText(), Stream.splitLines, Stream.filter((line) => line.trim() !== ""))
+  stream.pipe(Stream.decodeText(), Stream.splitLines, Stream.filter((line) => Str.trim(line) !== ""))
 
 /** Spawns a stdio MCP server in `cwd`; it is stopped when the scope closes. */
 export const stdio = Effect.fnUntraced(function*(config: Stdio, cwd: string) {
@@ -102,7 +102,7 @@ export const http = Effect.fnUntraced(function*(config: Http): Effect.fn.Return<
     response.stream.pipe(
       Stream.decodeText(),
       Stream.pipeThroughChannel(Sse.decode()),
-      Stream.runForEach((event) => (event.data.trim() === "" ? Effect.void : Queue.offer(incoming, event.data))),
+      Stream.runForEach((event) => (Str.trim(event.data) === "" ? Effect.void : Queue.offer(incoming, event.data))),
       Effect.catch((error) => Effect.logDebug(`[mcp:${config.name}] event stream ended`, error))
     )
 
@@ -131,17 +131,17 @@ export const http = Effect.fnUntraced(function*(config: Http): Effect.fn.Return<
         const body = yield* response.text.pipe(Effect.orElseSucceed(() => ""))
         yield* failRequest(
           line,
-          `HTTP ${response.status} from ${config.url}${body === "" ? "" : `: ${body.slice(0, 500)}`}`
+          `HTTP ${response.status} from ${config.url}${body === "" ? "" : `: ${Str.slice(body, 0, 500)}`}`
         )
         return
       }
       const type = response.headers["content-type"] ?? ""
-      if (type.includes("text/event-stream")) {
+      if (Str.includes(type, "text/event-stream")) {
         yield* readEvents(response)
         return
       }
       const body = yield* response.text
-      if (body.trim() !== "") yield* Queue.offer(incoming, body)
+      if (Str.trim(body) !== "") yield* Queue.offer(incoming, body)
     },
     (effect, line) =>
       Effect.catch(effect, (error) => failRequest(line, `Request to ${config.url} failed: ${error.message}`))

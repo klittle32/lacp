@@ -19,7 +19,7 @@
  *   there too: the entry's own `reasoning_effort` is copied from the hosted
  *   model's first preset and selects nothing.
  */
-import { Equal, Option, Predicate, Schema } from "effect"
+import { Array as Arr, Equal, Option, Order, pipe, Predicate, Schema, String as Str } from "effect"
 import type { SelectChoice } from "../domain/Events.ts"
 import type { ModelEntry, ModelSettings } from "./Protocol.ts"
 
@@ -80,7 +80,7 @@ const effortOf = (entry: ModelEntry) =>
 
 const inOrder = (efforts: Iterable<Effort>) => {
   const set = new Set(efforts)
-  return EFFORTS.filter((effort) => set.has(effort))
+  return Arr.filter(EFFORTS, (effort) => set.has(effort))
 }
 
 /** `200K`, `1M`, … */
@@ -91,20 +91,21 @@ export const formatTokens = (tokens: number) =>
     ? `${Math.round(tokens / 1000)}K`
     : `${tokens}`
 
-const provider = (handle: string) => handle.includes("/") ? handle.slice(0, handle.indexOf("/")) : undefined
+const provider = (handle: string) =>
+  pipe(Str.indexOf(handle, "/"), Option.map((index) => Str.slice(handle, 0, index)), Option.getOrUndefined)
 
 /** For a model on a provider the user added, the same model on the hosted provider of its type. */
 const hostedHandle = (entry: ModelEntry): string | undefined => {
   const type = entry.updateArgs?.["provider_type"]
   const name = provider(entry.handle)
   return Predicate.isString(type) && name !== undefined && name !== type
-    ? `${type}/${entry.handle.slice(name.length + 1)}`
+    ? `${type}/${Str.slice(entry.handle, name.length + 1)}`
     : undefined
 }
 
 /** Letta Code's choice for new agents ranks 2 (`auto`), else 1 (marked default), else 0. */
 const rankOf = (entries: ReadonlyArray<ModelEntry>) =>
-  entries.some((e) => e.id === "auto") ? 2 : entries.some((e) => e.isDefault === true) ? 1 : 0
+  Arr.some(entries, (e) => e.id === "auto") ? 2 : Arr.some(entries, (e) => e.isDefault === true) ? 1 : 0
 
 /**
  * Groups `list_models` entries into model choices, taking each model's levels
@@ -125,33 +126,37 @@ export const catalog = (
   for (const { first } of groups.values()) variants.set(first.handle, (variants.get(first.handle) ?? 0) + 1)
 
   const reportedFor = (handle: string, contextWindow: Option.Option<number>) =>
-    rows
-      .filter((row) =>
+    pipe(
+      rows,
+      Arr.filter((row) =>
         row.handle === handle &&
         (Option.isNone(contextWindow) || row.context_window_limit == null ||
           row.context_window_limit === contextWindow.value)
-      )
-      .flatMap((row) => (row.reasoning_levels ?? []).flatMap((level) => Option.toArray(decodeEffort(level))))
+      ),
+      Arr.flatMap((row) => Arr.flatMap(row.reasoning_levels ?? [], (level) => Option.toArray(decodeEffort(level))))
+    )
 
   const presetsOf = (group: ReadonlyArray<ModelEntry>) => {
     const presets: Array<Preset> = []
     for (const entry of group) {
       const effort = effortOf(entry)
-      if (Option.isSome(effort) && !presets.some((p) => p.effort === effort.value)) {
+      if (Option.isSome(effort) && !Arr.some(presets, (p) => p.effort === effort.value)) {
         presets.push({ effort: effort.value, id: entry.id })
       }
     }
-    return presets.toSorted((a, b) => EFFORTS.indexOf(a.effort) - EFFORTS.indexOf(b.effort))
+    return Arr.sort(presets, Order.mapInput(Order.Number, (preset: Preset) => EFFORTS.indexOf(preset.effort)))
   }
 
   /** The levels of a hosted model, matching the context window where one of its variants does. */
   const hostedLevels = (handle: string, contextWindow: Option.Option<number>): ReadonlyArray<Effort> => {
-    const hosted = Array.from(groups.values()).filter(({ first }) => first.handle === handle)
-    const group = hosted.find(({ first }) => Equal.equals(contextWindowOf(first), contextWindow)) ??
-      hosted[0]
+    const hosted = Arr.filter(Array.from(groups.values()), ({ first }) => first.handle === handle)
+    const group = Option.getOrElse(
+      Arr.findFirst(hosted, ({ first }) => Equal.equals(contextWindowOf(first), contextWindow)),
+      () => hosted[0]
+    )
     if (group === undefined) return []
     const reported = reportedFor(handle, contextWindowOf(group.first))
-    return reported.length > 0 ? inOrder(reported) : presetsOf(group.entries).map((p) => p.effort)
+    return reported.length > 0 ? inOrder(reported) : Arr.map(presetsOf(group.entries), (p) => p.effort)
   }
 
   return Array.from(groups.values(), ({ entries: group, first }): ModelChoice => {
@@ -161,33 +166,41 @@ export const catalog = (
     const hosted = hostedHandle(first)
     const presets = hosted === undefined ? presetsOf(group) : []
     const reported = reportedFor(handle, contextWindow)
-    const label = [
+    const label = Arr.filter([
       first.label,
       provider(handle),
       several ? Option.getOrUndefined(Option.map(contextWindow, formatTokens)) : undefined
-    ].filter(Predicate.isNotUndefined)
+    ], Predicate.isNotUndefined)
     return {
       hostedLevels: reported.length === 0 && hosted !== undefined,
       rank: rankOf(group),
       key: several ? `${handle}@${Option.getOrElse(Option.map(contextWindow, String), () => "default")}` : handle,
       handle,
       contextWindow,
-      name: label.join(" · "),
-      description: Option.filter(Option.fromNullishOr(group.find((e) => e.description)?.description), (d) => d !== ""),
+      name: Arr.join(label, " · "),
+      description: pipe(
+        Arr.findFirst(group, (e) => e.description != null && e.description !== ""),
+        Option.flatMap((e) => Option.fromNullishOr(e.description)),
+        Option.filter((d) => d !== "")
+      ),
       presets,
       defaultId: first.id,
       levels: reported.length > 0
         ? inOrder(reported)
         : hosted !== undefined
         ? hostedLevels(hosted, contextWindow)
-        : presets.map((p) => p.effort)
+        : Arr.map(presets, (p) => p.effort)
     }
   })
 }
 
 /** The model Letta Code gives a new agent: its `auto` entry, else the one marked default, else the first. */
 export const defaultChoice = (choices: ReadonlyArray<ModelChoice>): Option.Option<ModelChoice> =>
-  Option.fromUndefinedOr(choices.find((c) => c.rank === 2) ?? choices.find((c) => c.rank === 1) ?? choices[0])
+  pipe(
+    Arr.findFirst(choices, (c) => c.rank === 2),
+    Option.orElse(() => Arr.findFirst(choices, (c) => c.rank === 1)),
+    Option.orElse(() => Arr.head(choices))
+  )
 
 /**
  * The level of `choice` closest to `effort` (the lower one between two), so
@@ -205,7 +218,7 @@ export const nearestLevel = (choice: ModelChoice, effort: Effort): Option.Option
 
 /** Every level some model supports, in order. */
 export const allLevels = (choices: ReadonlyArray<ModelChoice>): ReadonlyArray<Effort> =>
-  inOrder(choices.flatMap((c) => c.levels))
+  inOrder(Arr.flatMap(choices, (c) => c.levels))
 
 /**
  * Model settings with the effort changed wherever the provider keeps it
@@ -242,21 +255,24 @@ export const findChoice = (
   handle: string,
   contextWindow: Option.Option<number>
 ): Option.Option<ModelChoice> =>
-  Option.fromUndefinedOr(
-    choices.find((c) =>
-      c.handle === handle && Option.isSome(contextWindow) && Option.contains(c.contextWindow, contextWindow.value)
-    ) ?? choices.find((c) => c.handle === handle)
+  Option.orElse(
+    Arr.findFirst(
+      choices,
+      (c) =>
+        c.handle === handle && Option.isSome(contextWindow) && Option.contains(c.contextWindow, contextWindow.value)
+    ),
+    () => Arr.findFirst(choices, (c) => c.handle === handle)
   )
 
 /** The choice a config value names: its key, or a model handle. */
 export const choiceFor = (choices: ReadonlyArray<ModelChoice>, keyOrHandle: string): Option.Option<ModelChoice> =>
   Option.orElse(
-    Option.fromUndefinedOr(choices.find((c) => c.key === keyOrHandle)),
+    Arr.findFirst(choices, (c) => c.key === keyOrHandle),
     () => findChoice(choices, keyOrHandle, Option.none())
   )
 
 export const presetFor = (choice: ModelChoice, effort: Effort): Option.Option<string> =>
-  Option.fromUndefinedOr(choice.presets.find((p) => p.effort === effort)?.id)
+  Option.map(Arr.findFirst(choice.presets, (p) => p.effort === effort), (p) => p.id)
 
 /**
  * The entry to select when switching to `choice`: the preset for the current
@@ -270,14 +286,14 @@ export const selectionId = (choice: ModelChoice, effort: Option.Option<Effort>):
   )
 
 export const modelChoices = (choices: ReadonlyArray<ModelChoice>): Array<SelectChoice> =>
-  choices.map((c) => ({
+  Arr.map(choices, (c) => ({
     value: c.key,
     name: c.name,
     description: Option.getOrElse(c.description, () => c.handle)
   }))
 
 export const effortChoices = (levels: ReadonlyArray<Effort>): Array<SelectChoice> =>
-  levels.map((level) => ({ value: level, name: EFFORT_NAMES[level] }))
+  Arr.map(levels, (level) => ({ value: level, name: EFFORT_NAMES[level] }))
 
 /**
  * The effort shown among `levels`: the recorded one if it is there, else

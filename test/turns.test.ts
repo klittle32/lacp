@@ -4,11 +4,11 @@
  * sessions reopened elsewhere.
  */
 import { assert, describe, it } from "@effect/vitest"
-import { Duration, Effect, Fiber, Ref, Schema } from "effect"
+import { Array as Arr, Duration, Effect, Fiber, Ref, Schema } from "effect"
 import { idle, initializeHybrid, initializeV1, isInput, start, text } from "./helpers/AcpClient.ts"
 import * as Fake from "./helpers/FakeLetta.ts"
 
-const inputs = (fake: Fake.FakeLetta) => Ref.get(fake.commands).pipe(Effect.map((all) => all.filter(isInput)))
+const inputs = (fake: Fake.FakeLetta) => Ref.get(fake.commands).pipe(Effect.map((all) => Arr.filter(all, isInput)))
 
 /** The cancel fallback, shortened from 15 seconds. */
 const cancelGrace = Duration.millis(100)
@@ -72,8 +72,8 @@ describe("turns", () => {
       assert.isUndefined(second.pollUnsafe())
       yield* fake.emit(Fake.turnFinished(conversation, "end_turn", { run_id: "run-new" }))
       assert.deepStrictEqual((yield* Fiber.join(second)).result, { stopReason: "end_turn" })
-      const chunks = (yield* client.updates).filter((u) => u.sessionUpdate === "agent_message_chunk")
-      assert.notInclude(chunks.map((u) => u.content.text), "Late")
+      const chunks = Arr.filter(yield* client.updates, (u) => u.sessionUpdate === "agent_message_chunk")
+      assert.notInclude(Arr.map(chunks, (u) => u.content.text), "Late")
     }))
 
   it.live("a cancel Letta acknowledges ends the turn without waiting for Letta to end it", () =>
@@ -95,7 +95,7 @@ describe("turns", () => {
       // Letta ends the aborted turn once its silent model request settles; lacp never saw that run.
       yield* fake.emit(Fake.turnFinished(conversation, "cancelled", { run_id: "run-unseen" }))
       yield* Effect.sleep("50 millis")
-      const idles = (yield* client.updates).filter(idle)
+      const idles = Arr.filter(yield* client.updates, idle)
       assert.strictEqual(idles.length, 1)
     }))
 
@@ -135,8 +135,8 @@ describe("turns", () => {
       const conversation = yield* fake.conversation
       const resumed = yield* client.request("session/resume", { sessionId, cwd: "/work/worktree" })
       assert.isDefined(resumed.result)
-      const starts = (yield* Ref.get(fake.commands)).filter((c) => c.type === "runtime_start") as Array<any>
-      assert.deepStrictEqual(starts.map((c) => c.cwd), ["/work", "/work/worktree"])
+      const starts = Arr.filter(yield* Ref.get(fake.commands), (c) => c.type === "runtime_start") as Array<any>
+      assert.deepStrictEqual(Arr.map(starts, (c) => c.cwd), ["/work", "/work/worktree"])
       assert.strictEqual(starts[1].conversation_id, conversation)
     }))
 
@@ -148,7 +148,7 @@ describe("turns", () => {
       const sessionId = (yield* client.request("session/new", { cwd: "/work" })).result.sessionId as string
       yield* client.request("session/prompt", { sessionId, prompt: text("hello") })
       yield* client.request("session/resume", { sessionId, cwd: "/work" })
-      const starts = (yield* Ref.get(fake.commands)).filter((c) => c.type === "runtime_start")
+      const starts = Arr.filter(yield* Ref.get(fake.commands), (c) => c.type === "runtime_start")
       assert.strictEqual(starts.length, 1)
     }))
 })

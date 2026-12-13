@@ -33,7 +33,7 @@
     "dev": "node src/main.ts",
     "test": "vitest run",
     "test:watch": "vitest",
-    "lint": "oxlint --disable-nested-config && dprint check && node scripts/check-suppressions.ts",
+    "lint": "oxlint --disable-nested-config && dprint check && node scripts/check-suppressions.ts && node scripts/check-rules.ts",
     "lint-fix": "oxlint --disable-nested-config --fix && dprint fmt",
     "format": "dprint fmt",
     "diagnostics": "effect-tsgo diagnostics --project tsconfig.json",

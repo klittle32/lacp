@@ -4,7 +4,7 @@
  * The core emits version-neutral events and asks for permission; this service
  * projects both onto whichever protocol version `initialize` negotiated.
  */
-import { Context, Effect, Layer, Option, Ref } from "effect"
+import { Context, Effect, Layer, Option, Ref, String as Str } from "effect"
 import { SecureRandom } from "effect/crypto/SecureRandom"
 import type { Implementation } from "../acp/Content.ts"
 import * as ProjectV1 from "../acp/ProjectV1.ts"
@@ -32,7 +32,7 @@ const presentsNotices = (client: Implementation) => client.name !== "t3-code"
  * providers with) opens a session per provider and offers its options with
  * every model in its picker, before a thread's own session exists.
  */
-export const showsOptionsForEveryModel = (client: Implementation) => client.name.startsWith("t3-code")
+export const showsOptionsForEveryModel = (client: Implementation) => Str.startsWith(client.name, "t3-code")
 
 type Selected =
   | { readonly version: 1; readonly projector: ProjectV1.ProjectorV1 }

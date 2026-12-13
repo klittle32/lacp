@@ -1,6 +1,6 @@
 import { NodePath } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Path, Ref, Schema } from "effect"
+import { Array as Arr, Effect, Option, Path, pipe, Ref, Schema } from "effect"
 import { initializeHybrid, initializeV1, start } from "./helpers/AcpClient.ts"
 import * as Fake from "./helpers/FakeLetta.ts"
 
@@ -50,10 +50,20 @@ describe("client MCP servers", () => {
       yield* client.request("initialize", initializeHybrid)
       const created = yield* client.request("session/new", { cwd, mcpServers: [v2Server] })
       const sessionId = created.result.sessionId as string
-      assert.isUndefined((yield* Ref.get(fake.commands)).find((c) => c.type === "runtime_start"))
+      assert.isUndefined(
+        pipe(
+          yield* Ref.get(fake.commands),
+          Arr.findFirst((c) => c.type === "runtime_start"),
+          Option.getOrUndefined
+        )
+      )
 
       const conversation = yield* firstPrompt(client, fake, sessionId)
-      const runtimeStart = (yield* Ref.get(fake.commands)).find((c) => c.type === "runtime_start") as any
+      const runtimeStart = pipe(
+        yield* Ref.get(fake.commands),
+        Arr.findFirst((c) => c.type === "runtime_start"),
+        Option.getOrUndefined
+      ) as any
       assert.deepStrictEqual(toolNames(runtimeStart), [
         "mcp__fixture__echo",
         "mcp__fixture__add",
@@ -115,7 +125,11 @@ describe("client MCP servers", () => {
       assert.strictEqual(notice.severity, "warning")
       assert.strictEqual(notice.title, "MCP server \"broken\" is unavailable")
       yield* firstPrompt(client, fake, created.result.sessionId)
-      const runtimeStart = (yield* Ref.get(fake.commands)).find((c) => c.type === "runtime_start") as any
+      const runtimeStart = pipe(
+        yield* Ref.get(fake.commands),
+        Arr.findFirst((c) => c.type === "runtime_start"),
+        Option.getOrUndefined
+      ) as any
       assert.include(toolNames(runtimeStart), "mcp__fixture__echo")
     }))
 
@@ -132,7 +146,7 @@ describe("client MCP servers", () => {
       assert.strictEqual(row.title, "MCP server \"broken\" is unavailable")
       assert.strictEqual(row.status, "completed")
       assert.match(row.toolCallId, /^notice-[0-9a-f-]{36}-1$/)
-      assert.isFalse((yield* client.updates).some((u) => u.sessionUpdate === "notice"))
+      assert.isFalse(Arr.some(yield* client.updates, (u) => u.sessionUpdate === "notice"))
     }))
 
   it.live("starts without external tools when the client offers no servers", () =>
@@ -142,7 +156,11 @@ describe("client MCP servers", () => {
       yield* client.request("initialize", initializeV1)
       const created = yield* client.request("session/new", { cwd: "/work", mcpServers: [] })
       yield* firstPrompt(client, fake, created.result.sessionId)
-      const runtimeStart = (yield* Ref.get(fake.commands)).find((c) => c.type === "runtime_start") as any
+      const runtimeStart = pipe(
+        yield* Ref.get(fake.commands),
+        Arr.findFirst((c) => c.type === "runtime_start"),
+        Option.getOrUndefined
+      ) as any
       assert.notProperty(runtimeStart, "external_tools")
     }))
 })

@@ -12,6 +12,7 @@
  * {@link Deps} the agent core builds once: no service is captured.
  */
 import {
+  Array as Arr,
   Clock,
   Deferred,
   Duration,
@@ -22,8 +23,10 @@ import {
   type LogLevel,
   Match,
   Option,
+  pipe,
   PubSub,
-  Schema
+  Schema,
+  String as Str
 } from "effect"
 import type { LacpConfig } from "../Config.ts"
 import type { PermissionDecision, SessionEvent } from "../domain/Events.ts"
@@ -146,7 +149,7 @@ export const completeTurn = Effect.fnUntraced(function*(deps: Deps, session: Ses
 const awaitsBackground = (deps: Deps, session: Session, turn: Turn.Turn) =>
   deps.config.waitForBackground &&
   (session.queuedNotifications > 0 ||
-    Array.from(session.backgroundSubagents).some((id) => !turn.preexisting.has(id)))
+    Arr.some(Array.from(session.backgroundSubagents), (id) => !turn.preexisting.has(id)))
 
 /** Whether `turn` still only waits for background work that is done. */
 const settled = (deps: Deps, session: Session, turn: Turn.Turn) =>
@@ -227,10 +230,10 @@ const decide = (decision: PermissionDecision) => {
   if (decision.optionId === Translator.PERMISSION_REJECT) {
     return { behavior: "deny" as const, message: "The user rejected this tool call." }
   }
-  if (decision.optionId.startsWith(Translator.PERMISSION_ALWAYS_PREFIX)) {
+  if (Str.startsWith(decision.optionId, Translator.PERMISSION_ALWAYS_PREFIX)) {
     return {
       behavior: "allow" as const,
-      selected_permission_suggestion_ids: [decision.optionId.slice(Translator.PERMISSION_ALWAYS_PREFIX.length)]
+      selected_permission_suggestion_ids: [Str.slice(decision.optionId, Translator.PERMISSION_ALWAYS_PREFIX.length)]
     }
   }
   return { behavior: "allow" as const }
@@ -323,7 +326,7 @@ const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame:
       case "Event": {
         if (
           session.localCommand && item.event._tag === "AgentMessageChunk" &&
-          item.event.messageId.startsWith("command-")
+          Str.startsWith(item.event.messageId, "command-")
         ) {
           continue
         }
@@ -377,19 +380,19 @@ const onLoopStatus = (deps: Deps, session: Session, frame: LoopStatus) =>
 
 const onSubagentState = (deps: Deps, session: Session, frame: SubagentState) =>
   Effect.suspend(() => {
-    session.backgroundSubagents = new Set(
-      frame.subagents
-        .filter((a) =>
-          a.is_background === true && a.silent !== true && (a.status === "pending" || a.status === "running")
-        )
-        .map((a) => a.subagent_id)
-    )
+    session.backgroundSubagents = new Set(pipe(
+      frame.subagents,
+      Arr.filter((a) =>
+        a.is_background === true && a.silent !== true && (a.status === "pending" || a.status === "running")
+      ),
+      Arr.map((a) => a.subagent_id)
+    ))
     return releaseWhenSettled(deps, session)
   })
 
 const onQueueUpdate = Effect.fnUntraced(function*(deps: Deps, session: Session, frame: QueueUpdate) {
   if (frame.queue !== undefined) {
-    session.queuedNotifications = frame.queue.filter((item) => item.kind === "task_notification").length
+    session.queuedNotifications = Arr.filter(frame.queue, (item) => item.kind === "task_notification").length
     yield* releaseWhenSettled(deps, session)
   }
   const turn = session.turn

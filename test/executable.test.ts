@@ -1,6 +1,6 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, FileSystem, Layer, Option, Path, Result, Schema } from "effect"
+import { Array as Arr, Effect, FileSystem, Layer, Option, Path, Result, Schema } from "effect"
 import { LacpConfig } from "../src/Config.ts"
 import { Host, type HostShape } from "../src/Host.ts"
 import { chooseRuntime, isAtLeast, LettaExecutable, parseVersion, spawnable } from "../src/letta/Executable.ts"
@@ -47,7 +47,7 @@ describe("spawnable", () => {
 /** These tests run against the real platform: on Windows the fakes are `.cmd` launchers and PATH uses `;`. */
 const windows = process.platform === "win32"
 const executableName = (name: string) => (windows ? `${name}.cmd` : name)
-const pathList = (...dirs: ReadonlyArray<string>) => dirs.join(windows ? ";" : ":")
+const pathList = (...dirs: ReadonlyArray<string>) => Arr.join(dirs, windows ? ";" : ":")
 
 /** Writes a fake `name` executable in `dir` that prints `version` like `letta --version`. */
 const writeFakeLetta = (dir: string, name: string, version: string) =>

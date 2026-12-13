@@ -1,3 +1,5 @@
+import { Array as Arr, Option, pipe, String as Str } from "effect"
+
 export interface BannedEffectProblem {
   readonly line: number
   readonly message: string
@@ -95,12 +97,12 @@ const REGEX_KEYWORDS = new Set([
 ])
 
 const nodeModule = (specifier: string): string | undefined => {
-  const bare = specifier.startsWith("node:") ? specifier.slice("node:".length) : specifier
-  const top = bare.split("/")[0] ?? ""
+  const bare = Str.startsWith(specifier, "node:") ? Str.slice(specifier, "node:".length) : specifier
+  const top = Str.split(bare, "/")[0] ?? ""
   return BANNED_NODE.has(top) ? top : undefined
 }
 
-const keyOf = (parts: Parts) => parts.join(".")
+const keyOf = (parts: Parts) => Arr.join(parts, ".")
 
 const normalize = (parts: Parts): Parts =>
   parts[0] === "globalThis" && parts.length > 1 ? normalize(parts.slice(1)) : parts
@@ -230,13 +232,14 @@ const tokenize = (source: string): Array<Token> => {
     const start = line
     const two = char + (next ?? "")
     const three = two + (source[index + 2] ?? "")
-    const op =
-      ["===", "!==", "...", "=>", "??", "?.", "&&", "||", "==", "!=", "<=", ">=", "++", "--", "**"].find((item) =>
-        three.startsWith(item)
-      ) ?? char
+    const op = pipe(
+      ["===", "!==", "...", "=>", "??", "?.", "&&", "||", "==", "!=", "<=", ">=", "++", "--", "**"],
+      Arr.findFirst((item) => Str.startsWith(three, item)),
+      Option.getOrUndefined
+    ) ?? char
     push("op", op, start)
     index += op.length
-    canRegex = "([{:;,=!?+-~*%&|^<>".includes(char)
+    canRegex = Str.includes("([{:;,=!?+-~*%&|^<>", char)
   }
   tokens.push({ kind: "eof", text: "", line })
   return tokens
@@ -471,7 +474,11 @@ export const bannedEffectProblems = (sourceText: string, file: string): Readonly
         if (at(")")) eat(")")
         reportCall(value, args, line)
         const result = callResult(value, line)
-        const tryLine = args.find((arg) => arg.tryLine !== undefined)?.tryLine
+        const tryLine = pipe(
+          args,
+          Arr.findFirst((arg) => arg.tryLine !== undefined),
+          Option.getOrUndefined
+        )?.tryLine
         value = tryLine === undefined ? result : { ...result, tryLine }
         continue
       }

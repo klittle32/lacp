@@ -13,7 +13,21 @@
  * `letta.js`), lacp runs that script with the runtime that can see the user's
  * login: see `LettaRuntime` and `Login.ts`.
  */
-import { Context, Duration, Effect, Exit, FileSystem, Layer, Option, Path, Result, SemVer, String as Str } from "effect"
+import {
+  Array as Arr,
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  pipe,
+  Result,
+  SemVer,
+  String as Str
+} from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { LacpConfig, type LettaRuntime } from "../Config.ts"
 import { Host } from "../Host.ts"
@@ -52,7 +66,11 @@ export const spawnable = (
 ): { readonly command: string; readonly args: ReadonlyArray<string>; readonly shell: boolean } => {
   const all = [...install.prefixArgs, ...args]
   return install.shell
-    ? { command: [install.command, ...all].map(cmdQuote).join(" "), args: [], shell: true }
+    ? {
+      command: pipe([install.command, ...all], Arr.map(cmdQuote), Arr.join(" ")),
+      args: [],
+      shell: true
+    }
     : { command: install.command, args: all, shell: false }
 }
 
@@ -144,7 +162,7 @@ export class LettaExecutable extends Context.Service<LettaExecutable, {
           Effect.orElseSucceed(() => false)
         )
 
-      const needsShell = (command: string) => windows && command.toLowerCase().endsWith(".cmd")
+      const needsShell = (command: string) => windows && pipe(command, Str.toLowerCase, Str.endsWith(".cmd"))
 
       const run = (command: string, args: ReadonlyArray<string>, timeout: Duration.Input) => {
         const launch = spawnable({ command, prefixArgs: [], shell: needsShell(command) }, args)
@@ -159,18 +177,18 @@ export class LettaExecutable extends Context.Service<LettaExecutable, {
           { includeStderr: true }
         ).pipe(
           Effect.timeoutOption(timeout),
-          Effect.map(Option.map((out) => out.trim())),
+          Effect.map(Option.map(Str.trim)),
           Effect.orElseSucceed(() => Option.none<string>())
         )
       }
 
       const pathDirs = (): Array<string> =>
-        (host.env["PATH"] ?? host.env["Path"] ?? "").split(windows ? ";" : ":").filter((d) => d !== "")
+        pipe(host.env["PATH"] ?? host.env["Path"] ?? "", Str.split(windows ? ";" : ":"), Arr.filter((d) => d !== ""))
 
       const wellKnownDirs = (): Array<string> => {
         const home = host.home
         const env = host.env
-        return [
+        return Arr.filter([
           env["NVM_BIN"],
           env["PNPM_HOME"],
           env["BUN_INSTALL"] === undefined ? undefined : path.join(env["BUN_INSTALL"], "bin"),
@@ -184,15 +202,16 @@ export class LettaExecutable extends Context.Service<LettaExecutable, {
           "/opt/homebrew/bin",
           "/usr/local/bin",
           "/usr/bin"
-        ].filter((d): d is string => d !== undefined && d !== "")
+        ], (d): d is string => d !== undefined && d !== "")
       }
 
       const pathCandidates = (): Array<Candidate> =>
-        pathDirs().flatMap((dir) => names.map((name) => ({ path: path.join(dir, name), source: "PATH" })))
+        Arr.flatMap(pathDirs(), (dir) => Arr.map(names, (name) => ({ path: path.join(dir, name), source: "PATH" })))
 
       const wellKnownCandidates = (): Array<Candidate> =>
-        wellKnownDirs().flatMap((dir) =>
-          names.map((name) => ({ path: path.join(dir, name), source: "global install dir" }))
+        Arr.flatMap(
+          wellKnownDirs(),
+          (dir) => Arr.map(names, (name) => ({ path: path.join(dir, name), source: "global install dir" }))
         )
 
       /** `command -v <name>` in the user's login shell, which sees PATH changes from shell profiles. */
@@ -202,9 +221,9 @@ export class LettaExecutable extends Context.Service<LettaExecutable, {
           if (windows || shell === undefined) return Effect.succeed(Option.none<string>())
           return run(shell, ["-lc", `command -v ${name}`], "5 seconds").pipe(
             Effect.map(
-              Option.flatMap((out) => Option.fromNullishOr(out.split("\n").findLast((l) => l.startsWith("/"))))
+              Option.flatMap((out) => pipe(out, Str.split("\n"), Arr.findLast((line) => Str.startsWith(line, "/"))))
             ),
-            Effect.map(Option.map((p) => p.trim()))
+            Effect.map(Option.map(Str.trim))
           )
         })
 
@@ -342,8 +361,9 @@ export class LettaExecutable extends Context.Service<LettaExecutable, {
       /** A bare executable name: looked up on PATH, then in the login shell. */
       const configuredName = (name: string) => {
         const files = windows ? [`${name}.cmd`, `${name}.exe`, name] : [name]
-        const onPath = pathDirs().flatMap((dir) =>
-          files.map((file): Candidate => ({ path: path.join(dir, file), source: "--letta-path" }))
+        const onPath = Arr.flatMap(
+          pathDirs(),
+          (dir) => Arr.map(files, (file): Candidate => ({ path: path.join(dir, file), source: "--letta-path" }))
         )
         return Effect.filter(onPath, (c) => isFile(c.path)).pipe(
           Effect.filterOrElse(
@@ -380,7 +400,7 @@ export class LettaExecutable extends Context.Service<LettaExecutable, {
         const configured = yield* Option.match(config.lettaPath, {
           onNone: () => Effect.succeed<Array<Candidate>>([]),
           onSome: (p) =>
-            p.includes("/") || p.includes("\\")
+            Str.includes(p, "/") || Str.includes(p, "\\")
               ? Effect.succeed([{ path: path.resolve(host.cwd, p), source: "--letta-path" }])
               : configuredName(p)
         })
@@ -394,7 +414,7 @@ export class LettaExecutable extends Context.Service<LettaExecutable, {
         const cliPath = Option.filter(Option.fromUndefinedOr(host.env["LETTA_CLI_PATH"]), Str.isNonEmpty)
         const explicit: Array<Candidate> = [
           ...configured,
-          ...Option.toArray(cliPath).map((path): Candidate => ({ path, source: "LETTA_CLI_PATH" }))
+          ...Arr.map(Option.toArray(cliPath), (path): Candidate => ({ path, source: "LETTA_CLI_PATH" }))
         ]
         if (explicit.length > 0) {
           const found = yield* tryAll(explicit)
@@ -402,7 +422,7 @@ export class LettaExecutable extends Context.Service<LettaExecutable, {
           if (Option.isSome(config.lettaPath)) {
             return yield* new LettaUnsupported({
               message: `The configured Letta Code executable is not usable: ${
-                rejected.join("; ") || `${config.lettaPath.value} does not exist`
+                Arr.join(rejected, "; ") || `${config.lettaPath.value} does not exist`
               }`,
               command: config.lettaPath.value
             })
@@ -418,7 +438,8 @@ export class LettaExecutable extends Context.Service<LettaExecutable, {
 
         if (rejected.length > 0) {
           return yield* new LettaUnsupported({
-            message: `Found Letta Code, but no usable version (need >= ${MINIMUM_VERSION}): ${rejected.join("; ")}. ` +
+            message:
+              `Found Letta Code, but no usable version (need >= ${MINIMUM_VERSION}): ${Arr.join(rejected, "; ")}. ` +
               "Upgrade with `npm install -g @letta-ai/letta-code@latest`.",
             command: rejected[0] ?? "letta"
           })

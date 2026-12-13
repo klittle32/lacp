@@ -7,7 +7,7 @@
  * client does not cover this handshake. See the override in `.oxlintrc.json`.
  */
 import { assert } from "@effect/vitest"
-import { Effect, Schema } from "effect"
+import { Effect, Schema, String as Str } from "effect"
 import { spawn, spawnSync } from "node:child_process"
 
 const CreatedAgent = Schema.fromJsonString(Schema.Struct({ id: Schema.String }))
@@ -25,7 +25,7 @@ export const serveScriptedModel = (script: string) =>
       child.stdout.once(
         "data",
         (port) =>
-          resume(Effect.succeed({ url: `http://127.0.0.1:${String(port).trim()}/v1`, kill: () => child.kill() }))
+          resume(Effect.succeed({ url: `http://127.0.0.1:${Str.trim(String(port))}/v1`, kill: () => child.kill() }))
       )
     }),
     (model) => Effect.sync(model.kill)
@@ -43,5 +43,5 @@ export const createAgent = (letta: string | undefined, env: Record<string, strin
     ...(backend._tag === "Model" ? ["--model", "lmstudio/mock-model"] : [])
   ], { cwd, env, encoding: "utf8" })
   assert.strictEqual(made.status, 0, made.stderr)
-  return Schema.decodeSync(CreatedAgent)(made.stdout).id
+  return Effect.runSync(Schema.decodeEffect(CreatedAgent)(made.stdout)).id
 }

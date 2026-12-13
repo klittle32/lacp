@@ -8,6 +8,7 @@
  * and re-attach their runtimes.
  */
 import {
+  Array as Arr,
   Context,
   Deferred,
   Duration,
@@ -15,11 +16,14 @@ import {
   Exit,
   Layer,
   Option,
+  pipe,
   PubSub,
+  Record as Rec,
   Redacted,
   Schema,
   Scope,
   Stream,
+  String as Str,
   SynchronizedRef
 } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -129,7 +133,7 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
 
       const childEnv = (): Record<string, string> => {
         const env: Record<string, string> = {}
-        for (const [key, value] of Object.entries(host.env)) {
+        for (const [key, value] of Rec.toEntries(host.env)) {
           if (value !== undefined && !AMBIENT_LETTA_VARS.has(key)) env[key] = value
         }
         if (config.auth === "api-key" && Option.isSome(config.apiKey)) {
@@ -146,7 +150,9 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
       const spawnServer = Effect.fnUntraced(
         function*(install: LettaInstall, pending: Pending.Pending<LettaDisconnected>) {
           const launch = spawnable(install, [...BACKEND_ARGS[config.auth], "server", "--listen", "ws://127.0.0.1:0"])
-          yield* Effect.logInfo(`Starting Letta Code App Server: ${[launch.command, ...launch.args].join(" ")}`)
+          yield* Effect.logInfo(
+            `Starting Letta Code App Server: ${Arr.join([launch.command, ...launch.args], " ")}`
+          )
           const keyNote = Login.environmentKeyNote(config.auth, host.env)
           if (Option.isSome(keyNote)) yield* Effect.logInfo(keyNote.value)
           const handle = yield* spawner.spawn(
@@ -174,7 +180,7 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
             if (tail.length > 40) tail.shift()
           }
           const lines = (stream: Stream.Stream<Uint8Array, unknown>) =>
-            stream.pipe(Stream.decodeText(), Stream.splitLines, Stream.filter((line) => line.trim() !== ""))
+            stream.pipe(Stream.decodeText(), Stream.splitLines, Stream.filter((line) => Str.trim(line) !== ""))
 
           yield* lines(handle.stdout).pipe(
             Stream.runForEach((line) => {
@@ -206,7 +212,9 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
           return yield* Deferred.await(url).pipe(
             Effect.raceFirst(
               pending.closed.pipe(
-                Effect.mapError((error) => new LettaStartFailed({ message: error.message, output: tail.join("\n") }))
+                Effect.mapError((error) =>
+                  new LettaStartFailed({ message: error.message, output: Arr.join(tail, "\n") })
+                )
               )
             ),
             Effect.timeoutOrElse({
@@ -215,7 +223,7 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
                 Effect.fail(
                   new LettaStartFailed({
                     message: `The Letta Code App Server did not start within ${Duration.format(config.startupTimeout)}`,
-                    output: tail.join("\n")
+                    output: Arr.join(tail, "\n")
                   })
                 )
             })
@@ -377,7 +385,7 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
 
       /** The failure of the `letta` subcommand `args`. */
       const cliFailed = (args: ReadonlyArray<string>) => (message: string) =>
-        new LettaRequestFailed({ command: `letta ${args.join(" ")}`, message })
+        new LettaRequestFailed({ command: `letta ${Arr.join(args, " ")}`, message })
 
       const cli = Effect.fn("LettaAppServer.cli")(
         function*(args: ReadonlyArray<string>) {
@@ -405,7 +413,13 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
           ], { concurrency: "unbounded" })
           if (code !== 0) {
             return yield* failed(
-              stderr.trim().split("\n").findLast((line) => line.trim() !== "") ?? `exit code ${code}`
+              pipe(
+                stderr,
+                Str.trim,
+                Str.split("\n"),
+                Arr.findLast((line) => Str.trim(line) !== ""),
+                Option.getOrElse(() => `exit code ${code}`)
+              )
             )
           }
           return stdout
@@ -426,7 +440,7 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
   static readonly layerConnection = (
     connection: LettaConnection,
     cli: (args: ReadonlyArray<string>) => Effect.Effect<string, LettaRequestFailed> = (args) =>
-      Effect.fail(new LettaRequestFailed({ command: `letta ${args.join(" ")}`, message: "not available" }))
+      Effect.fail(new LettaRequestFailed({ command: `letta ${Arr.join(args, " ")}`, message: "not available" }))
   ) =>
     Layer.succeed(
       LettaAppServer,

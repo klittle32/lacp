@@ -5,7 +5,7 @@
  * the life of the process. lacp never creates agents: with none to use, a
  * session cannot open.
  */
-import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
+import { Array as Arr, Context, Effect, FileSystem, Layer, Option, Path, pipe, Record as Rec, Schema } from "effect"
 import { LacpConfig } from "../Config.ts"
 import { Host } from "../Host.ts"
 import type { LettaConnection } from "../letta/AppServer.ts"
@@ -55,12 +55,16 @@ export class AgentResolver extends Context.Service<AgentResolver, {
         const project = yield* readSettings(path.join(cwd, ".letta", "settings.local.json"))
         const global = yield* readSettings(path.join(host.home, ".letta", "settings.json"))
         return new Set([
-          ...Option.toArray(project).flatMap((settings) => [
-            ...Object.values(settings.sessionsByServer ?? {}).map((session) => session.agentId),
+          ...Arr.flatMap(Option.toArray(project), (settings) => [
+            ...pipe(
+              settings.sessionsByServer ?? {},
+              Rec.values,
+              Arr.map((session) => session.agentId)
+            ),
             ...Option.toArray(Option.fromNullishOr(settings.lastSession?.agentId)),
             ...lastAgent(settings)
           ]),
-          ...Option.toArray(global).flatMap(lastAgent)
+          ...Arr.flatMap(Option.toArray(global), lastAgent)
         ])
       })
 

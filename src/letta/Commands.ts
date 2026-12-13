@@ -3,6 +3,7 @@
  * worth surfacing, and the commands a runtime reports (the built-ins it
  * supports, plus those its mods add).
  */
+import { Array as Arr } from "effect"
 import type { Command } from "../domain/Events.ts"
 import type { DeviceStatus } from "./Protocol.ts"
 
@@ -22,11 +23,11 @@ export const builtins: ReadonlyArray<Command> = Array.from(BUILTIN, ([name, desc
 
 /** The commands a runtime reports in its device status. */
 export const fromDeviceStatus = (status: DeviceStatus["device_status"]): ReadonlyArray<Command> => [
-  ...(status.supported_commands ?? []).flatMap((id): Array<Command> => {
+  ...Arr.flatMap(status.supported_commands ?? [], (id): Array<Command> => {
     const description = BUILTIN.get(id)
     return description === undefined ? [] : [{ name: id, description }]
   }),
-  ...(status.mod_commands ?? []).map((c): Command => ({
+  ...Arr.map(status.mod_commands ?? [], (c): Command => ({
     name: c.id,
     description: c.description,
     hint: c.args ?? undefined

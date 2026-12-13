@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Deferred, Effect, Fiber, Layer, Option, Ref } from "effect"
+import { Array as Arr, Deferred, Effect, Fiber, Layer, Option, pipe, Ref } from "effect"
 import { LettaAppServer } from "../src/letta/AppServer.ts"
 import { initializeHybrid, initializeV1, projectDir, sent, setupV2, start, startWith } from "./helpers/AcpClient.ts"
 import * as Fake from "./helpers/FakeLetta.ts"
@@ -12,11 +12,12 @@ const set = (client: Effect.Success<ReturnType<typeof start>>, sessionId: string
 const prompt = (client: Effect.Success<ReturnType<typeof start>>, sessionId: string) =>
   client.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "hello" }] })
 
-const option = (options: ReadonlyArray<any>, id: string) => options.find((o) => o.configId === id || o.id === id)
+const option = (options: ReadonlyArray<any>, id: string) =>
+  pipe(options, Arr.findFirst((o) => o.configId === id || o.id === id), Option.getOrUndefined)
 
 const updates = (fake: Fake.FakeLetta) =>
   Ref.get(fake.commands).pipe(
-    Effect.map((all) => all.flatMap((c) => (c.type === "update_model" ? [c.payload] : [])))
+    Effect.map((all) => Arr.flatMap(all, (c) => (c.type === "update_model" ? [c.payload] : [])))
   )
 
 describe("effort", () => {
@@ -170,12 +171,16 @@ describe("effort", () => {
       yield* set(client, sessionId, "model", "lc-xai/grok-4.7")
       const reply = yield* set(client, sessionId, "reasoning_effort", "high")
       assert.strictEqual(option(reply.result.configOptions, "reasoning_effort").currentValue, "high")
-      const update = (yield* Ref.get(fake.commands)).findLast((c) => c.type === "conversation_update") as any
+      const update = pipe(
+        yield* Ref.get(fake.commands),
+        Arr.findLast((c) => c.type === "conversation_update"),
+        Option.getOrUndefined
+      ) as any
       assert.strictEqual(update.conversation_id, conversation)
       assert.strictEqual(update.body.model, "lc-xai/grok-4.7")
       assert.deepStrictEqual(update.body.model_settings.reasoning_effort, "high")
       // `letta model set` refuses levels such a model does not advertise, so it is not used.
-      assert.isFalse((yield* Ref.get(fake.cliCalls)).some((args) => args[1] === "set"))
+      assert.isFalse(Arr.some(yield* Ref.get(fake.cliCalls), (args) => args[1] === "set"))
     }))
 
   it.live("accepts the earlier `effort` id", () =>

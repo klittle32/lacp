@@ -40,14 +40,22 @@ Write Effect. Plain TypeScript side effects are lint errors (`npm run lint` fail
 | `Date.now()` / `new Date()`                                              | `Clock.currentTimeMillis`, `DateTime.now`, `DateTime.nowInCurrentZone`                                                          |
 | `Math.random()`                                                          | `Random.next`, `Random.nextInt`, `Random.nextIntBetween`                                                                        |
 | `crypto.randomUUID()`                                                    | `SecureRandom` from `effect/crypto` (`uuidV4`)                                                                                  |
-| `JSON.parse` / `JSON.stringify`                                          | `Schema.fromJsonString`, `Schema.decodeUnknownEffect` / `Schema.decodeSync`, `Schema.encodeEffect`, `Schema.toCodecJson`        |
+| `JSON.parse` / `JSON.stringify`                                          | `Schema.fromJsonString`, `Schema.decodeUnknownEffect`, `Schema.encodeEffect`, `Schema.toCodecJson`                              |
+| `Schema.decodeSync`, `Schema.encodeSync`, other sync Schema methods      | `Schema.decodeUnknownEffect`, `Schema.decodeEffect`, `Schema.encodeEffect`                                                      |
+| `xs.map` / `filter` / `find` / `findIndex` / `join`                      | `Arr.map`, `Arr.filter`, `Arr.findFirst` (`Option`), `Arr.findFirstIndex` (`Option`), `Arr.join` (strings, explicit separator)  |
+| `s.trim` / `split` / `replace` / `includes` / `slice`                    | `Str.trim`, `Str.split` (`NonEmptyArray`, no limit), `Str.replace` (a string, not a callback), `Str.includes`, `Str.slice`      |
+| `Object.keys` / `Object.entries` / `Object.fromEntries`                  | `Rec.keys`, `Rec.toEntries`, `Rec.fromEntries`                                                                                  |
+| `Promise.all` / `Promise.race`                                           | `Effect.all`, `Effect.race` / `Effect.raceAll`                                                                                  |
+| `instanceof SomeSchema`                                                  | `Schema.is`                                                                                                                     |
 | `node:fs`, `node:path`, `node:child_process`, `node:crypto`, `node:http` | `FileSystem`, `Path`, `ChildProcess` / `ChildProcessSpawner` (`effect/process`), `effect/crypto`, `HttpClient`                  |
 
-Oxlint enforces these as errors under the `effecttsgo/` rules `global-fetch`, `global-console`, `global-date`,
-`global-random`, `global-timers`, `global-json`, `process-env`, `node-builtin-import`, `async-function`,
-`new-promise`, `crypto-random-uuid`, `extends-native-error`, and `try-catch-in-effect-gen`, including each
-`*-in-effect` pair. Do not copy the same bans into `tsconfig.json`; `npm run check` already runs the language
-service, and `npm run diagnostics` repeats that pass. It does not see these oxlint rules.
+One call is data-first (`Arr.map(xs, f)`, `Str.startsWith(text, prefix)`). Two or more steps use `pipe`.
+`Arr.findFirst`, `Arr.findFirstIndex`, and `Str.indexOf` return `Option` (`None` where `find` returned
+`undefined` and `indexOf` returned `-1`). `Arr.join` accepts strings and needs the separator.
+
+Oxlint extends `@effect/tsgo`'s `effect-native` preset and treats its warnings as errors. `tsconfig.json`
+sets the same diagnostics to `"error"` for `src`, `test`, and `scripts`. `scripts/check-rules.ts` fails
+the build when a newer `@effect/tsgo` adds a native rule that `diagnosticSeverity` does not set to `"error"`.
 
 Other v4 names: `Context.Service` (not `Context.Tag` / `Effect.Service`), `Layer.effect` (also for scoped layers),
 `Schema.TaggedError<Self, { readonly brand: unique symbol }>()(...)`, `Effect.catch`, `Effect.forkChild`,
@@ -70,7 +78,8 @@ read configuration with `Config` or the `Host` service.
 because those files are the fake Letta and MCP processes. A `.ts` file in that directory is checked.
 
 Two files may import one Node module the Effect rule cannot replace. `scripts/banned-effect.ts` rejects any other banned
-module in those files, and the oxlint override is only what lets the allowed import through:
+module in those files. The oxlint override and the `tsconfig.json` language-service override are what let the allowed
+import through:
 
 - `test/helpers/E2eProcess.ts` may import `node:child_process` to spawn `letta` and the scripted model.
 - `test/helpers/McpHttpServer.ts` may import `node:http` to serve the MCP fixture. `HttpClient` does not serve.
@@ -82,7 +91,7 @@ Do not add another allowed module without a reason written next to it in this fi
 ```sh
 npm install        # also patches tsc with the Effect Language Service (effect-tsgo patch)
 npm run check      # tsc (TypeScript 7) with Effect diagnostics
-npm run lint       # oxlint --disable-nested-config (does not load .repos/effect/.oxlintrc.json) + dprint + the Effect gate
+npm run lint       # oxlint --disable-nested-config (does not load .repos/effect/.oxlintrc.json) + dprint + the Effect gate + check-rules
 npm run lint-fix   # oxlint --disable-nested-config --fix + dprint fmt
 npm test           # vitest
 npm run verify     # check, lint, test, and build

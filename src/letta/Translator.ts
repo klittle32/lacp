@@ -10,7 +10,7 @@
  * One translator lives per ACP session. It is synchronous and keeps only the
  * state needed to produce correct upserts, which keeps it easy to test.
  */
-import { Array as Arr, Match, Option, type Path, Schema, String as Str } from "effect"
+import { Array as Arr, Match, Option, type Path, pipe, Schema, String as Str } from "effect"
 import type { ToolKind } from "../acp/Content.ts"
 import * as Content from "../acp/Content.ts"
 import type {
@@ -121,7 +121,9 @@ const isTextPart = Schema.is(TextPart)
 
 /** Flattens Letta message content (a string or content parts) to text. */
 const contentText = (content: string | ReadonlyArray<unknown>): string =>
-  typeof content === "string" ? content : content.filter(isTextPart).map((part) => part.text).join("")
+  typeof content === "string"
+    ? content
+    : pipe(content, Arr.filter(isTextPart), Arr.map((part) => part.text), Arr.join(""))
 
 /**
  * Removes what Letta Code injects into user messages: `<system-reminder>`
@@ -129,13 +131,15 @@ const contentText = (content: string | ReadonlyArray<unknown>): string =>
  * (with the transcript line that may follow), which the agent's reply covers.
  */
 const stripInjected = (text: string) =>
-  text
-    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "")
-    .replace(
+  pipe(
+    text,
+    Str.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ""),
+    Str.replace(
       /<task-notification>[\s\S]*?(?:<\/task-notification>|$)(?:\s*Full transcript available at:[^\n]*\n?)?/g,
       ""
-    )
-    .trim()
+    ),
+    Str.trim
+  )
 
 /**
  * The background subagents whose reports a user message carries. Letta Code
@@ -143,8 +147,10 @@ const stripInjected = (text: string) =>
  * background shell commands and monitors carry none.
  */
 const reportedSubagents = (text: string): ReadonlyArray<string> =>
-  Array.from(text.matchAll(/<task-notification>[\s\S]*?(?:<\/task-notification>|$)/g))
-    .flatMap((report) => Option.toArray(Option.fromNullishOr(/\bsubagent_id=([^\s<]+)/.exec(report[0])?.[1])))
+  pipe(
+    Array.from(Str.matchAll(text, /<task-notification>[\s\S]*?(?:<\/task-notification>|$)/g)),
+    Arr.flatMap((report) => Option.toArray(Option.fromNullishOr(/\bsubagent_id=([^\s<]+)/.exec(report[0])?.[1])))
+  )
 
 /** A retry of the model request, from the cloud backend's `retry` delta or the local backend's `retry` event. */
 const retryNotice = (retry: {
@@ -160,7 +166,7 @@ const retryNotice = (retry: {
   description: retry.message
 })
 
-const clip = (text: string) => (text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n… (truncated)` : text)
+const clip = (text: string) => (text.length > MAX_OUTPUT ? `${Str.slice(text, 0, MAX_OUTPUT)}\n… (truncated)` : text)
 
 export const make = (context: TranslatorContext): Translator => {
   const tools = new Map<string, ToolState>()
@@ -222,7 +228,7 @@ export const make = (context: TranslatorContext): Translator => {
   const planEvent = (entries: ReadonlyArray<PlanEntry>): SessionEvent => ({ _tag: "Plan", planId: PLAN_ID, entries })
 
   const tasksPlan = (): SessionEvent =>
-    planEvent(tasks.map((task) => ({ content: task.subject, status: task.status, priority: "medium" })))
+    planEvent(Arr.map(tasks, (task) => ({ content: task.subject, status: task.status, priority: "medium" })))
 
   /** Merges an argument fragment; returns whether the parsed input changed. */
   const mergeArguments = (state: ToolState, fragment: string | null | undefined): boolean => {
@@ -294,7 +300,7 @@ export const make = (context: TranslatorContext): Translator => {
     const state = tool(id)
     const output = delta.tool_return
     const failed = delta.status === "error"
-    if (delta.id.startsWith(LIVE_OUTPUT_PREFIX)) {
+    if (Str.startsWith(delta.id, LIVE_OUTPUT_PREFIX)) {
       // A live snapshot of a running tool's output.
       if (Option.isSome(state.terminal)) return [{ _tag: "Terminal", terminalId: id, output }]
       return [{
@@ -329,7 +335,7 @@ export const make = (context: TranslatorContext): Translator => {
       })
       return events
     }
-    const hasDiff = presented.content.some((c) => c._tag === "Diff")
+    const hasDiff = Arr.some(presented.content, (c) => c._tag === "Diff")
     const content: Array<ToolContent> = [...presented.content]
     if (!hasDiff || failed) content.push({ _tag: "Content", content: Content.text(clip(output)) })
     events.push({
@@ -351,10 +357,11 @@ export const make = (context: TranslatorContext): Translator => {
     if (state.name === "TaskUpdate") {
       const update = Option.flatMap(state.input, Tools.decodeTaskUpdate)
       if (Option.isNone(update)) return []
-      const index = tasks.findIndex((task) => task.id === String(update.value.taskId))
-      const task = tasks[index]
+      const index = Arr.findFirstIndex(tasks, (task) => task.id === String(update.value.taskId))
+      if (Option.isNone(index)) return []
+      const task = tasks[index.value]
       if (task === undefined) return []
-      if (update.value.status === "deleted") tasks.splice(index, 1)
+      if (update.value.status === "deleted") tasks.splice(index.value, 1)
       else {
         if (update.value.status !== undefined) task.status = update.value.status
         if (update.value.subject !== undefined) task.subject = update.value.subject
@@ -381,7 +388,7 @@ export const make = (context: TranslatorContext): Translator => {
   }
 
   const event = (e: SessionEvent): TranslatedEvent => ({ _tag: "Event", event: e })
-  const events = (es: ReadonlyArray<SessionEvent>) => es.map(event)
+  const events = (es: ReadonlyArray<SessionEvent>) => Arr.map(es, event)
 
   const translateDelta: (delta: Delta) => ReadonlyArray<TranslatedEvent> = Match.type<Delta>().pipe(
     Match.discriminatorsExhaustive("message_type")({
@@ -450,7 +457,10 @@ export const make = (context: TranslatorContext): Translator => {
   return {
     delta: translate,
     history: (message) =>
-      translate(message).flatMap((item) => (item._tag === "Event" || item._tag === "UserEcho" ? [item.event] : [])),
+      Arr.flatMap(
+        translate(message),
+        (item) => (item._tag === "Event" || item._tag === "UserEcho" ? [item.event] : [])
+      ),
     permission: (request) => {
       const isNew = !tools.has(request.tool_call_id)
       const state = tool(request.tool_call_id, request.tool_name)
@@ -459,7 +469,7 @@ export const make = (context: TranslatorContext): Translator => {
       const patch: ToolCallPatch = { ...describe(request.tool_call_id, state), status: "pending" }
       const options: Array<PermissionChoice> = [
         { optionId: PERMISSION_ALLOW, name: "Allow", kind: "allow_once" },
-        ...(request.permission_suggestions ?? []).map((suggestion): PermissionChoice => ({
+        ...Arr.map(request.permission_suggestions ?? [], (suggestion): PermissionChoice => ({
           optionId: `${PERMISSION_ALWAYS_PREFIX}${suggestion.id}`,
           name: suggestion.text,
           kind: "allow_always"

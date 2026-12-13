@@ -4,7 +4,7 @@
  * clients that only show turns they started, like T3 Code, show the report.
  */
 import { assert, describe, it } from "@effect/vitest"
-import { Duration, Effect, Fiber } from "effect"
+import { Array as Arr, Duration, Effect, Fiber, pipe } from "effect"
 import type { LacpConfigShape } from "../src/Config.ts"
 import { idle, initializeV1, setupV2, start, text } from "./helpers/AcpClient.ts"
 import * as Fake from "./helpers/FakeLetta.ts"
@@ -72,17 +72,21 @@ describe("background work", () => {
       const conversation = yield* send(client, fake, sessionId, "spawn a worker")
       yield* spawnWorker(fake, conversation)
       yield* Effect.sleep("300 millis")
-      assert.isFalse((yield* client.updates).some(idle), "the turn ended while its worker was running")
+      assert.isFalse(Arr.some(yield* client.updates, idle), "the turn ended while its worker was running")
 
       yield* reportBack(fake, conversation)
       yield* client.update(idle)
       yield* Effect.sleep("20 millis")
       const updates = yield* client.updates
-      const chunks = updates.filter((u) => u.sessionUpdate === "agent_message_chunk").map((u) => u.content.text)
+      const chunks = pipe(
+        updates,
+        Arr.filter((u) => u.sessionUpdate === "agent_message_chunk"),
+        Arr.map((u) => u.content.text)
+      )
       assert.deepStrictEqual(chunks, ["Worker started", "Here is the listing"])
-      assert.strictEqual(updates.filter(idle).length, 1)
+      assert.strictEqual(Arr.filter(updates, idle).length, 1)
       // The injected report is not shown as something the user said.
-      assert.isFalse(updates.some((u) => u.sessionUpdate === "user_message_chunk"))
+      assert.isFalse(Arr.some(updates, (u) => u.sessionUpdate === "user_message_chunk"))
     }))
 
   it.live("waits for every worker the turn started", () =>
@@ -96,15 +100,19 @@ describe("background work", () => {
 
       yield* reportBack(fake, conversation, { id: "w1", reply: "First listing", run: "run-2" })
       yield* Effect.sleep("300 millis")
-      assert.isFalse((yield* client.updates).some(idle), "the turn ended while a worker was running")
+      assert.isFalse(Arr.some(yield* client.updates, idle), "the turn ended while a worker was running")
 
       yield* reportBack(fake, conversation, { id: "w2", reply: "Second listing", run: "run-3" })
       yield* client.update(idle)
       yield* Effect.sleep("20 millis")
       const updates = yield* client.updates
-      const chunks = updates.filter((u) => u.sessionUpdate === "agent_message_chunk").map((u) => u.content.text)
+      const chunks = pipe(
+        updates,
+        Arr.filter((u) => u.sessionUpdate === "agent_message_chunk"),
+        Arr.map((u) => u.content.text)
+      )
       assert.deepStrictEqual(chunks, ["Workers started", "First listing", "Second listing"])
-      assert.strictEqual(updates.filter(idle).length, 1)
+      assert.strictEqual(Arr.filter(updates, idle).length, 1)
     }))
 
   it.live("does not hold a turn Letta ends as cancelled", () =>
@@ -193,7 +201,7 @@ describe("background work", () => {
       assert.isUndefined(prompt.pollUnsafe())
       yield* reportBack(fake, conversation)
       assert.deepStrictEqual((yield* Fiber.join(prompt)).result, { stopReason: "end_turn" })
-      const chunks = (yield* client.updates).filter((u) => u.sessionUpdate === "agent_message_chunk")
-      assert.include(chunks.map((u) => u.content.text), "Here is the listing")
+      const chunks = Arr.filter(yield* client.updates, (u) => u.sessionUpdate === "agent_message_chunk")
+      assert.include(Arr.map(chunks, (u) => u.content.text), "Here is the listing")
     }))
 })

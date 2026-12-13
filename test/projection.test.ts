@@ -1,4 +1,5 @@
 import { assert, describe, expect, it } from "@effect/vitest"
+import { Array as Arr } from "effect"
 import * as ProjectV1 from "../src/acp/ProjectV1.ts"
 import * as ProjectV2 from "../src/acp/ProjectV2.ts"
 import type { ConfigOption } from "../src/domain/Events.ts"
@@ -64,7 +65,7 @@ describe("ACP v1 projection", () => {
   it("keeps modes in sync with the mode config option, per session", () => {
     const p = ProjectV1.makeProjector({ notices: false })
     const kinds = (sessionId: string, value: string) =>
-      p.project(sessionId, { _tag: "ConfigOptions", options: [mode(value)] }).map((u) => u.sessionUpdate)
+      Arr.map(p.project(sessionId, { _tag: "ConfigOptions", options: [mode(value)] }), (u) => u.sessionUpdate)
     assert.deepStrictEqual(kinds("a", "strict"), ["config_option_update", "current_mode_update"])
     assert.deepStrictEqual(kinds("a", "strict"), ["config_option_update"])
     assert.deepStrictEqual(kinds("b", "strict"), ["config_option_update", "current_mode_update"])

@@ -6,6 +6,7 @@
  * no `cancelled` tool status, and has no agent-owned terminal display, so
  * terminal output is rendered as tool-call text.
  */
+import { Array as Arr, Option, pipe, String as Str } from "effect"
 import {
   type ConfigOption,
   type PermissionRequest,
@@ -32,19 +33,23 @@ const configOption = (option: ConfigOption): V1.SessionConfigOption => ({
   description: option.description,
   category: option.category,
   currentValue: option.currentValue,
-  options: option.options.map((o) => ({ value: o.value, name: o.name, description: o.description }))
+  options: Arr.map(option.options, (o) => ({ value: o.value, name: o.name, description: o.description }))
 })
 
 /** The config options that apply to the session (those with choices). */
 export const configOptions = (options: ReadonlyArray<ConfigOption>): Array<V1.SessionConfigOption> =>
-  options.filter((o) => o.options.length > 0).map(configOption)
+  pipe(
+    options,
+    Arr.filter((o) => o.options.length > 0),
+    Arr.map(configOption)
+  )
 
 /** The legacy `modes` state, kept in sync with the `mode` config option. */
 export const modeState = (options: ReadonlyArray<ConfigOption>) => {
-  const mode = options.find((o) => o.category === "mode")
+  const mode = Option.getOrUndefined(Arr.findFirst(options, (o) => o.category === "mode"))
   return mode === undefined ? undefined : {
     currentModeId: mode.currentValue,
-    availableModes: mode.options.map((o) => ({ id: o.value, name: o.name, description: o.description }))
+    availableModes: Arr.map(mode.options, (o) => ({ id: o.value, name: o.name, description: o.description }))
   }
 }
 
@@ -73,7 +78,7 @@ const makeTurnProjector = (features: ClientFeatures): TurnProjector => {
     const t = terminals.get(id)
     const exit = t?.exitCode === undefined || t.exitCode === null ? "" : `\n[exit code ${t.exitCode}]`
     const body = t === undefined ? "" : `$ ${t.command}\n${t.output}${exit}`
-    return { type: "content", content: Content.text(`\`\`\`console\n${body.trimEnd()}\n\`\`\``) }
+    return { type: "content", content: Content.text(`\`\`\`console\n${Str.trimEnd(body)}\n\`\`\``) }
   }
 
   const content = ToolContent.match({
@@ -93,7 +98,7 @@ const makeTurnProjector = (features: ClientFeatures): TurnProjector => {
     name: patch.name,
     kind: patch.kind,
     status: patch.status === undefined ? undefined : status(patch.status),
-    content: patch.content?.map(content),
+    content: patch.content === undefined ? undefined : Arr.map(patch.content, content),
     locations: patch.locations,
     rawInput: patch.rawInput,
     rawOutput: patch.rawOutput
@@ -137,7 +142,7 @@ const makeTurnProjector = (features: ClientFeatures): TurnProjector => {
     },
     Plan: (e): Updates => [{
       sessionUpdate: "plan",
-      entries: e.entries.map((entry) => ({
+      entries: Arr.map(e.entries, (entry) => ({
         content: entry.content,
         priority: entry.priority,
         status: entry.status === "cancelled" ? "completed" : entry.status
@@ -145,7 +150,7 @@ const makeTurnProjector = (features: ClientFeatures): TurnProjector => {
     }],
     AvailableCommands: (e): Updates => [{
       sessionUpdate: "available_commands_update",
-      availableCommands: e.commands.map((c) => ({
+      availableCommands: Arr.map(e.commands, (c) => ({
         name: c.name,
         description: c.description,
         input: c.hint === undefined ? undefined : { hint: c.hint }
@@ -184,7 +189,12 @@ export const makeProjector = (features: ClientFeatures): ProjectorV1 => {
       // Nothing refers back to a finished turn's tool calls, so its state is dropped.
       if (event._tag === "State" && event.state === "idle") turns.delete(sessionId)
       if (event._tag !== "ConfigOptions") return updates
-      const mode = event.options.find((o) => o.category === "mode")?.currentValue
+      const mode = pipe(
+        event.options,
+        Arr.findFirst((o) => o.category === "mode"),
+        Option.map((o) => o.currentValue),
+        Option.getOrUndefined
+      )
       if (mode === undefined || modes.get(sessionId) === mode) return updates
       modes.set(sessionId, mode)
       return [...updates, { sessionUpdate: "current_mode_update", currentModeId: mode }]
@@ -197,5 +207,5 @@ export const makeProjector = (features: ClientFeatures): ProjectorV1 => {
 export const permissionParams = (projector: ProjectorV1, sessionId: string, request: PermissionRequest) => ({
   sessionId,
   toolCall: projector.toolCall(sessionId, request.toolCall),
-  options: request.options.map((o) => ({ optionId: o.optionId, name: o.name, kind: o.kind }))
+  options: Arr.map(request.options, (o) => ({ optionId: o.optionId, name: o.name, kind: o.kind }))
 })

@@ -45,15 +45,44 @@
           "effect/Logger#toFile"
         ],
         "diagnosticSeverity": {
+          "abortControllerInEffect": "error",
+          "asyncFunction": "error",
+          "cryptoRandomUUID": "error",
+          "cryptoRandomUUIDInEffect": "error",
+          "extendsNativeError": "error",
+          "globalConsole": "error",
+          "globalConsoleInEffect": "error",
+          "globalDate": "error",
+          "globalDateInEffect": "error",
+          "globalFetch": "error",
+          "globalFetchInEffect": "error",
+          "globalJson": "error",
+          "globalJsonInEffect": "error",
+          "globalRandom": "error",
+          "globalRandomInEffect": "error",
+          "globalTimers": "error",
+          "globalTimersInEffect": "error",
+          "instanceOfSchema": "error",
+          "newPromise": "error",
+          "nodeBuiltinImport": "error",
+          "preferEffectArray": "error",
+          "preferEffectNumber": "error",
+          "preferEffectRecord": "error",
+          "preferEffectString": "error",
+          "processEnv": "error",
+          "processEnvInEffect": "error",
+          "promiseAllInEffect": "error",
+          "promiseRaceInEffect": "error",
+          "schemaSync": "error",
+          "tryCatchInEffectGen": "error",
           "catchUnfailableEffect": "warning",
-          "schemaSync": "warning",
           "strictBooleanExpressions": "warning"
         },
         "overrides": [
           {
-            "include": ["test/**/*.ts", "scripts/**/*.ts"],
+            "include": ["test/helpers/E2eProcess.ts", "test/helpers/McpHttpServer.ts"],
             "options": {
-              "diagnosticSeverity": { "schemaSync": "off" }
+              "diagnosticSeverity": { "nodeBuiltinImport": "off" }
             }
           }
         ]

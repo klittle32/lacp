@@ -6,7 +6,7 @@
  * back to a generic presentation, so new or custom (mod / MCP) tools still
  * render.
  */
-import { Option, type Path, Schema } from "effect"
+import { Array as Arr, Option, type Path, pipe, Schema, String as Str } from "effect"
 import type { ToolKind } from "../acp/Content.ts"
 import type { DiffHunk, Location, PlanEntry, ToolContent } from "../domain/Events.ts"
 import { opt } from "../SchemaUtil.ts"
@@ -78,8 +78,8 @@ export const decodeTaskCreate = decoder(TaskCreate)
 export const decodeTaskUpdate = decoder(TaskUpdate)
 
 const truncate = (text: string, max = 80) => {
-  const line = text.split("\n")[0] ?? ""
-  return line.length > max || text.includes("\n") ? `${line.slice(0, max - 1)}…` : line
+  const line = Str.split(text, "\n")[0] ?? ""
+  return line.length > max || Str.includes(text, "\n") ? `${Str.slice(line, 0, max - 1)}…` : line
 }
 
 const generic = (title: string, kind: ToolKind): Presentation => ({
@@ -95,16 +95,18 @@ export const patchFiles = (input: string) => {
   const files: Array<
     { readonly operation: "add" | "update" | "delete"; readonly path: string; readonly moveTo?: string }
   > = []
-  for (const line of input.split("\n")) {
-    const header = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(line.trim())
+  for (const line of Str.split(input, "\n")) {
+    const header = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(Str.trim(line))
     if (header?.[1] !== undefined && header[2] !== undefined) {
       const operation = header[1] === "Add" ? "add" : header[1] === "Delete" ? "delete" : "update"
-      files.push({ operation, path: header[2].trim() })
+      files.push({ operation, path: Str.trim(header[2]) })
       continue
     }
-    const move = /^\*\*\* Move to: (.+)$/.exec(line.trim())
+    const move = /^\*\*\* Move to: (.+)$/.exec(Str.trim(line))
     const last = files.at(-1)
-    if (move?.[1] !== undefined && last !== undefined) files[files.length - 1] = { ...last, moveTo: move[1].trim() }
+    if (move?.[1] !== undefined && last !== undefined) {
+      files[files.length - 1] = { ...last, moveTo: Str.trim(move[1]) }
+    }
   }
   return files
 }
@@ -130,7 +132,7 @@ export const present = (
   const display = (p: string) => {
     const abs = absolute(p)
     const rel = path.relative(cwd, abs)
-    return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : abs
+    return rel !== "" && !Str.startsWith(rel, "..") && !path.isAbsolute(rel) ? rel : abs
   }
   const hunksFor = (file: string) => hunks.get(file) ?? hunks.get(absolute(file)) ?? hunks.get(display(file))
 
@@ -193,9 +195,9 @@ export const present = (
         onNone: () => generic("Apply patch", "edit"),
         onSome: ({ input: patch }) => {
           const files = patchFiles(patch)
-          const kind: ToolKind = files.length > 0 && files.every((f) => f.operation === "delete")
+          const kind: ToolKind = files.length > 0 && Arr.every(files, (f) => f.operation === "delete")
             ? "delete"
-            : files.length > 0 && files.every((f) => f.moveTo !== undefined)
+            : files.length > 0 && Arr.every(files, (f) => f.moveTo !== undefined)
             ? "move"
             : "edit"
           const content: Array<ToolContent> = []
@@ -210,10 +212,10 @@ export const present = (
               hunks: fileHunks
             })
           }
-          const names = files.map((f) => display(f.moveTo ?? f.path))
+          const names = Arr.map(files, (f) => display(f.moveTo ?? f.path))
           return {
-            ...generic(names.length === 0 ? "Apply patch" : `Apply patch to ${names.join(", ")}`, kind),
-            locations: files.map((f) => ({ path: absolute(f.moveTo ?? f.path) })),
+            ...generic(names.length === 0 ? "Apply patch" : `Apply patch to ${Arr.join(names, ", ")}`, kind),
+            locations: Arr.map(files, (f) => ({ path: absolute(f.moveTo ?? f.path) })),
             content
           }
         }
@@ -312,32 +314,37 @@ export const present = (
   }
 }
 
-const JSON_quote = (text: string) => `"${truncate(text, 60).replaceAll("\"", "\\\"")}"`
+const JSON_quote = (text: string) => `"${Str.replaceAll(truncate(text, 60), "\"", "\\\"")}"`
 
 /** Reconstructs the old or new side of a set of hunks (context lines included). */
 export const hunkSide = (hunks: ReadonlyArray<DiffHunk>, side: "old" | "new") =>
-  hunks
-    .map((hunk) =>
-      hunk.lines
-        .filter((line) => line.type === "context" || line.type === (side === "old" ? "remove" : "add"))
-        .map((line) => line.content)
-        .join("\n")
-    )
-    .join("\n…\n")
+  pipe(
+    hunks,
+    Arr.map((hunk) =>
+      pipe(
+        hunk.lines,
+        Arr.filter((line) => line.type === "context" || line.type === (side === "old" ? "remove" : "add")),
+        Arr.map((line) => line.content),
+        Arr.join("\n")
+      )
+    ),
+    Arr.join("\n…\n")
+  )
 
 /** A plan from `UpdatePlan` (Codex toolset) or legacy `TodoWrite` input. */
 export const planFromInput = (name: string, input: unknown): Option.Option<ReadonlyArray<PlanEntry>> => {
   if (name === "UpdatePlan") {
     return Option.map(
       decodeUpdatePlan(input),
-      ({ plan }) => plan.map((step): PlanEntry => ({ content: step.step, status: step.status, priority: "medium" }))
+      ({ plan }) =>
+        Arr.map(plan, (step): PlanEntry => ({ content: step.step, status: step.status, priority: "medium" }))
     )
   }
   if (name === "TodoWrite") {
     return Option.map(
       decodeTodoWrite(input),
       ({ todos }) =>
-        todos.map((todo): PlanEntry => ({
+        Arr.map(todos, (todo): PlanEntry => ({
           content: todo.content,
           status: todo.status,
           priority: todo.priority ?? "medium"

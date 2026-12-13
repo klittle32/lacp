@@ -3,14 +3,17 @@
  * stderr. Some ACP clients keep little of an agent's stderr: T3 Code holds only
  * a short tail in memory and writes none of it to disk.
  */
-import { Effect, FileSystem, Layer, Logger, Option, Path } from "effect"
+import { Effect, FileSystem, Layer, Logger, Option, Path, String as Str } from "effect"
 import { Host } from "./Host.ts"
 
 /** Resolves `~/…` against the home directory and a relative path against the working directory. */
 const resolvePath = Effect.fnUntraced(function*(file: string) {
   const host = yield* Host
   const path = yield* Path.Path
-  return path.resolve(host.cwd, file === "~" || file.startsWith("~/") ? path.join(host.home, file.slice(1)) : file)
+  return path.resolve(
+    host.cwd,
+    file === "~" || Str.startsWith(file, "~/") ? path.join(host.home, Str.slice(file, 1)) : file
+  )
 })
 
 /** Appends logfmt lines to the file; a file that cannot be opened is reported on stderr and skipped. */

@@ -4,7 +4,19 @@
  * the final failure report, goes to stderr.
  */
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
-import { Cause, Config, Effect, Layer, Logger, type LogLevel, Option, References } from "effect"
+import {
+  Array as Arr,
+  Cause,
+  Config,
+  Effect,
+  Layer,
+  Logger,
+  type LogLevel,
+  Option,
+  pipe,
+  References,
+  String as Str
+} from "effect"
 import { CliError } from "effect/cli"
 import { homedir } from "node:os"
 import { cli } from "./Cli.ts"
@@ -41,10 +53,12 @@ const LogLevelLive = Layer.unwrap(
     Effect.map(Option.match({
       onNone: () => Layer.empty,
       onSome: (name) => {
-        const level = LOG_LEVELS.get(name.trim().toLowerCase())
+        const level = LOG_LEVELS.get(pipe(name, Str.trim, Str.toLowerCase))
         return level === undefined
           ? Layer.effectDiscard(
-            Effect.logWarning(`Ignoring LACP_LOG_LEVEL=${name}; use one of ${Array.from(LOG_LEVELS.keys()).join(", ")}`)
+            Effect.logWarning(
+              `Ignoring LACP_LOG_LEVEL=${name}; use one of ${Arr.join(Array.from(LOG_LEVELS.keys()), ", ")}`
+            )
           )
           : Layer.succeed(References.MinimumLogLevel, level)
       }

@@ -4,7 +4,21 @@
  * agent's own requests (permissions) with a configurable policy.
  */
 import { NodePath, NodeServices } from "@effect/platform-node"
-import { type Cause, Context, Deferred, Effect, FileSystem, Layer, Option, PubSub, Queue, Ref, Schema } from "effect"
+import {
+  Array as Arr,
+  type Cause,
+  Context,
+  Deferred,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  pipe,
+  PubSub,
+  Queue,
+  Ref,
+  Schema
+} from "effect"
 import * as SecureRandom from "effect/crypto/SecureRandom"
 import { FetchHttpClient } from "effect/http"
 import { AcpServer } from "../../src/agent/AcpServer.ts"
@@ -25,8 +39,6 @@ import { AGENT_ID, type FakeLetta } from "./FakeLetta.ts"
 type LettaAppServerDeps = LacpConfig | Host | NodeServices.NodeServices
 
 const Json = Schema.fromJsonString(Schema.Unknown)
-const decode = Schema.decodeUnknownSync(Json)
-const encode = Schema.encodeSync(Json)
 
 export interface Message {
   readonly jsonrpc: "2.0"
@@ -115,13 +127,18 @@ export const startWith = <E>(
     const server = Context.get(context, AcpServer)
     yield* Effect.forkScoped(server.serve)
 
-    const write = (message: unknown) => Queue.offer(input, encode(message)).pipe(Effect.asVoid)
+    const write = (message: unknown) =>
+      Schema.encodeEffect(Json)(message).pipe(
+        Effect.orDie,
+        Effect.flatMap((encoded) => Queue.offer(input, encoded)),
+        Effect.asVoid
+      )
 
     yield* Effect.forkScoped(
       Effect.forever(
         Effect.gen(function*() {
           const line = yield* Queue.take(output)
-          const message = decode(line) as Message
+          const message = (yield* Schema.decodeEffect(Json)(line).pipe(Effect.orDie)) as Message
           yield* PubSub.publish(messages, message)
           if (message.method === "session/update") {
             yield* Ref.update(updates, (all) => [...all, message.params])
@@ -164,11 +181,16 @@ export const startWith = <E>(
             if (predicate(message)) return message
           }
         }).pipe(Effect.scoped),
-      updates: Ref.get(updates).pipe(Effect.map((all) => all.map((p) => p.update))),
+      updates: Ref.get(updates).pipe(Effect.map((all) => Arr.map(all, (p) => p.update))),
       update: (predicate, from = 0) =>
         Effect.gen(function*() {
           const subscription = yield* PubSub.subscribe(messages)
-          const seen = (yield* Ref.get(updates)).slice(from).map((p) => p.update).find(predicate)
+          const seen = pipe(
+            (yield* Ref.get(updates)).slice(from),
+            Arr.map((p) => p.update),
+            Arr.findFirst(predicate),
+            Option.getOrUndefined
+          )
           if (seen !== undefined) return seen
           while (true) {
             const message = yield* PubSub.take(subscription)
@@ -213,7 +235,7 @@ export const idle = (u: any) => u.sessionUpdate === "state_update" && u.state ==
 
 /** The commands of `type` sent to Letta so far. */
 export const sent = (fake: FakeLetta, type: string) =>
-  Ref.get(fake.commands).pipe(Effect.map((all) => all.filter((c) => c.type === type) as Array<any>))
+  Ref.get(fake.commands).pipe(Effect.map((all) => Arr.filter(all, (c) => c.type === type) as Array<any>))
 
 /** A started server with a v1 client and one new session. */
 export const setupV1 = (fake: FakeLetta, config: Partial<LacpConfigShape> = {}) =>

@@ -1,6 +1,6 @@
 import { NodePath, NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Layer, Option, Path, PubSub, Schema } from "effect"
+import { Array as Arr, Effect, Layer, Option, Path, pipe, PubSub, Schema, String as Str } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { pathToFileURL } from "node:url"
 import * as Bridge from "../src/mcp/Bridge.ts"
@@ -35,7 +35,7 @@ describe("McpClient over stdio", () => {
     Effect.gen(function*() {
       const mcp = yield* connect(stdioServer, options)
       assert.strictEqual(mcp.info.serverInfo.name, "fixture")
-      assert.deepStrictEqual((yield* mcp.tools).map((t) => t.name), ["echo", "add", "reveal", "roots"])
+      assert.deepStrictEqual(Arr.map(yield* mcp.tools, (t) => t.name), ["echo", "add", "reveal", "roots"])
 
       const echo = yield* mcp.callTool("echo", { text: "hi" }, "10 seconds")
       assert.deepStrictEqual(echo.content, [{ type: "text", text: "hi" }])
@@ -50,7 +50,7 @@ describe("McpClient over stdio", () => {
       const changes = yield* mcp.changes
       yield* mcp.callTool("reveal", {}, "10 seconds")
       const updated = yield* PubSub.take(changes)
-      assert.include(updated.map((t) => t.name), "secret")
+      assert.include(Arr.map(updated, (t) => t.name), "secret")
     }).pipe(Effect.scoped, Effect.provide(TestLayer)))
 })
 
@@ -58,9 +58,9 @@ describe("Bridge", () => {
   it("names tools for Letta: namespaced, sanitized, at most 64 characters", () => {
     assert.strictEqual(Bridge.lettaToolName("t3-code", "read_file"), "mcp__t3-code__read_file")
     assert.strictEqual(Bridge.lettaToolName("my server", "do.it!"), "mcp__my_server__do_it_")
-    const long = Bridge.lettaToolName("a".repeat(40), "b".repeat(40))
+    const long = Bridge.lettaToolName(Str.repeat("a", 40), Str.repeat("b", 40))
     assert.strictEqual(long.length, 64)
-    assert.notStrictEqual(long, Bridge.lettaToolName("a".repeat(40), "c".repeat(40)))
+    assert.notStrictEqual(long, Bridge.lettaToolName(Str.repeat("a", 40), Str.repeat("c", 40)))
   })
 
   it.effect("converts MCP results to Letta results", () =>
@@ -101,7 +101,7 @@ describe("Bridge", () => {
       assert.strictEqual(bridge.failures[0]?.server, "broken")
 
       const tools = yield* bridge.tools
-      const echo = tools.find((t) => t.name === "mcp__fixture__echo")
+      const echo = pipe(tools, Arr.findFirst((t) => t.name === "mcp__fixture__echo"), Option.getOrUndefined)
       assert.deepStrictEqual(echo, {
         name: "mcp__fixture__echo",
         label: "fixture: Echo",
@@ -136,11 +136,11 @@ describe("McpClient over Streamable HTTP", () => {
       const { sessions, url, versions } = yield* startHttpServer
       const mcp = yield* connect({ _tag: "Http", name: "web", url, headers: { authorization: "Bearer t" } }, options)
       assert.strictEqual(mcp.info.protocolVersion, "2025-06-18")
-      assert.deepStrictEqual((yield* mcp.tools).map((t) => t.name), ["search"])
+      assert.deepStrictEqual(Arr.map(yield* mcp.tools, (t) => t.name), ["search"])
       const result = yield* mcp.callTool("search", { q: "effect" }, "10 seconds")
       assert.deepStrictEqual(result.content, [{ type: "text", text: "found effect" }])
       assert.strictEqual(sessions[0], undefined)
-      assert.isTrue(sessions.slice(1).every((s) => s === "session-123"))
+      assert.isTrue(Arr.every(sessions.slice(1), (s) => s === "session-123"))
       // The negotiated version is sent on every request after initialization.
       assert.deepStrictEqual(versions.slice(-2), ["2025-06-18", "2025-06-18"])
     }).pipe(Effect.scoped, Effect.provide(TestLayer)))

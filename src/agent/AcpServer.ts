@@ -7,7 +7,7 @@
  * one. A client that asks for v2 but sends a v1-shaped request is answered as
  * v1, which keeps hybrid clients working.
  */
-import { Context, Effect, Layer, Match, Option, Ref, Schema } from "effect"
+import { Array as Arr, Context, Effect, Layer, Match, Option, Ref, Schema } from "effect"
 import * as Mcp from "../acp/Mcp.ts"
 import * as ProjectV1 from "../acp/ProjectV1.ts"
 import * as ProjectV2 from "../acp/ProjectV2.ts"
@@ -71,7 +71,7 @@ const v1Options = (options: ReadonlyArray<ConfigOption>) => ({
 })
 
 const commandsV2 = (commands: ReadonlyArray<Command>) =>
-  commands.map((c) => ({
+  Arr.map(commands, (c) => ({
     name: c.name,
     description: c.description,
     input: c.hint === undefined ? undefined : { type: "text" as const, hint: c.hint }
@@ -104,7 +104,7 @@ export class AcpServer extends Context.Service<AcpServer, {
       ) =>
         rpc(agent.listSessions({ cwd: Option.fromNullishOr(params.cwd), cursor: Option.fromNullishOr(params.cursor) }))
           .pipe(Effect.map((r) => ({
-            sessions: r.sessions.map(summary),
+            sessions: Arr.map(r.sessions, summary),
             nextCursor: Option.getOrUndefined(r.nextCursor)
           })))
 

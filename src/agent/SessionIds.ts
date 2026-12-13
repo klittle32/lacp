@@ -8,7 +8,7 @@
  * kept in memory and in `~/.letta/lacp/sessions` (one file per side), so the
  * session resumes and lists under its own id, in this process and later ones.
  */
-import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
+import { Context, Effect, FileSystem, Layer, Option, Path, Schema, String as Str } from "effect"
 import { SecureRandom } from "effect/crypto/SecureRandom"
 import { Host } from "../Host.ts"
 
@@ -86,7 +86,7 @@ export class SessionIds extends Context.Service<SessionIds, {
 
       return SessionIds.of({
         make: crypto.uuidV4().pipe(Effect.map((uuid) => `${PREFIX}${uuid}`)),
-        isProvisional: (sessionId) => sessionId.startsWith(PREFIX),
+        isProvisional: (sessionId) => Str.startsWith(sessionId, PREFIX),
         conversationOf: (sessionId) =>
           read("session", sessionId).pipe(
             Effect.map(Option.filter((pair) => pair.sessionId === sessionId)),

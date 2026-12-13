@@ -4,7 +4,7 @@
  */
 import { NodePath, NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Context, Effect, Exit, Fiber, Layer, Logger, Option, Scheduler } from "effect"
+import { Context, Effect, Exit, Fiber, Layer, Logger, Option, Scheduler, String as Str } from "effect"
 import * as SecureRandom from "effect/crypto/SecureRandom"
 import { FetchHttpClient } from "effect/http"
 import { Agent } from "../src/agent/Agent.ts"
@@ -83,7 +83,7 @@ const interruptOnLog = (text: string) =>
     Logger.CurrentLoggers,
     new Set([
       Logger.make(({ fiber, message }) => {
-        if (String(message).includes(text)) fiber.interruptUnsafe()
+        if (Str.includes(String(message), text)) fiber.interruptUnsafe()
       })
     ])
   )

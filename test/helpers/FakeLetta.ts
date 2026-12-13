@@ -4,7 +4,7 @@
  * Commands are recorded and answered by overridable handlers; tests push
  * runtime frames (stream deltas, approvals, turn ends) with `emit`.
  */
-import { Deferred, Effect, PubSub, Ref, Schema } from "effect"
+import { Array as Arr, Deferred, Effect, Number, Option, pipe, PubSub, Ref, Schema } from "effect"
 import type { Frame, LettaConnection, Reply } from "../../src/letta/AppServer.ts"
 import { LettaRequestFailed } from "../../src/letta/Errors.ts"
 import { type Command, FrameHeader } from "../../src/letta/Protocol.ts"
@@ -73,7 +73,7 @@ export const MODEL_ENTRIES: ReadonlyArray<FakeModelEntry> = [
 
 /** `letta model list`. */
 export const MODEL_LIST = [
-  ...["low", "medium", "high"].map((effort) => ({
+  ...Arr.map(["low", "medium", "high"], (effort) => ({
     id: `sonnet-${effort}`,
     handle: MODEL,
     label: "Claude Sonnet",
@@ -125,7 +125,7 @@ export const subagents = (
 ) => ({
   type: "update_subagent_state",
   ...envelope(conversationId, 3),
-  subagents: list.map((a) => ({
+  subagents: Arr.map(list, (a) => ({
     subagent_id: a.id,
     status: a.status,
     is_background: a.background ?? true,
@@ -137,7 +137,7 @@ export const subagents = (
 export const queue = (conversationId: string, kinds: ReadonlyArray<string>) => ({
   type: "update_queue",
   ...envelope(conversationId, 4),
-  queue: kinds.map((kind, i) => ({ id: `q-${i}`, kind })),
+  queue: Arr.map(kinds, (kind, i) => ({ id: `q-${i}`, kind })),
   removed: []
 })
 
@@ -192,7 +192,11 @@ export const make = Effect.gen(function*() {
     list_models: () => ({ success: true, entries: MODEL_ENTRIES }),
     update_model: (command) => {
       const c = command as Extract<Command, { type: "update_model" }>
-      const entry = MODEL_ENTRIES.find((e) => e.id === c.payload.model_id)
+      const entry = pipe(
+        MODEL_ENTRIES,
+        Arr.findFirst((e) => e.id === c.payload.model_id),
+        Option.getOrUndefined
+      )
       const handle = entry?.handle ?? c.payload.model_handle
       const applied = {
         reasoning_effort: entry?.updateArgs?.reasoning_effort ?? c.payload.reasoning_effort ?? "medium",
@@ -285,8 +289,8 @@ export const make = Effect.gen(function*() {
       }),
     send: (command) => record(command),
     subscribe: Effect.acquireRelease(
-      Ref.update(runtimes, (n) => n + 1),
-      () => Ref.update(runtimes, (n) => n - 1)
+      Ref.update(runtimes, Number.increment),
+      () => Ref.update(runtimes, Number.decrement)
     ).pipe(Effect.andThen(PubSub.subscribe(frames))),
     isAlive: Effect.succeed(true),
     closed: Effect.never
@@ -295,7 +299,7 @@ export const make = Effect.gen(function*() {
   const waitFor = (predicate: (command: Command) => boolean) =>
     Effect.gen(function*() {
       const subscription = yield* PubSub.subscribe(sent)
-      const existing = (yield* Ref.get(commands)).find(predicate)
+      const existing = pipe(yield* Ref.get(commands), Arr.findFirst(predicate), Option.getOrUndefined)
       if (existing !== undefined) return existing
       while (true) {
         const next = yield* PubSub.take(subscription)
@@ -315,7 +319,7 @@ export const make = Effect.gen(function*() {
           settings.set(conversation, { ...settingsOf(conversation), reasoning_effort: flag("--reasoning") })
           return Effect.succeed("{}")
         }
-        return Effect.fail(new LettaRequestFailed({ command: args.join(" "), message: "unsupported" }))
+        return Effect.fail(new LettaRequestFailed({ command: Arr.join(args, " "), message: "unsupported" }))
       }))
     )
 

@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
+import { Array as Arr, pipe } from "effect"
 import { bannedEffectProblems } from "../scripts/banned-effect.ts"
 
 const problemsFor = (source: string, file = "src/example.ts") => bannedEffectProblems(source, file)
@@ -26,7 +27,7 @@ describe("banned Effect slips", () => {
       export class LettaFailed extends TypeError {}
       export const Boom = class extends Error {}
     `
-    const messages = problemsFor(source).map((problem) => problem.message).join("\n")
+    const messages = pipe(problemsFor(source), Arr.map((problem) => problem.message), Arr.join("\n"))
     for (
       const needle of [
         "JSON.parse",
@@ -69,7 +70,7 @@ describe("banned Effect slips", () => {
       }
       export const settings = Effect.gen(readSettings)
     `
-    const messages = problemsFor(source).map((problem) => problem.message).join("\n")
+    const messages = pipe(problemsFor(source), Arr.map((problem) => problem.message), Arr.join("\n"))
     assert.include(messages, "node:fs")
     assert.include(messages, "node:http")
     assert.include(messages, "node:child_process")

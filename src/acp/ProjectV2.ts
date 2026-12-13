@@ -6,6 +6,7 @@
  * diffs carry structured changes plus a `git_patch`, and the foreground state
  * machine is reported with `state_update`.
  */
+import { Array as Arr, pipe, String as Str } from "effect"
 import { Base64 } from "effect/encoding"
 import {
   type ConfigOption,
@@ -27,7 +28,7 @@ const configOption = (option: ConfigOption, choices: ReadonlyArray<SelectChoice>
   description: option.description,
   category: option.category,
   currentValue: option.currentValue,
-  options: choices.map((o) => ({ value: o.value, name: o.name, description: o.description }))
+  options: Arr.map(choices, (o) => ({ value: o.value, name: o.name, description: o.description }))
 })
 
 /**
@@ -39,12 +40,12 @@ export const configOptions = (
   options: ReadonlyArray<ConfigOption>,
   everyModel: boolean
 ): Array<V2.SessionConfigOption> =>
-  options.flatMap((option) => {
+  Arr.flatMap(options, (option) => {
     const choices = everyModel ? option.everyModelOptions ?? option.options : option.options
     return choices.length > 0 ? [configOption(option, choices)] : []
   })
 
-const lines = (text: string) => (text === "" ? [] : text.replace(/\n$/, "").split("\n"))
+const lines = (text: string): Array<string> => text === "" ? [] : pipe(text, Str.replace(/\n$/, ""), Str.split("\n"))
 
 /**
  * A `git_patch` for one file: absolute paths, no `a/`/`b/` prefixes. Without
@@ -53,20 +54,20 @@ const lines = (text: string) => (text === "" ? [] : text.replace(/\n$/, "").spli
 export const gitPatch = (path: string, oldText: string | null, newText: string, hunks?: ReadonlyArray<DiffHunk>) => {
   const header = [`diff --git ${path} ${path}`, `--- ${oldText === null ? "/dev/null" : path}`, `+++ ${path}`]
   const body = hunks !== undefined && hunks.length > 0
-    ? hunks.flatMap((h) => [
+    ? Arr.flatMap(hunks, (h) => [
       `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`,
-      ...h.lines.map((l) => `${l.type === "add" ? "+" : l.type === "remove" ? "-" : " "}${l.content}`)
+      ...Arr.map(h.lines, (l) => `${l.type === "add" ? "+" : l.type === "remove" ? "-" : " "}${l.content}`)
     ])
     : (() => {
       const before = oldText === null ? [] : lines(oldText)
       const after = lines(newText)
       return [
         `@@ -${before.length === 0 ? 0 : 1},${before.length} +${after.length === 0 ? 0 : 1},${after.length} @@`,
-        ...before.map((l) => `-${l}`),
-        ...after.map((l) => `+${l}`)
+        ...Arr.map(before, (l) => `-${l}`),
+        ...Arr.map(after, (l) => `+${l}`)
       ]
     })()
-  return [...header, ...body].join("\n") + "\n"
+  return Arr.join([...header, ...body], "\n") + "\n"
 }
 
 const content = ToolContent.match({
@@ -85,7 +86,7 @@ export const toolCall = (patch: ToolCallPatch): V2.ToolCallUpdate => ({
   title: patch.title,
   kind: patch.kind,
   status: patch.status,
-  content: patch.content?.map(content),
+  content: patch.content === undefined ? undefined : Arr.map(patch.content, content),
   locations: patch.locations,
   rawInput: patch.rawInput,
   rawOutput: patch.rawOutput
@@ -120,7 +121,7 @@ export const project = SessionEvent.match({
   ): Updates => [{ sessionUpdate: "plan_update", plan: { type: "items", planId: e.planId, entries: e.entries } }],
   AvailableCommands: (e): Updates => [{
     sessionUpdate: "available_commands_update",
-    availableCommands: e.commands.map((c) => ({
+    availableCommands: Arr.map(e.commands, (c) => ({
       name: c.name,
       description: c.description,
       input: c.hint === undefined ? undefined : { type: "text" as const, hint: c.hint }
@@ -189,5 +190,5 @@ export const permissionParams = (sessionId: string, request: PermissionRequest) 
   sessionId,
   title: request.title,
   subject: { type: "tool_call" as const, toolCall: toolCall(request.toolCall) },
-  options: request.options.map((o) => ({ optionId: o.optionId, name: o.name, kind: o.kind }))
+  options: Arr.map(request.options, (o) => ({ optionId: o.optionId, name: o.name, kind: o.kind }))
 })

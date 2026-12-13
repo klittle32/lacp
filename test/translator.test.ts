@@ -1,6 +1,6 @@
 import { NodePath } from "@effect/platform-node"
 import { assert, describe, expect, it } from "@effect/vitest"
-import { Effect, Option, Path, Schema } from "effect"
+import { Array as Arr, Effect, Option, Path, Schema } from "effect"
 import * as Translator from "../src/letta/Translator.ts"
 
 const make = Effect.gen(function*() {
@@ -8,10 +8,11 @@ const make = Effect.gen(function*() {
   return Translator.make({ cwd: "/work", path, contextWindow: () => Option.some(100_000) })
 }).pipe(Effect.provide(NodePath.layerPosix))
 
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
+const Json = Schema.fromJsonString(Schema.Unknown)
+const encodeJson = (value: unknown) => Effect.runSync(Schema.encodeEffect(Json)(value))
 
 const events = (items: ReadonlyArray<Translator.TranslatedEvent>) =>
-  items.flatMap((item) => (item._tag === "Event" ? [item.event] : []))
+  Arr.flatMap(items, (item) => (item._tag === "Event" ? [item.event] : []))
 
 describe("Translator", () => {
   it.effect("keys assistant and reasoning fragments by otid and drops replays", () =>
@@ -157,7 +158,7 @@ describe("Translator", () => {
         blocked_path: null
       })
       assert.strictEqual(request.title, "Write new.txt")
-      assert.deepStrictEqual(request.options.map((o) => o.optionId), ["allow", "always:s", "reject"])
+      assert.deepStrictEqual(Arr.map(request.options, (o) => o.optionId), ["allow", "always:s", "reject"])
       // Letta sent no hunks for this file: `hunks` is `undefined`, which `toEqual` ignores.
       expect(request.toolCall.content).toEqual([{ _tag: "Diff", path: "/work/new.txt", oldText: null, newText: "x" }])
     }))

@@ -6,7 +6,7 @@
  */
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Context, Effect, FileSystem, Layer, Option, Path, Ref, Schema } from "effect"
+import { Array as Arr, Context, Effect, FileSystem, Layer, Option, Path, pipe, Ref, Schema } from "effect"
 import * as SecureRandom from "effect/crypto/SecureRandom"
 import { SessionIds } from "../src/agent/SessionIds.ts"
 import { Host } from "../src/Host.ts"
@@ -175,7 +175,10 @@ describe("sessions use existing agents only", () => {
       const created = yield* client.request("session/new", { cwd })
       assert.strictEqual(created.error?.code, NOT_FOUND)
       assert.include(created.error?.message, "LETTA_AGENT_ID")
-      assert.deepStrictEqual((yield* Ref.get(fake.commands)).map((c) => c.type).filter((t) => t !== "list_models"), [])
+      assert.deepStrictEqual(
+        pipe(yield* Ref.get(fake.commands), Arr.map((c) => c.type), Arr.filter((t) => t !== "list_models")),
+        []
+      )
       const fs = yield* FileSystem.FileSystem
       assert.deepStrictEqual(yield* fs.readDirectory(cwd), [])
     }).pipe(Effect.provide(NodeServices.layer)))
@@ -204,7 +207,7 @@ describe("sessions use existing agents only", () => {
       assert.strictEqual(created.error?.code, NOT_FOUND)
       assert.include(created.error?.message, "agent-typo")
       assert.include(created.error?.message, "LETTA_AGENT_ID")
-      assert.deepStrictEqual((yield* sent(fake, "agent_retrieve")).map((c) => c.agent_id), ["agent-typo"])
+      assert.deepStrictEqual(Arr.map(yield* sent(fake, "agent_retrieve"), (c) => c.agent_id), ["agent-typo"])
       assert.strictEqual((yield* sent(fake, "runtime_start")).length, 0)
     }))
 
@@ -364,7 +367,7 @@ describe("requests for a session that is still opening", () => {
       assert.isDefined((yield* resumed.response).result)
       assert.isDefined((yield* prompted.response).result)
       const starts = yield* sent(fake, "runtime_start")
-      assert.deepStrictEqual(starts.map((s) => s.conversation_id), ["conv-old"])
+      assert.deepStrictEqual(Arr.map(starts, (s) => s.conversation_id), ["conv-old"])
       assert.isUndefined(starts[0].create_conversation)
       const input = (yield* fake.waitFor(isInput)) as any
       assert.strictEqual(input.runtime.conversation_id, "conv-old")
@@ -407,7 +410,7 @@ describe("requests for a session that is still opening", () => {
       yield* replaying.open
       assert.isDefined((yield* resumed.response).error)
       assert.strictEqual((yield* prompted.response).error?.code, -32002)
-      assert.deepStrictEqual((yield* sent(fake, "runtime_start")).map((s) => s.conversation_id), ["conv-old"])
+      assert.deepStrictEqual(Arr.map(yield* sent(fake, "runtime_start"), (s) => s.conversation_id), ["conv-old"])
       assert.strictEqual(yield* fake.runtimes, 0)
     }))
 
@@ -476,7 +479,7 @@ describe("a session that fails to open", () => {
       })
       assert.isDefined(resumed.result)
       const starts = yield* sent(fake, "runtime_start")
-      assert.deepStrictEqual(starts.map((s) => s.conversation_id), ["conv-old", "conv-old"])
+      assert.deepStrictEqual(Arr.map(starts, (s) => s.conversation_id), ["conv-old", "conv-old"])
 
       yield* client.request("session/prompt", { sessionId: "conv-old", prompt: text("hello") })
       const input = (yield* fake.waitFor(isInput)) as any

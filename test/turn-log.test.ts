@@ -4,7 +4,7 @@
  * file shows where a turn waited. Prompts and tool input stay out of it.
  */
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Logger, References } from "effect"
+import { Array as Arr, Effect, Logger, pipe, References, String as Str } from "effect"
 import { idle, setupV2, text } from "./helpers/AcpClient.ts"
 import * as Fake from "./helpers/FakeLetta.ts"
 
@@ -20,7 +20,11 @@ const logged = <A, E, R>(body: (lines: ReadonlyArray<Line>) => Effect.Effect<A, 
   const collect = Logger.make<unknown, void>(({ fiber, logLevel, message }) => {
     lines.push({
       level: logLevel,
-      message: (Array.isArray(message) ? message : [message]).join(" "),
+      message: pipe(
+        Arr.isArray(message) ? message : [message],
+        Arr.map((part) => String(part)),
+        Arr.join(" ")
+      ),
       annotations: fiber.getRef(References.CurrentLogAnnotations)
     })
   })
@@ -32,7 +36,7 @@ const logged = <A, E, R>(body: (lines: ReadonlyArray<Line>) => Effect.Effect<A, 
 
 /** The logged steps of the session's turns. */
 const steps = (lines: ReadonlyArray<Line>, sessionId: string) =>
-  lines.filter((line) => line.annotations["session"] === sessionId && line.annotations["turn"] !== undefined)
+  Arr.filter(lines, (line) => line.annotations["session"] === sessionId && line.annotations["turn"] !== undefined)
 
 const say = (fake: Fake.FakeLetta, conversation: string, content: string, run: string) =>
   fake.emit(Fake.delta(conversation, { message_type: "assistant_message", id: `a-${run}`, content, run_id: run }))
@@ -50,15 +54,15 @@ describe("turn log", () => {
         yield* client.update(idle)
 
         const turn = steps(lines, sessionId)
-        assert.deepStrictEqual(turn.map((line) => line.message), [
+        assert.deepStrictEqual(Arr.map(turn, (line) => line.message), [
           "Letta accepted the prompt",
           "First output from Letta",
           "The turn ended: end_turn"
         ])
-        assert.deepStrictEqual(turn.map((line) => line.level), ["Debug", "Debug", "Info"])
-        assert.strictEqual(new Set(turn.map((line) => line.annotations["turn"])).size, 1)
-        assert.isTrue(turn.every((line) => typeof line.annotations["elapsed"] === "string"))
-        assert.isFalse(lines.some((line) => line.message.includes("secret plan")))
+        assert.deepStrictEqual(Arr.map(turn, (line) => line.level), ["Debug", "Debug", "Info"])
+        assert.strictEqual(new Set(Arr.map(turn, (line) => line.annotations["turn"])).size, 1)
+        assert.isTrue(Arr.every(turn, (line) => typeof line.annotations["elapsed"] === "string"))
+        assert.isFalse(Arr.some(lines, (line) => Str.includes(line.message, "secret plan")))
       })
     ))
 })

@@ -30,6 +30,7 @@
  */
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import {
+  Array as Arr,
   Clock,
   Config,
   Console,
@@ -39,9 +40,12 @@ import {
   FileSystem,
   Option,
   Path,
+  pipe,
+  Record as Rec,
   Schedule,
   Schema,
-  Stream
+  Stream,
+  String as Str
 } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { homedir } from "node:os"
@@ -89,7 +93,7 @@ const run = Effect.fnUntraced(
       concurrency: 2
     })
     if (code !== 0) {
-      return yield* new SmokeFailed({ step, message: `${command} exited with ${code}:\n${output.slice(-2000)}` })
+      return yield* new SmokeFailed({ step, message: `${command} exited with ${code}:\n${Str.slice(output, -2000)}` })
     }
     return output
   },
@@ -165,7 +169,7 @@ const installT3 = Effect.fnUntraced(function*(config: SmokeConfig) {
   const path = yield* Path.Path
   const version = /^\d+\.\d+\.\d+/.test(config.version)
     ? config.version
-    : (yield* run("resolve the T3 Code version", "npm", ["view", `t3@${config.version}`, "version"])).trim()
+    : Str.trim(yield* run("resolve the T3 Code version", "npm", ["view", `t3@${config.version}`, "version"]))
   const home = path.join(config.cache, "home")
   const binary = path.join(home, "runtime", "versions", version, "t3")
   if (!(yield* fs.exists(binary).pipe(Effect.orElseSucceed(() => false)))) {
@@ -216,7 +220,11 @@ const t3Settings = (options: {
         driver: "acpRegistry",
         displayName: PROVIDER,
         enabled: true,
-        environment: Object.entries(environment).map(([name, value]) => ({ name, value, sensitive: false })),
+        environment: pipe(
+          environment,
+          Rec.toEntries,
+          Arr.map(([name, value]) => ({ name, value, sensitive: false }))
+        ),
         config: {
           source: "local",
           commandPath: node,
@@ -260,7 +268,10 @@ const waitForThread = (page: Page, step: string, done: (text: string) => boolean
       orElse: () =>
         threadText(page).pipe(
           Effect.flatMap((text) =>
-            new SmokeFailed({ step, message: `timed out; the thread shows: ${text.replace(/\s+/g, " ").slice(-500)}` })
+            new SmokeFailed({
+              step,
+              message: `timed out; the thread shows: ${pipe(text, Str.replace(/\s+/g, " "), Str.slice(-500))}`
+            })
           )
         )
     })
@@ -270,7 +281,9 @@ const waitForThread = (page: Page, step: string, done: (text: string) => boolean
 const pair = (page: Page, pairingUrl: string) => {
   const step = "pair with T3 Code"
   return ui(step, () => page.goto(pairingUrl)).pipe(
-    Effect.andThen(ui(step, () => page.waitForURL((url) => !url.pathname.startsWith("/pair"), { timeout: 60_000 })))
+    Effect.andThen(
+      ui(step, () => page.waitForURL((url) => !Str.startsWith(url.pathname, "/pair"), { timeout: 60_000 }))
+    )
   )
 }
 
@@ -288,7 +301,7 @@ const setupStep = (page: Page) => {
 /** Steps through T3's first-run setup until it is done. */
 const finishSetup = (page: Page) =>
   Effect.suspend(() =>
-    page.url().includes("/welcome")
+    Str.includes(page.url(), "/welcome")
       ? setupStep(page).pipe(Effect.andThen(Effect.sleep("1500 millis")), Effect.as(true))
       : Effect.succeed(false)
   ).pipe(Effect.repeat({ while: (pending) => pending, times: 10 }))
@@ -335,7 +348,7 @@ const reportCheck = Effect.fnUntraced(function*(page: Page, base: string, out: s
   )
   const took = yield* seconds(sent)
   yield* screenshot(page, path.join(out, "1-report.png"))
-  if (!text.includes("Here is the listing")) {
+  if (!Str.includes(text, "Here is the listing")) {
     return yield* new SmokeFailed({ step: "the report appears", message: "the turn ended without the report" })
   }
   return `the report was shown and the turn ended on its own, ${took.toFixed(1)} s after the prompt`
@@ -350,7 +363,7 @@ const stopCheck = Effect.fnUntraced(function*(page: Page, base: string, out: str
   yield* Effect.sleep("2 seconds")
   const stopped = yield* Clock.currentTimeMillis
   yield* ui("press Stop", () => page.locator("button[aria-label=\"Stop generation\"]").first().click())
-  yield* waitForThread(page, "Stop ends the turn", (text) => text.includes("Run interrupted"), "5 seconds")
+  yield* waitForThread(page, "Stop ends the turn", (text) => Str.includes(text, "Run interrupted"), "5 seconds")
   const took = yield* seconds(stopped)
   yield* screenshot(page, path.join(out, "2-stop.png"))
   return `Stop ended the waiting turn after ${took.toFixed(1)} s`
@@ -363,7 +376,7 @@ const retryCheck = Effect.fnUntraced(function*(page: Page, base: string, out: st
   yield* waitForThread(
     page,
     "the retried request answers",
-    (text) => /Worked for/.test(text) && text.includes("Recovered after a retry"),
+    (text) => /Worked for/.test(text) && Str.includes(text, "Recovered after a retry"),
     "3 minutes"
   )
   yield* ui("open the work log", () => page.getByText(/^Worked for/).first().click())
@@ -374,19 +387,26 @@ const retryCheck = Effect.fnUntraced(function*(page: Page, base: string, out: st
     "5 seconds"
   )
   yield* screenshot(page, path.join(out, "3-retry.png"))
-  if (text.includes("Unsupported ACP update")) {
+  if (Str.includes(text, "Unsupported ACP update")) {
     return yield* new SmokeFailed({ step: "the retry shows", message: "T3 shows an \"Unsupported ACP update\" row" })
   }
-  return `the retry showed as "${/Retrying[^\n]*/.exec(text)?.[0].trim()}"`
+  return `the retry showed as "${
+    pipe(
+      /Retrying[^\n]*/.exec(text)?.[0],
+      Option.fromNullishOr,
+      Option.map(Str.trim),
+      Option.getOrUndefined
+    )
+  }"`
 })
 
 /** Counts, in lacp's log, the sessions T3 opened and the Letta conversations they created, which only a prompt may do. */
 const conversationCheck = Effect.fnUntraced(function*(logFile: string, prompted: number) {
   const fs = yield* FileSystem.FileSystem
-  const lines = (yield* fs.readFileString(logFile).pipe(Effect.mapError(fail("read lacp.log")))).split("\n")
+  const lines = Str.split(yield* fs.readFileString(logFile).pipe(Effect.mapError(fail("read lacp.log"))), "\n")
   // lacp's own log messages, from src/agent/Agent.ts.
-  const opened = lines.filter((line) => line.includes("message=\"Opened session ")).length
-  const created = lines.filter((line) => / message="Session \S+ now has Letta conversation /.test(line)).length
+  const opened = Arr.filter(lines, (line) => Str.includes(line, "message=\"Opened session ")).length
+  const created = Arr.filter(lines, (line) => / message="Session \S+ now has Letta conversation /.test(line)).length
   if (created !== prompted) {
     return yield* new SmokeFailed({
       step: "only prompted sessions have conversations",

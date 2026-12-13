@@ -2,7 +2,18 @@
  * A Model Context Protocol client connection: initialization, tool discovery
  * (with pagination and `list_changed`), and tool calls.
  */
-import { type Duration, Effect, Option, PubSub, Ref, type Scope, Stream } from "effect"
+import {
+  Array as Arr,
+  type Duration,
+  Effect,
+  Option,
+  pipe,
+  PubSub,
+  Ref,
+  type Scope,
+  Stream,
+  String as Str
+} from "effect"
 import type { HttpClient } from "effect/http"
 import type { ChildProcessSpawner } from "effect/process"
 import type { RpcError } from "../jsonrpc/JsonRpc.ts"
@@ -36,7 +47,8 @@ export interface ConnectOptions {
 
 const MAX_PAGES = 50
 
-const fileUri = (path: string) => `file://${encodeURI(path.startsWith("/") ? path : `/${path.replaceAll("\\", "/")}`)}`
+const fileUri = (path: string) =>
+  `file://${encodeURI(Str.startsWith(path, "/") ? path : `/${Str.replaceAll(path, "\\", "/")}`)}`
 
 /** Connects to one MCP server inside the current scope. */
 export const connect = Effect.fnUntraced(function*(server: McpServerConfig, options: ConnectOptions): Effect.fn.Return<
@@ -88,9 +100,14 @@ export const connect = Effect.fnUntraced(function*(server: McpServerConfig, opti
     Method.handle(Mcp.Ping, () => Effect.succeed({})),
     Method.handle(Mcp.ListRoots, () =>
       Effect.succeed({
-        roots: options.roots.map((root) => ({
+        roots: Arr.map(options.roots, (root) => ({
           uri: fileUri(root),
-          name: root.split(/[/\\]/).findLast((p) => p !== "") ?? root
+          name: pipe(
+            root,
+            Str.split(/[/\\]/),
+            Arr.findLast((part) => part !== ""),
+            Option.getOrElse(() => root)
+          )
         }))
       })),
     // A notification handler runs inline in the read loop, so a refresh (itself a

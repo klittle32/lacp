@@ -1,5 +1,5 @@
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
-import { Console, Effect, FileSystem, Path, Schema } from "effect"
+import { Array as Arr, Console, Effect, FileSystem, Path, Schema, String as Str } from "effect"
 import { bannedEffectProblems } from "./banned-effect.ts"
 import { suppressionProblems } from "./suppressions.ts"
 
@@ -34,13 +34,13 @@ const program = Effect.gen(function*() {
   const files = yield* walk(root)
   const problems: Array<string> = []
   for (const file of files) {
-    const relative = path.relative(root, file).split(path.sep).join("/")
+    const relative = Arr.join(Str.split(path.relative(root, file), path.sep), "/")
     const text = yield* fs.readFileString(file)
     for (const problem of suppressionProblems(text)) {
       problems.push(`${relative}:${problem.line}: ${problem.message}`)
     }
-    const fixtureScript = relative.startsWith("test/fixtures/") && !relative.endsWith(".ts") &&
-      !relative.endsWith(".tsx")
+    const fixtureScript = Str.startsWith(relative, "test/fixtures/") && !Str.endsWith(relative, ".ts") &&
+      !Str.endsWith(relative, ".tsx")
     if (!fixtureScript) {
       for (const problem of bannedEffectProblems(text, relative)) {
         problems.push(`${relative}:${problem.line}: ${problem.message}`)
@@ -48,7 +48,7 @@ const program = Effect.gen(function*() {
     }
   }
   if (problems.length > 0) {
-    yield* Console.error(problems.join("\n"))
+    yield* Console.error(Arr.join(problems, "\n"))
     return yield* new EffectGateFailed({ count: problems.length })
   }
   return undefined

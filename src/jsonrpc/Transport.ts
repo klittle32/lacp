@@ -4,7 +4,7 @@
  * stdout is the protocol channel, so a single writer fiber owns it: concurrent
  * senders enqueue whole lines and can never interleave partial writes.
  */
-import { type Cause, Context, Effect, Fiber, Layer, Queue, Stream } from "effect"
+import { type Cause, Context, Effect, Fiber, Layer, Queue, Stream, String as Str } from "effect"
 import { Stdio } from "effect/Stdio"
 
 export class Transport extends Context.Service<Transport, {
@@ -30,7 +30,7 @@ export class Transport extends Context.Service<Transport, {
       const incoming = stdio.stdin.pipe(
         Stream.decodeText(),
         Stream.splitLines,
-        Stream.filter((line) => line.trim().length > 0),
+        Stream.filter((line) => Str.trim(line).length > 0),
         Stream.catchCause((cause) =>
           Stream.fromEffect(Effect.logError("stdin reader failed", cause)).pipe(Stream.drain)
         )

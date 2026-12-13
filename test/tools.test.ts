@@ -1,6 +1,6 @@
 import { NodePath } from "@effect/platform-node"
 import { assert, describe, expect, it } from "@effect/vitest"
-import { Effect, Option, Path } from "effect"
+import { Array as Arr, Effect, Option, Path } from "effect"
 import * as Tools from "../src/letta/Tools.ts"
 
 const present = (name: string, input: unknown) =>
@@ -55,7 +55,7 @@ describe("Tools.present", () => {
 
   it.effect("parses ApplyPatch envelopes", () =>
     Effect.gen(function*() {
-      const patch = [
+      const patch = Arr.join([
         "*** Begin Patch",
         "*** Update File: src/a.ts",
         "*** Move to: src/b.ts",
@@ -64,7 +64,7 @@ describe("Tools.present", () => {
         "+y",
         "*** Delete File: old.txt",
         "*** End Patch"
-      ].join("\n")
+      ], "\n")
       assert.deepStrictEqual(Tools.patchFiles(patch), [
         { operation: "update", path: "src/a.ts", moveTo: "src/b.ts" },
         { operation: "delete", path: "old.txt" }

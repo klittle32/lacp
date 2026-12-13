@@ -1,6 +1,6 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, FileSystem, Layer, Logger, Option, Path } from "effect"
+import { Effect, FileSystem, Layer, Logger, Option, Path, pipe, String as Str } from "effect"
 import { Host } from "../src/Host.ts"
 import * as LogFile from "../src/LogFile.ts"
 
@@ -29,7 +29,7 @@ describe("log file", () => {
       const during = yield* logWith("~/logs/lacp.log", home)
       assert.strictEqual(during, before + 1)
       yield* logWith("~/logs/lacp.log", home)
-      const lines = (yield* fs.readFileString(path.join(home, "logs", "lacp.log"))).trim().split("\n")
+      const lines = pipe(yield* fs.readFileString(path.join(home, "logs", "lacp.log")), Str.trim, Str.split("\n"))
       assert.strictEqual(lines.length, 2)
       assert.match(lines[0] ?? "", /level=INFO .*message="Started session conv-1"/)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))

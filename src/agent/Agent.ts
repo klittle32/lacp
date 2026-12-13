@@ -13,6 +13,7 @@
  * frames and the end of a turn are `Frames.ts`; starting a runtime is `Runtime.ts`.
  */
 import {
+  Array as Arr,
   Clock,
   Context,
   Deferred,
@@ -23,6 +24,7 @@ import {
   Layer,
   Option,
   Path,
+  pipe,
   RcMap,
   Scope,
   Semaphore,
@@ -297,7 +299,7 @@ export class Agent extends Context.Service<Agent, {
           Effect.mapError(unavailable)
         )
         const history = Translator.make(translatorContext(path, session.cwd, session.settings, session.mcp))
-        for (const row of pages.flat().toReversed()) yield* emitAll(deps, session, history.history(row))
+        for (const row of Arr.reverse(pages.flat())) yield* emitAll(deps, session, history.history(row))
         yield* emitAll(deps, session, history.finishTurn("end_turn"))
       })
 
@@ -455,7 +457,7 @@ export class Agent extends Context.Service<Agent, {
         yield* Effect.logInfo(
           `Opened session ${session.id}` +
             ` (agent ${session.agentId}) in ${input.cwd}` +
-            (session.mcp.connected.length > 0 ? ` with MCP servers: ${session.mcp.connected.join(", ")}` : "") +
+            (session.mcp.connected.length > 0 ? ` with MCP servers: ${Arr.join(session.mcp.connected, ", ")}` : "") +
             "; Letta creates its conversation with the first prompt"
         )
         return yield* publish(session)
@@ -545,7 +547,7 @@ export class Agent extends Context.Service<Agent, {
           Effect.orElseSucceed((): Record<string, string> => ({}))
         )
         const summaries = yield* Effect.forEach(
-          response.conversations.filter((c) => c.archived !== true),
+          Arr.filter(response.conversations, (c) => c.archived !== true),
           (c) =>
             // A conversation created for a session lacp opened first is listed under that session's id.
             sessionIds.sessionOf(c.id).pipe(Effect.map((sessionId) => {
@@ -562,11 +564,13 @@ export class Agent extends Context.Service<Agent, {
         )
         const last = response.conversations.at(-1)
         return {
-          sessions: summaries
-            .filter((s) =>
+          sessions: pipe(
+            summaries,
+            Arr.filter((s) =>
               Option.isNone(input.cwd) || (s.mapped && path.resolve(s.cwd) === path.resolve(input.cwd.value))
-            )
-            .map(({ mapped: _mapped, ...summary }): SessionSummary => summary),
+            ),
+            Arr.map(({ mapped: _mapped, ...summary }): SessionSummary => summary)
+          ),
           nextCursor: response.conversations.length >= limit && last !== undefined
             ? Option.some(last.id)
             : Option.none()

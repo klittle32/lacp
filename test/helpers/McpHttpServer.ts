@@ -8,8 +8,9 @@ import { Effect, Schema } from "effect"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
-const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))
+const Json = Schema.fromJsonString(Schema.Unknown)
+const encodeJson = (value: unknown) => Effect.runSync(Schema.encodeEffect(Json)(value))
+const decodeJson = (value: unknown) => Effect.runSync(Schema.decodeUnknownEffect(Json)(value))
 
 export interface HttpFixture {
   readonly url: string

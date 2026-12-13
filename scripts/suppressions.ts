@@ -1,7 +1,10 @@
+import { Array as Arr, Option, String as Str } from "effect"
+
 const COMMENT_LINE_DIRECTIVE =
   /(?:^|\n)\s*(?:\*\s*)?(oxlint-disable(?:-next-line|-line)?|eslint-disable(?:-next-line|-line)?|@effect-diagnostics(?:-next-line)?|@ts-expect-error|@ts-ignore|@ts-nocheck)/g
 
 const RULES_FORBIDDEN_INLINE = [
+  "effecttsgo/abort-controller-in-effect",
   "effecttsgo/async-function",
   "effecttsgo/crypto-random-uuid-in-effect",
   "effecttsgo/crypto-random-uuid",
@@ -18,14 +21,23 @@ const RULES_FORBIDDEN_INLINE = [
   "effecttsgo/global-random",
   "effecttsgo/global-timers-in-effect",
   "effecttsgo/global-timers",
+  "effecttsgo/instance-of-schema",
   "effecttsgo/new-promise",
   "effecttsgo/node-builtin-import",
+  "effecttsgo/prefer-effect-array",
+  "effecttsgo/prefer-effect-number",
+  "effecttsgo/prefer-effect-record",
+  "effecttsgo/prefer-effect-string",
   "effecttsgo/process-env-in-effect",
   "effecttsgo/process-env",
+  "effecttsgo/promise-all-in-effect",
+  "effecttsgo/promise-race-in-effect",
+  "effecttsgo/schema-sync",
   "effecttsgo/try-catch-in-effect-gen"
 ]
 
 const DIAGNOSTICS_FORBIDDEN_INLINE = [
+  "abortControllerInEffect",
   "asyncFunction",
   "cryptoRandomUUIDInEffect",
   "cryptoRandomUUID",
@@ -42,10 +54,18 @@ const DIAGNOSTICS_FORBIDDEN_INLINE = [
   "globalRandom",
   "globalTimersInEffect",
   "globalTimers",
+  "instanceOfSchema",
   "newPromise",
   "nodeBuiltinImport",
+  "preferEffectArray",
+  "preferEffectNumber",
+  "preferEffectRecord",
+  "preferEffectString",
   "processEnvInEffect",
   "processEnv",
+  "promiseAllInEffect",
+  "promiseRaceInEffect",
+  "schemaSync",
   "tryCatchInEffectGen"
 ]
 
@@ -201,7 +221,7 @@ export const commentSpans = (source: string): Array<CommentSpan> => {
         canRegex = false
         continue
       }
-      canRegex = "([{:;,=!?+-~*%&|^<>".includes(char)
+      canRegex = Str.includes("([{:;,=!?+-~*%&|^<>", char)
       index++
     }
   }
@@ -213,20 +233,28 @@ export const commentSpans = (source: string): Array<CommentSpan> => {
 const hasReason = (text: string) => /[A-Za-z]{3,}/.test(text)
 
 const namesForbiddenInlineRule = (rules: string) =>
-  RULES_FORBIDDEN_INLINE.some((rule) => rules.includes(rule)) ||
-  DIAGNOSTICS_FORBIDDEN_INLINE.some((name) => new RegExp(`\\b${name}\\b`).test(rules))
+  Arr.some(RULES_FORBIDDEN_INLINE, (rule) => Str.includes(rules, rule)) ||
+  Arr.some(DIAGNOSTICS_FORBIDDEN_INLINE, (name) => new RegExp(`\\b${name}\\b`).test(rules))
 
 export const suppressionProblems = (source: string): Array<SuppressionProblem> => {
   const problems: Array<SuppressionProblem> = []
   for (const comment of commentSpans(source)) {
-    for (const match of comment.text.matchAll(COMMENT_LINE_DIRECTIVE)) {
+    for (const match of Str.matchAll(comment.text, COMMENT_LINE_DIRECTIVE)) {
       const directive = match[1] ?? ""
-      const body = comment.text.slice((match.index ?? 0) + match[0].length)
-      const typescriptDirective = directive.startsWith("@ts-")
-      const dash = typescriptDirective ? -1 : body.indexOf("--")
-      const rules = dash === -1 ? body : body.slice(0, dash)
-      const reason = typescriptDirective ? body.replace(/^[\s:]+/, "") : dash === -1 ? "" : body.slice(dash + 2)
-      const namedRules = rules.trim()
+      const body = Str.slice(comment.text, (match.index ?? 0) + match[0].length)
+      const typescriptDirective = Str.startsWith(directive, "@ts-")
+      const dash = typescriptDirective ? Option.none() : Str.indexOf(body, "--")
+      const rules = Option.match(dash, {
+        onNone: () => body,
+        onSome: (index) => Str.slice(body, 0, index)
+      })
+      const reason = typescriptDirective
+        ? Str.replace(body, /^[\s:]+/, "")
+        : Option.match(dash, {
+          onNone: () => "",
+          onSome: (index) => Str.slice(body, index + 2)
+        })
+      const namedRules = Str.trim(rules)
       const blanket = namedRules === "" || namedRules === "*" || /(^|[\s,])\*(?::[A-Za-z]+)?\b/.test(namedRules)
 
       if (!typescriptDirective && (blanket || namesForbiddenInlineRule(rules))) {
