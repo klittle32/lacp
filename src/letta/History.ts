@@ -6,7 +6,10 @@ import type { LettaConnection } from "./AppServer.ts"
 import type { LettaDisconnected, LettaRequestFailed } from "./Errors.ts"
 import { ConversationMessagesListResponse } from "./Protocol.ts"
 
-/** The conversation's messages, one page (of up to 100) per element, newest first. */
+/** How many messages Letta is asked for at a time. */
+export const PAGE_SIZE = 100
+
+/** The conversation's messages, one page (of up to {@link PAGE_SIZE}) per element, newest first. */
 export const pages = (conn: LettaConnection, conversationId: string) =>
   Stream.paginate<{ readonly before?: string }, ReadonlyArray<unknown>, LettaRequestFailed | LettaDisconnected>(
     {},
@@ -16,7 +19,7 @@ export const pages = (conn: LettaConnection, conversationId: string) =>
           type: "conversation_messages_list",
           request_id,
           conversation_id: conversationId,
-          query: { limit: 100, order: "desc", ...cursor }
+          query: { limit: PAGE_SIZE, order: "desc", ...cursor }
         }),
         ConversationMessagesListResponse,
         { timeout: "60 seconds" }

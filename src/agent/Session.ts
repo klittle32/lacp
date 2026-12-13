@@ -44,6 +44,8 @@ export interface Attachment {
  *
  * Both kinds of fiber are owned by the session's scope and can be interrupted
  * one at a time (`Frames.interruptApproval`, `Frames.interruptMcpCall`).
+ *
+ * All of them reach the client through the session's {@link Session.live} gate.
  */
 export interface Session {
   /**
@@ -57,6 +59,14 @@ export interface Session {
   readonly scope: Scope.Closeable
   readonly translator: Translator.Translator
   readonly turnLock: Semaphore.Semaphore
+  /**
+   * The gate to the client, one permit: every event of the session is sent
+   * while holding it, and a permission request once it is free. A history
+   * replay holds it from its first request to Letta to its last update, so
+   * whatever the fibers above send meanwhile waits, in the order they asked,
+   * and follows the history (see `replay` in `Agent.ts`).
+   */
+  readonly live: Semaphore.Semaphore
   /**
    * The approval requests awaiting the client's answer, by Letta's
    * `request_id`. Cleared when the turn ends; closing the session interrupts
@@ -188,6 +198,7 @@ export const makeSession = Effect.fnUntraced(function*(input: SessionInput) {
     scope: input.scope,
     translator: Translator.make(translatorContext(input.path, input.cwd, input.settings, input.mcp)),
     turnLock: yield* Semaphore.make(1),
+    live: yield* Semaphore.make(1),
     permissions: yield* Scope.provide(Operations.make, input.scope),
     mcpCalls: yield* Scope.provide(Operations.make, input.scope),
     grace: yield* Scope.provide(FiberHandle.make<void, never>(), input.scope),

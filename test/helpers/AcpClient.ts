@@ -58,6 +58,8 @@ export interface StartedRequest {
 export type PermissionPolicy = (params: any) => unknown
 
 export interface TestClient {
+  /** The agent core behind the server, for what it reports that the wire does not carry. */
+  readonly agent: Agent["Service"]
   request(method: string, params?: unknown): Effect.Effect<Message>
   /**
    * Sends a request now, so that it reaches the server before anything sent
@@ -109,7 +111,7 @@ export const startWith = <E>(
     let nextId = 1000
 
     const layer = AcpServer.layer.pipe(
-      Layer.provide(Agent.layer),
+      Layer.provideMerge(Agent.layer),
       Layer.provide(Settings.layer),
       Layer.provide(SessionIds.layer),
       Layer.provide(AgentResolver.layer),
@@ -167,6 +169,7 @@ export const startWith = <E>(
       })
 
     const client: TestClient = {
+      agent: Context.get(context, Agent),
       request: (method, params) => startRequest(method, params).pipe(Effect.flatMap((started) => started.response)),
       start: startRequest,
       // The server reads requests in order and answers an unknown method without doing anything.
