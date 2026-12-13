@@ -1,23 +1,65 @@
 /**
- * Session ids for sessions that do not have a Letta conversation yet.
+ * Session ids, and the record lacp keeps of each session.
  *
  * A new session gets an id of lacp's own (`lacp-<uuid>`) and no Letta
  * conversation until its first prompt, so a client that opens a session only
  * to read its settings leaves nothing behind in Letta. T3 Code does that each
- * time it checks its providers. Once the conversation exists, the pair is
- * kept in memory and in `~/.letta/lacp/sessions` (one file per side), so the
- * session resumes and lists under its own id, in this process and later ones.
+ * time it checks its providers. Once the conversation exists, the session's
+ * record names it, so the session resumes and lists under its own id, in this
+ * process and later ones.
+ *
+ * A record is one versioned JSON file per session in `~/.letta/lacp/sessions`
+ * (`session-<sessionId>.json`). A session opened on a Letta conversation id
+ * can have one too, under that id. `conversation-<conversationId>.json` is an
+ * index entry from a conversation to the session whose record names it.
+ *
+ * The files are older than the record: lacp 0.2.4 and before wrote the bare
+ * pair `{ sessionId, conversationId }` to both. A session file without a
+ * `version` is such a pair and reads as a record, and the index entry is still
+ * that pair, so old files resolve here and new ones resolve in an older lacp.
+ *
+ * To give the record a field, add an optional one to {@link Fields}: files
+ * written before it decode without it, and that needs no new version. Fields
+ * this lacp does not know are kept when it rewrites a record, so an older lacp
+ * does not strip what a newer one stored. Raise {@link VERSION} only for a
+ * change an older lacp must not read: it then ignores the record, with a
+ * warning, and never overwrites it.
  */
-import { Context, Effect, FileSystem, Layer, Option, Path, Schema, String as Str } from "effect"
+import { Context, Effect, FileSystem, Layer, Option, Path, Schema, Semaphore, String as Str } from "effect"
 import { SecureRandom } from "effect/crypto/SecureRandom"
 import { Host } from "../Host.ts"
 
 const PREFIX = "lacp-"
 
-const Pair = Schema.Struct({ sessionId: Schema.String, conversationId: Schema.String })
-const PairJson = Schema.fromJsonString(Pair)
-const decodePair = Schema.decodeUnknownOption(PairJson)
-const encodePair = Schema.encodeEffect(PairJson)
+/** The record format this lacp writes, and the newest it reads. */
+const VERSION = 1
+
+const Fields = Schema.Struct({
+  sessionId: Schema.String,
+  /** The session's Letta conversation, once it has one. */
+  conversationId: Schema.optionalKey(Schema.String)
+})
+
+/** What lacp remembers about one session. */
+export type SessionRecord = typeof Fields.Type
+
+/** The part of a record an upsert may set. */
+export type SessionRecordFields = Omit<SessionRecord, "sessionId">
+
+/** A record as stored: its version (absent in a pair written by lacp 0.2.4 or before), and any fields of a newer lacp. */
+const Stored = Schema.StructWithRest(
+  Schema.Struct({ version: Schema.optionalKey(Schema.Finite), ...Fields.fields }),
+  [Schema.Record(Schema.String, Schema.Unknown)]
+)
+type Stored = typeof Stored.Type
+const StoredJson = Schema.fromJsonString(Stored)
+const decodeStored = Schema.decodeUnknownEffect(StoredJson)
+const encodeStored = Schema.encodeEffect(StoredJson)
+
+/** An index entry: the session whose record names a conversation. */
+const IndexJson = Schema.fromJsonString(Schema.Struct({ sessionId: Schema.String, conversationId: Schema.String }))
+const decodeIndex = Schema.decodeUnknownEffect(IndexJson)
+const encodeIndex = Schema.encodeEffect(IndexJson)
 
 /** Ids that are safe to use as file names (Letta's and lacp's all are). */
 const safe = (id: string) => /^[A-Za-z0-9_-]+$/.test(id)
@@ -33,6 +75,16 @@ export class SessionIds extends Context.Service<SessionIds, {
   readonly sessionOf: (conversationId: string) => Effect.Effect<Option.Option<string>>
   /** Records that a provisional session now has a conversation. */
   readonly record: (sessionId: string, conversationId: string) => Effect.Effect<void>
+  /** A session's record. None if it has none, or if its file cannot be read, is corrupt, or is a newer lacp's. */
+  readonly read: (sessionId: string) => Effect.Effect<Option.Option<SessionRecord>>
+  /**
+   * Creates a session's record, or sets the given fields on the one it has, and
+   * returns the result. A record that cannot be written still holds for this
+   * process: the failure is only a warning.
+   */
+  readonly upsert: (sessionId: string, fields?: SessionRecordFields) => Effect.Effect<SessionRecord>
+  /** Forgets a session's record, and its conversation's index entry. A file that cannot be removed is only a warning. */
+  readonly remove: (sessionId: string) => Effect.Effect<void>
 }>()("lacp/agent/SessionIds") {
   static readonly layer = Layer.effect(
     SessionIds,
@@ -42,62 +94,175 @@ export class SessionIds extends Context.Service<SessionIds, {
       const host = yield* Host
       const crypto = yield* SecureRandom
       const directory = path.join(host.home, ".letta", "lacp", "sessions")
-      const known = new Map<string, typeof Pair.Type>()
       const fileOf = (kind: "session" | "conversation", id: string) => path.join(directory, `${kind}-${id}.json`)
 
-      const read = (kind: "session" | "conversation", id: string) =>
-        known.has(`${kind}:${id}`)
-          ? Effect.succeed(Option.fromUndefinedOr(known.get(`${kind}:${id}`)))
-          : safe(id)
-          ? fs.readFileString(fileOf(kind, id)).pipe(
-            Effect.map(decodePair),
-            Effect.orElseSucceed(() => Option.none<typeof Pair.Type>())
+      /** Records read or written by this process. None is a record this process removed. */
+      const records = new Map<string, Option.Option<Stored>>()
+      /** The session whose record names a conversation, for the records above. */
+      const sessions = new Map<string, string>()
+      /** Sessions whose file a newer lacp wrote. It is never overwritten. */
+      const newer = new Set<string>()
+      /** Files already warned about, so a bad one is reported once and not at each `session/list`. */
+      const warned = new Set<string>()
+      /** Changes to a record run one at a time: each reads the record it then writes. */
+      const changes = yield* Semaphore.make(1)
+
+      const warnOnce = (file: string, message: string) =>
+        Effect.suspend(() => {
+          if (warned.has(file)) return Effect.void
+          warned.add(file)
+          return Effect.logWarning(message)
+        })
+
+      /** A file's decoded content. None if there is no file, or (with a warning) if it cannot be read or decoded. */
+      const readFile = <A>(file: string, decode: (text: string) => Effect.Effect<A, Schema.SchemaError>) =>
+        fs.readFileString(file).pipe(
+          Effect.flatMap(decode),
+          Effect.asSome,
+          Effect.catch((error) =>
+            (error._tag === "PlatformError" && error.reason._tag === "NotFound"
+              ? Effect.void
+              : warnOnce(file, `Ignoring the session record ${file}: ${error.message}`)).pipe(
+                Effect.as(Option.none<A>())
+              )
           )
-          : Effect.succeed(Option.none<typeof Pair.Type>())
+        )
 
       /** Writes a file whole: a reader never sees half of it. */
       const writeAtomically = Effect.fnUntraced(function*(file: string, text: string) {
         const temporary = `${file}.${yield* crypto.uuidV4()}.tmp`
-        yield* fs.writeFileString(temporary, text)
-        yield* fs.rename(temporary, file)
+        yield* fs.writeFileString(temporary, text).pipe(
+          Effect.andThen(fs.rename(temporary, file)),
+          Effect.tapError(() => Effect.ignore(fs.remove(temporary)))
+        )
       })
 
-      const write = Effect.fnUntraced(function*(sessionId: string, conversationId: string) {
-        const text = yield* encodePair({ sessionId, conversationId })
-        yield* fs.makeDirectory(directory, { recursive: true })
-        yield* writeAtomically(fileOf("session", sessionId), text)
-        yield* writeAtomically(fileOf("conversation", conversationId), text)
-      })
-
-      const record = Effect.fn("SessionIds.record")(function*(sessionId: string, conversationId: string) {
-        const pair = { sessionId, conversationId }
-        known.set(`session:${sessionId}`, pair)
-        known.set(`conversation:${conversationId}`, pair)
-        if (!safe(sessionId) || !safe(conversationId)) return
-        yield* write(sessionId, conversationId).pipe(
+      const removeFile = (file: string) =>
+        fs.remove(file).pipe(
           Effect.catch((error) =>
-            Effect.logWarning(
-              `Could not remember that session ${sessionId} is Letta conversation ${conversationId} ` +
-                `(it will not resume under its id): ${error.message}`
-            )
+            error.reason._tag === "NotFound"
+              ? Effect.void
+              : Effect.logWarning(`Could not remove the session record ${file}: ${error.message}`)
           )
         )
+
+      const remember = (record: Stored) => {
+        records.set(record.sessionId, Option.some(record))
+        // A session opened on its conversation's own id is not indexed: the conversation has no other id to list under.
+        if (record.conversationId !== undefined && record.conversationId !== record.sessionId) {
+          sessions.set(record.conversationId, record.sessionId)
+        }
+      }
+
+      const load = Effect.fnUntraced(function*(sessionId: string) {
+        const known = records.get(sessionId)
+        if (known !== undefined) return known
+        if (!safe(sessionId)) return Option.none<Stored>()
+        const file = fileOf("session", sessionId)
+        const stored = yield* readFile(file, decodeStored)
+        if (Option.isNone(stored)) return stored
+        if (stored.value.sessionId !== sessionId) {
+          yield* warnOnce(file, `Ignoring the session record ${file}: it is for session ${stored.value.sessionId}`)
+          return Option.none<Stored>()
+        }
+        const version = stored.value.version ?? VERSION
+        if (version > VERSION) {
+          newer.add(sessionId)
+          yield* warnOnce(
+            file,
+            `Ignoring the session record ${file}: a newer lacp wrote it (version ${version}, this lacp reads up to ${VERSION})`
+          )
+          return Option.none<Stored>()
+        }
+        remember(stored.value)
+        return stored
+      })
+
+      const save = Effect.fnUntraced(function*(record: Stored) {
+        const { conversationId, sessionId } = record
+        if (!safe(sessionId)) return
+        if (newer.has(sessionId)) {
+          yield* Effect.logWarning(
+            `Not saving the record of session ${sessionId}: a newer lacp wrote the one on disk ` +
+              `(what changed holds until this process ends)`
+          )
+          return
+        }
+        yield* fs.makeDirectory(directory, { recursive: true })
+        yield* writeAtomically(fileOf("session", sessionId), yield* encodeStored(record))
+        // A session opened on its conversation's own id needs no index entry.
+        if (conversationId === undefined || conversationId === sessionId || !safe(conversationId)) return
+        yield* writeAtomically(
+          fileOf("conversation", conversationId),
+          yield* encodeIndex({ sessionId, conversationId })
+        )
+      }, (effect, record) =>
+        Effect.catch(effect, (error) =>
+          Effect.logWarning(
+            `Could not save the record of session ${record.sessionId}` +
+              (record.conversationId === undefined ? "" : `, Letta conversation ${record.conversationId},`) +
+              ` (it will not resume under its id): ${error.message}`
+          )))
+
+      /** Drops the index entry of a conversation, if it is this session's. */
+      const unindex = Effect.fnUntraced(function*(sessionId: string, conversationId: string) {
+        if (sessions.get(conversationId) === sessionId) sessions.delete(conversationId)
+        if (conversationId === sessionId || !safe(conversationId)) return
+        const file = fileOf("conversation", conversationId)
+        const entry = yield* readFile(file, decodeIndex)
+        if (Option.isSome(entry) && entry.value.sessionId === sessionId) yield* removeFile(file)
+      })
+
+      const upsert = Effect.fn("SessionIds.upsert")(function*(sessionId: string, fields: SessionRecordFields = {}) {
+        const before = Option.getOrUndefined(yield* load(sessionId))
+        const record: Stored = { ...before, ...fields, version: VERSION, sessionId }
+        if (before?.conversationId !== undefined && before.conversationId !== record.conversationId) {
+          yield* unindex(sessionId, before.conversationId)
+        }
+        remember(record)
+        yield* save(record)
+        return record
+      }, Semaphore.withPermits(changes, 1))
+
+      const remove = Effect.fn("SessionIds.remove")(function*(sessionId: string) {
+        const before = Option.getOrUndefined(yield* load(sessionId))
+        records.set(sessionId, Option.none())
+        if (before?.conversationId !== undefined) yield* unindex(sessionId, before.conversationId)
+        if (!safe(sessionId)) return
+        yield* removeFile(fileOf("session", sessionId))
+        newer.delete(sessionId)
+      }, Semaphore.withPermits(changes, 1))
+
+      const indexed = (conversationId: string) =>
+        sessions.has(conversationId)
+          ? Effect.succeed(Option.fromUndefinedOr(sessions.get(conversationId)))
+          : safe(conversationId)
+          ? readFile(fileOf("conversation", conversationId), decodeIndex).pipe(
+            Effect.map(Option.filter((entry) => entry.conversationId === conversationId)),
+            Effect.map(Option.map((entry) => entry.sessionId))
+          )
+          : Effect.succeed(Option.none<string>())
+
+      const conversationOf = (sessionId: string) =>
+        load(sessionId).pipe(Effect.map(Option.flatMap((record) => Option.fromUndefinedOr(record.conversationId))))
+
+      /** An index entry counts only while the session's record still names the conversation. */
+      const sessionOf = Effect.fnUntraced(function*(conversationId: string) {
+        const sessionId = yield* indexed(conversationId)
+        if (Option.isNone(sessionId)) return sessionId
+        const conversation = yield* conversationOf(sessionId.value)
+        return Option.contains(conversation, conversationId) ? sessionId : Option.none<string>()
       })
 
       return SessionIds.of({
         make: crypto.uuidV4().pipe(Effect.map((uuid) => `${PREFIX}${uuid}`)),
         isProvisional: (sessionId) => Str.startsWith(sessionId, PREFIX),
-        conversationOf: (sessionId) =>
-          read("session", sessionId).pipe(
-            Effect.map(Option.filter((pair) => pair.sessionId === sessionId)),
-            Effect.map(Option.map((pair) => pair.conversationId))
-          ),
-        sessionOf: (conversationId) =>
-          read("conversation", conversationId).pipe(
-            Effect.map(Option.filter((pair) => pair.conversationId === conversationId)),
-            Effect.map(Option.map((pair) => pair.sessionId))
-          ),
-        record
+        conversationOf,
+        sessionOf,
+        record: (sessionId, conversationId) => Effect.asVoid(upsert(sessionId, { conversationId })),
+        read: load,
+        upsert,
+        remove
       })
     })
   )

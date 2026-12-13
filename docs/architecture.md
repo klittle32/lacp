@@ -35,7 +35,7 @@ src/
 │   ├── Turn.ts           a turn's phase (Submitted, Queued, Running, Held) and its transitions
 │   ├── AgentResolver.ts  which Letta agent a session uses: configured, the host's last one, or a new one
 │   ├── Settings.ts       a session's model, effort and mode: config options and applying changes (a service)
-│   ├── SessionIds.ts     lacp's own ids for sessions created before their conversation, and their conversations
+│   ├── SessionIds.ts     lacp's own ids for sessions created before their conversation, and each session's stored record
 │   ├── Errors.ts         the core's errors, mapped onto JSON-RPC errors by AcpServer
 │   ├── Client.ts         the client port: the client's profile; emit events / request permission on its surface
 │   └── Prompt.ts         ACP prompt content → Letta message content; slash-command detection
@@ -81,7 +81,7 @@ the host's Letta settings) and the model catalog, and fails if there is no agent
 opposed to `AgentUnavailable` when Letta cannot be asked). It then opens a _pending_ session with an id from `SessionIds` (`lacp-<uuid>`), the
 agent's model and effort, the configured permission mode (Unrestricted by default) and Letta's built-in slash
 commands. Changing the model, effort or mode only records the choice. The first prompt then creates the conversation, with `runtime_start` (`create_conversation`, the session's mode), applies
-the chosen model and effort to the new conversation, and records the pair in `SessionIds`. The runtime's device
+the chosen model and effort to the new conversation, and records the conversation in the session's record (`SessionIds`). The runtime's device
 status then supplies the session's real commands. A session lock serializes this with config changes made
 meanwhile.
 
@@ -90,11 +90,27 @@ change: a request for a session that is still opening waits for it, instead of f
 giving it a new conversation. A close can be cancelled while it waits for the session's turn to end, which leaves
 the session open; removing the session and closing its scope are one uninterruptible step.
 
-`SessionIds` keeps each pair in memory and as two small files in `~/.letta/lacp/sessions` (one per side), so a
+`SessionIds` keeps a record of each such session in memory and in `~/.letta/lacp/sessions`, so a
 `lacp-` id resumes or loads its conversation in this process or a later one, and `session/list` reports
 conversations under the id they were created for. A `lacp-` id without a conversation reopens as a pending
 session again. Sessions opened on a stored conversation (`session/load`, `session/resume` with a conversation
 id) start their runtime at once.
+
+A record is one JSON file, `session-<sessionId>.json`: `{ "version": 1, "sessionId", "conversationId"? }`, read,
+upserted and removed through `SessionIds`, and written whole (a temporary file, then a rename). A session opened
+on a conversation id can have a record too, under that id. `conversation-<conversationId>.json` is an index
+entry, `{ sessionId, conversationId }`, from a conversation to the `lacp-` session whose record names it. It
+counts only while that record still names the conversation.
+
+The record is where later per-session facts go. A new one is an optional field of the record's schema: older
+files decode without it and nothing is migrated. A lacp that does not know a field keeps it when it rewrites the
+record. lacp 0.2.4 and before wrote the bare pair `{ sessionId, conversationId }` to both files. A session file
+without a `version` is that pair and reads as a record, and a new record still reads as the pair in an older lacp.
+
+The store never fails a session. A file that cannot be read or decoded is ignored with one warning and replaced
+by the next write. A record with a higher `version` is ignored with a warning and never overwritten. A write or
+a removal that fails is a warning: the change holds for this process, and the session will not resume under its
+id in a later one.
 
 ## Flow of a prompt
 
