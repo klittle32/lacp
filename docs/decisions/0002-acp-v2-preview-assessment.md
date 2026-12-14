@@ -199,15 +199,16 @@ has a Letta conversation. Decide what delete means for those before advertising.
 `session_info_update` lacp sends on resume moves after the marker. Fix R5 with it: send each replayed message
 emptied before its chunks. The cap has a specified answer: the marker does not claim all history was kept, and
 a known gap should be reported after it, for example with a notice. A replayed user message must carry the id
-its prompt receipt returned; whether Letta's stored `otid` equals the `client_message_id` lacp sent was not
-verified. T3 Code has no handler: the marker is dropped during a resume and would show as an unsupported row
+its prompt receipt returned. On the local backend it does: Letta stores the `client_message_id` lacp sent as
+`otid` (see "Settled since" below). T3 Code has no handler: the marker is dropped during a resume and would show as an unsupported row
 inside a turn.
 
 **#15 `idempotencyKey`.** Mandatory by the spec, exercised by neither client. Rules the issue does not state: a
 retry that arrives while the first prompt is still held gets the first prompt's answer; an error response
 leaves the key unused; keys are never echoed. The spec suggests deriving the message id from the key (UUIDv5),
-which fits lacp, since it sends its message id to Letta as `client_message_id`. That depends on the same
-unverified `otid` question as #14.
+which fits lacp, since it sends its message id to Letta as `client_message_id`. Letta Code deduplicates on that
+id itself, for one hour, and answers a duplicate with an acceptance that no turn follows (see "Settled since"
+below), so lacp must recognise a duplicate and must keep its own record for longer retention.
 
 ## Deferred investigations
 
@@ -230,9 +231,30 @@ R7 (the echo opt-out), R6 (background work), R10 to R12 (lenient input), R9 and 
 Also untracked and optional: `systemPrompt`, `session/set_title`, markdown plans and `plan_removed`, a live
 `session_info_update`. The header comments of `src/acp/V2.ts` (alpha.9) and `src/acp/V1.ts` (1.26.0) are stale.
 
+## Settled since
+
+Run on 2026-12-13 against Letta Code 0.34.98 with its local backend. The first two are tests in
+`test/e2e.test.ts` (run with `LACP_E2E_LETTA`). The dedup fields were read on a raw App Server connection, and
+the limits in the installed package's source.
+
+- **Stored user messages keep lacp's id.** The stored row's `otid` equals the `client_message_id` lacp sent, also
+  after lacp and the App Server restart. The row's own `id` differs from the live echo's, so `otid` is the only
+  stable link.
+- **Assistant and reasoning ids are stable.** A replay gives the ids the live turn gave. These rows have no
+  `otid`. The ids are counters within a conversation (`ui-msg-2` appears in two conversations), so they are
+  unique per session only.
+- **Letta Code deduplicates on `client_message_id`.** A repeated id gets `input_accepted` with `accepted: true`,
+  `disposition: "started"` and `duplicate_owner_live` (`true` while the first send's turn is running). No frame
+  follows, no turn runs, and history keeps one user message. lacp does not decode `duplicate_owner_live`, so
+  today it would wait for a turn that never comes.
+- **Read in the source, not run:** the dedup record is kept per agent, conversation and id, on disk, for one hour
+  and at most 4096 entries per conversation.
+
 ## Not determined
 
-- Whether Letta returns the `client_message_id` lacp sent as `otid` in stored history (#14, #15).
+- Whether Letta's cloud backend returns `otid` on stored rows, and what its assistant ids look like.
+- Whether Letta Code's dedup still holds after its one-hour expiry, whether `ui-msg-N` ids survive compaction,
+  and which ids replayed tool calls carry.
 - What a prompt held on the turn lock does after `session/close`. The spec wants `-32800`.
 - Who has Zed's `acp-beta` flag by server assignment, and how Zed's panel shows an accepted prompt that was
   never echoed.
