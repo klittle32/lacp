@@ -57,7 +57,10 @@ const KEPT: ReadonlySet<string> = new Set([
   "media_type",
   "mimeType",
   "supported_commands",
-  "applied_to"
+  "applied_to",
+  // Compaction: why it ran and where its summary came from (`context_window_limit`, `transcript`).
+  "trigger",
+  "summary_source"
 ])
 
 /** Keys kept only under one parent: a tool's name is structure, an agent's or a skill's name is not. */
@@ -92,6 +95,7 @@ const STRUCTURE: ReadonlySet<string> = new Set([
   "llm_config",
   "reasoning",
   "event_data",
+  "compaction_stats",
   "mod_commands",
   "current_available_skills",
   "permission_suggestions",

@@ -45,7 +45,7 @@ The sanitizer is an allow-list (`scripts/frame-fixtures.ts`). A new field is red
 
 - **Structure**: every object, array, and key name. A key that is not a plain name (a path or a sentence used as a key) becomes `<key-N>`.
 - **Numbers, booleans, and `null`**, except under a credential-like key.
-- **Strings under these keys**: `type`, `message_type`, `subtype`, `kind`, `role`, `mode`, `status`, `stop_reason`, `disposition`, `behavior`, `event_type`, `backend`, `otid`, `tool_name`, `idempotency_key`, `date`, `model`, `handle`, `model_handle`, `provider_type`, `reasoning_effort`, `effort`, `letta_code_version`, `current_permission_mode`, `media_type`, `mimeType`, `supported_commands`, `applied_to`; any key that is `id` or `ids` or ends in `_id` or `_ids`; any key ending in `_at`; and `name` inside `tool_call` / `tool_calls`.
+- **Strings under these keys**: `type`, `message_type`, `subtype`, `kind`, `role`, `mode`, `status`, `stop_reason`, `disposition`, `behavior`, `event_type`, `backend`, `otid`, `tool_name`, `idempotency_key`, `date`, `model`, `handle`, `model_handle`, `provider_type`, `reasoning_effort`, `effort`, `letta_code_version`, `current_permission_mode`, `media_type`, `mimeType`, `supported_commands`, `applied_to`, `trigger`, `summary_source`; any key that is `id` or `ids` or ends in `_id` or `_ids`; any key ending in `_at`; and `name` inside `tool_call` / `tool_calls`.
 
 A string under one of those keys is still replaced unless both of these hold:
 
