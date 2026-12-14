@@ -32,6 +32,7 @@ import type { LacpConfig } from "../Config.ts"
 import type {
   CompactionStatus,
   PermissionDecision,
+  PermissionRequest,
   QuestionOutcome,
   SessionEvent,
   ToolCallPatch
@@ -504,20 +505,29 @@ const blockedOnQuestions = (session: Session) =>
   session.openQuestions > 0 &&
   (Option.isSome(session.heldWork) || Option.exists(session.turn, Turn.waitingForBackground))
 
-const decide = (decision: PermissionDecision) => {
-  if (decision._tag === "Cancelled") {
-    return { behavior: "deny" as const, message: "The user cancelled the request." }
-  }
-  if (decision.optionId === Translator.PERMISSION_REJECT) {
-    return { behavior: "deny" as const, message: "The user rejected this tool call." }
-  }
-  if (Str.startsWith(decision.optionId, Translator.PERMISSION_ALWAYS_PREFIX)) {
-    return {
-      behavior: "allow" as const,
-      selected_permission_suggestion_ids: [Str.slice(decision.optionId, Translator.PERMISSION_ALWAYS_PREFIX.length)]
-    }
-  }
-  return { behavior: "allow" as const }
+/** Only an unambiguous choice on this very request can grant permission. */
+const decide = (request: PermissionRequest, decision: PermissionDecision) => {
+  const cancelled = { behavior: "deny" as const, message: "The user cancelled the request." }
+  if (decision._tag === "Cancelled") return cancelled
+  const matches = Arr.filter(request.options, (option) => option.optionId === decision.optionId)
+  const [choice] = matches
+  if (matches.length !== 1 || choice === undefined) return cancelled
+  return Match.value(choice.kind).pipe(
+    Match.when("allow_once", () => ({ behavior: "allow" as const })),
+    Match.when("allow_always", () => {
+      const prefix = Translator.PERMISSION_ALWAYS_PREFIX
+      if (!Str.startsWith(choice.optionId, prefix) || choice.optionId.length === prefix.length) return cancelled
+      return {
+        behavior: "allow" as const,
+        selected_permission_suggestion_ids: [Str.slice(choice.optionId, prefix.length)]
+      }
+    }),
+    Match.whenOr("reject_once", "reject_always", () => ({
+      behavior: "deny" as const,
+      message: "The user rejected this tool call."
+    })),
+    Match.exhaustive
+  )
 }
 
 /**
@@ -571,7 +581,7 @@ const onControlRequest = Effect.fnUntraced(
       ),
       {
         onDone: (decision) => {
-          const decided = decide(decision)
+          const decided = decide(request, decision)
           return logTurn(session, `The client answered the approval for ${tool}: ${decided.behavior}`).pipe(
             Effect.andThen(answer(decided))
           )

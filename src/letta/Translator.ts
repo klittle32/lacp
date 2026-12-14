@@ -194,7 +194,7 @@ interface Task {
 }
 
 const PERMISSION_ALLOW = "allow"
-export const PERMISSION_REJECT = "reject"
+const PERMISSION_REJECT = "reject"
 export const PERMISSION_ALWAYS_PREFIX = "always:"
 const LIVE_OUTPUT_PREFIX = "synthetic-tool-return-stream-"
 const MAX_OUTPUT = 20_000
