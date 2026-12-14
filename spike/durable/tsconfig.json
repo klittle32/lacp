@@ -1,0 +1,71 @@
+{
+  "$schema": "../../node_modules/@effect/tsgo/schema.json",
+  "extends": "../../tsconfig.json",
+  "include": [
+    "src",
+    "test",
+    "vitest.config.ts"
+  ],
+  "compilerOptions": {
+    "tsBuildInfoFile": "../../node_modules/.cache/spike-durable.tsbuildinfo",
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "allowedUnstableApis": [
+          "@effect/platform-node",
+          "@effect/vitest",
+          "effect/Stdio",
+          "effect/FileSystem",
+          "effect/Path",
+          "effect/crypto",
+          "effect/SemVer",
+          "effect/process",
+          "effect/socket",
+          "effect/encoding",
+          "effect/http",
+          "effect/cli",
+          "effect/testing",
+          "effect/Logger#toFile",
+          "effect/workflow",
+          "effect/cluster",
+          "effect/sql",
+          "@effect/sql-sqlite-node"
+        ],
+        "diagnosticSeverity": {
+          "abortControllerInEffect": "error",
+          "asyncFunction": "error",
+          "cryptoRandomUUID": "error",
+          "cryptoRandomUUIDInEffect": "error",
+          "extendsNativeError": "error",
+          "globalConsole": "error",
+          "globalConsoleInEffect": "error",
+          "globalDate": "error",
+          "globalDateInEffect": "error",
+          "globalFetch": "error",
+          "globalFetchInEffect": "error",
+          "globalJson": "error",
+          "globalJsonInEffect": "error",
+          "globalRandom": "error",
+          "globalRandomInEffect": "error",
+          "globalTimers": "error",
+          "globalTimersInEffect": "error",
+          "instanceOfSchema": "error",
+          "newPromise": "error",
+          "nodeBuiltinImport": "error",
+          "preferEffectArray": "error",
+          "preferEffectNumber": "error",
+          "preferEffectRecord": "error",
+          "preferEffectString": "error",
+          "processEnv": "error",
+          "processEnvInEffect": "error",
+          "promiseAllInEffect": "error",
+          "promiseRaceInEffect": "error",
+          "schemaSync": "error",
+          "tryCatchInEffectGen": "error",
+          "catchUnfailableEffect": "warning",
+          "strictBooleanExpressions": "warning"
+        }
+      }
+    ]
+  }
+}

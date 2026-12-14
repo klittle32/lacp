@@ -40,13 +40,15 @@
     "verify": "npm run check && npm run lint && npm test && npm run build",
     "smoke:t3": "node scripts/t3-smoke.ts",
     "capture:frames": "node scripts/capture-frames.ts",
-    "acp:check": "node scripts/acp-check.ts"
+    "acp:check": "node scripts/acp-check.ts",
+    "spike:durable": "tsc -p spike/durable && vitest run --config spike/durable/vitest.config.ts"
   },
   "devDependencies": {
     "@dprint/json": "0.28.3",
     "@dprint/markdown": "0.31.1",
     "@dprint/typescript": "0.104.2",
     "@effect/platform-node": "4.2.1",
+    "@effect/sql-sqlite-node": "4.2.1",
     "@effect/tsgo": "0.78.0",
     "@effect/vitest": "4.2.1",
     "@types/node": "26.6.12",
