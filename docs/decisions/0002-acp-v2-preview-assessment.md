@@ -627,6 +627,7 @@ Code today, so the `audio` prompt capability stays off.
 - **No per-model signal reaches lacp.** The catalog's `input` list is inside Letta Code and not in the App
   Server's model list. Seen on the same run: an image sent to the scripted model, which Letta registers as
   text-only, was also left out of the request without an error. Images stay advertised (not changed here).
+  The #35 entry below looks at this closely: the model is sent a note in the image's place.
 - **A prompt with an `audio` block is now answered `-32602`, on v1 and v2, before anything is held or sent.**
   It was replaced by a text note to the model, and the client was not told. Nothing of the prompt reaches
   Letta, no turn begins, its idempotency key stays unused, and the error names the content type and never
@@ -658,6 +659,58 @@ homes, with no Letta account. The research, marked run or read, is in
 - **Not verified:** everything that needs a real Letta Cloud login (a stored login on a real host, an expired or
   revoked token, the keychain under Bun), a turn that fails for a credential, and Zed and T3 Code against this.
 - v1 is as it was.
+
+Settled on 2026-12-14 for #35, with no change to what lacp sends: an image goes to Letta Code whatever model
+the session has, and lacp neither refuses nor warns, because nothing it can read says whether a model takes
+images. Run on Letta Code 0.34.98 (local backend, throwaway home, the scripted model as two LM Studio models,
+one of them `type: "vlm"`), and read in the installed package's source (`letta.js`). This corrects the #20
+entry above on one point: the image is not left out without a word. The model is told.
+
+- **The image is replaced per model request, not dropped at the door (run and read).** With the text-only
+  model, the request held the text "(image omitted: model does not support images)" where the image was. With
+  the model that takes images, it held the image (`image_url`, a data URL). The gate is in the model library
+  the local backend uses (`downgradeUnsupportedImages` in `@earendil-works/pi-ai`, on the model's `input` list),
+  applied each time a request is built.
+- **The stored message keeps the image (run).** `conversation_messages_list` returned the user message with
+  its base64 image part after a turn on the text-only model. After a change to the model that takes images,
+  that earlier image reached the model with the next request, and the note was gone. Back on the text-only
+  model, the note returned. A prompt lacp refused would never become visible this way.
+- **Nobody but the model is told (run and read).** The turn ran and ended `end_turn`. No frame, no warning and
+  no error followed, and the source has no user-facing text for this case. The TUI's paste path
+  (`cli/helpers/clipboard.ts`) attaches an image without looking at the model. Whether the user hears of it is
+  up to the model, which may or may not mention the note.
+- **Loud versus quiet (run).** An image Letta Code cannot decode fails the turn on either model: "Failed to
+  prepare image for model: Input buffer contains unsupported image format" (`stopReason: "error"`), and the
+  message is not stored. A decodable image with a wrong or unknown MIME type is re-encoded and stored as
+  `image/png`. So preparation fails loudly for every model, and the model's lack of image input is quiet. One
+  more quiet path, read only: on a retry after an oversized local request the backend replaces the largest
+  images with "[Image omitted from this provider retry…]".
+- **How Letta Code decides a model's input (read).** Built-in providers carry `input` in the library's
+  catalog. LM Studio: `type: "vlm"` or a `vision` capability at `/api/v0/models`. llama.cpp:
+  `architecture.input_modalities` or `/props`. Ollama: a `vision` capability from `/api/show`. A provider mod
+  declares `input` itself. A generic OpenAI-compatible endpoint, and any endpoint whose metadata request
+  fails, is taken as text only: "unknown" and "takes none" are the same value inside Letta Code.
+- **None of it reaches a client (run).** `list_models` entries for the two models differed in `id`, `handle`
+  and `label` only (`updateArgs`: `provider_type`, `context_window`, `max_output_tokens`,
+  `parallel_tool_calls`). `letta model list` rows hold `id`, `handle`, `label`, `context_window_limit`,
+  `reasoning_levels` and `supports_structured_outputs`. `conversation_retrieve` and the `update_model` answer
+  name the model and its settings. No field names an input type, so there is nothing to keep current across a
+  model change or to resolve for an `auto` handle.
+- **Decision: nothing.** Refusing or warning would need a guess (a table of model names in lacp, or lacp
+  asking the endpoint itself), and a wrong guess refuses an image a model could have read. The `image` prompt
+  capability stays advertised: it is per connection, most models take images, and the model is told when one
+  was withheld.
+- **Letta Cloud (read, not run).** The gate is in the local backend only. The cloud path sends the user
+  content to Letta's server as it is (`TextContent | ImageContent`), and what the server does for a model
+  without image input is not in this package.
+- **Seen on the way, not changed:** a replay by lacp sends the text of a stored prompt and not its images, so
+  a prompt that was an image alone is not replayed.
+- **Run:** two tests in `test/prompt-content.test.ts` (fake Letta, v1 and v2: the image is sent on, also after
+  a model change, and no notice follows) and one in `test/e2e.test.ts` (real Letta: both directions, the model
+  change both ways, and `list_models` naming no input type, which fails when Letta Code starts to report one).
+  The scripted model now serves `mock-vision-model` next to `mock-model`.
+- **Not run:** Letta Cloud, a real provider, Zed, the TUI. Revisit when `list_models` carries a model's input
+  types: refusing as for audio would then be a small change in `Prompt.supported`.
 
 ## Not determined
 

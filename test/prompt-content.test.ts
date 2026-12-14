@@ -4,10 +4,14 @@
  * Audio is not taken. Letta Code 0.34.98 accepts an audio part and drops it without a word, so lacp does
  * not advertise the `audio` prompt capability and answers a prompt that has an audio block with `-32602`.
  * Nothing of such a prompt reaches Letta, and the error never carries the media.
+ *
+ * An image is always sent on, whatever model the session has (#35). Letta Code 0.34.98 decides per model
+ * request whether the image goes out, and reports no model's input types to a client, so lacp has nothing
+ * to refuse or warn on.
  */
 import { assert, describe, it } from "@effect/vitest"
-import { Array as Arr, Effect, Ref, Schema, String as Str } from "effect"
-import { idle, initializeHybrid, initializeV1, isInput, start, text } from "./helpers/AcpClient.ts"
+import { Array as Arr, Effect, Fiber, Ref, Schema, String as Str } from "effect"
+import { idle, initializeHybrid, initializeV1, isInput, setupV1, setupV2, start, text } from "./helpers/AcpClient.ts"
 import * as Fake from "./helpers/FakeLetta.ts"
 import { png, wav } from "./helpers/Media.ts"
 
@@ -127,5 +131,82 @@ describe("prompt content", () => {
         ]),
         "see\n\n@/work/a.ts\n\n<file path=\"/work/b.ts\">\nconst b = 1\n</file>"
       )
+    }))
+
+  /** A prompt of text and an image, and the content Letta is to be sent for it. */
+  const pictured = (words: string) => ({
+    prompt: [{ type: "text", text: words }, { type: "image", data: png, mimeType: "image/png" }],
+    content: [
+      { type: "text", text: words },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: png } }
+    ]
+  })
+
+  it.live("ACP v2: an image is sent on whatever the session's model is, also after the model changes", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const { client, sessionId } = yield* setupV2(fake)
+      /** Runs a turn with `prompt` and returns what the client was sent for it. */
+      const run = (prompt: ReadonlyArray<unknown>) =>
+        Effect.gen(function*() {
+          const from = (yield* client.updates).length
+          const reply = yield* client.request("session/prompt", { sessionId, prompt })
+          assert.isUndefined(reply.error)
+          yield* fake.emit(Fake.turnFinished(yield* fake.conversation))
+          yield* client.update(idle, from)
+          return (yield* client.updates).slice(from)
+        })
+      /** Whether a turn told the client anything about its image, besides echoing the prompt. */
+      const noticed = (updates: ReadonlyArray<any>) =>
+        encodeJson(Arr.filter(updates, (u) => u.sessionUpdate !== "user_message")).pipe(
+          Effect.map((wire) => Str.includes(wire, "image") || Str.includes(wire, Str.slice(png, 0, 16)))
+        )
+
+      const first = pictured("what is this?")
+      assert.isFalse(yield* noticed(yield* run(first.prompt)))
+
+      // Neither model of the fake's catalog says what it takes, as none of Letta Code's does.
+      const changed = yield* client.request("session/set_config_option", {
+        sessionId,
+        configId: "model",
+        type: "id",
+        value: Fake.BYOK_MODEL
+      })
+      assert.isUndefined(changed.error)
+      const second = pictured("and this?")
+      assert.isFalse(yield* noticed(yield* run(second.prompt)))
+      // An image alone, too.
+      assert.isFalse(yield* noticed(yield* run([first.prompt[1]])))
+
+      assert.deepStrictEqual(yield* sent(fake), [
+        first.content,
+        second.content,
+        [first.content[1]]
+      ])
+    }))
+
+  it.live("ACP v1: an image is sent on whatever the session's model is, also after the model changes", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const { client, sessionId } = yield* setupV1(fake)
+      /** Runs a turn with a prompt of `words` and an image. */
+      const run = ({ content, prompt }: ReturnType<typeof pictured>) =>
+        Effect.gen(function*() {
+          const reply = yield* client.request("session/prompt", { sessionId, prompt }).pipe(Effect.forkChild)
+          yield* fake.waitFor((c: any) => isInput(c) && c.payload.messages[0].content[0]?.text === content[0]?.text)
+          yield* fake.emit(Fake.turnFinished(yield* fake.conversation))
+          assert.deepStrictEqual((yield* Fiber.join(reply)).result, { stopReason: "end_turn" })
+        })
+      const first = pictured("what is this?")
+      yield* run(first)
+      const changed = yield* client.request("session/set_config_option", {
+        sessionId,
+        configId: "model",
+        value: Fake.BYOK_MODEL
+      })
+      assert.isUndefined(changed.error)
+      const second = pictured("and this?")
+      yield* run(second)
+      assert.deepStrictEqual(yield* sent(fake), [first.content, second.content])
     }))
 })

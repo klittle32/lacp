@@ -31,7 +31,13 @@ export const supported = (
   )
 }
 
-/** Renders one block for the model. Images become image parts; everything else becomes text. */
+/**
+ * Renders one block for the model. Images become image parts; everything else becomes text.
+ *
+ * An image is sent whatever the session's model is. Letta Code 0.34.98 tells a model that takes no images
+ * that one was omitted, keeps the image in the stored message, and reports no model's input types, so there
+ * is nothing here to refuse on (#35).
+ */
 const part: (block: SupportedBlock) => MessageContentPart = Match.type<SupportedBlock>().pipe(
   Match.discriminatorsExhaustive("type")({
     text: (block): MessageContentPart => ({ type: "text", text: block.text }),

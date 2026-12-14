@@ -365,6 +365,11 @@ More detail: [docs/architecture.md](docs/architecture.md). Why both ACP versions
 - Audio in a prompt is not supported, and `lacp` does not advertise it. Letta Code 0.34.98 has no audio input:
   it accepts an audio part and drops it without telling anyone. A prompt with an audio block is answered with
   an error (`-32602`) and nothing of it is sent. `lacp` does not transcribe.
+- An image in a prompt is always passed to Letta Code, and `lacp` cannot tell you when the selected model does
+  not take images: Letta Code reports no model's input types. On its local backend (0.34.98), such a model is
+  sent the text "(image omitted: model does not support images)" in the image's place, and nothing else says
+  so. The image stays in the conversation and is sent once a model that takes images is selected. A model
+  behind a generic OpenAI-compatible endpoint counts as text only. Letta Cloud was not run.
 - Deleting a session hides it in `lacp` and leaves the Letta conversation in place (see "How it works"). A
   client's own wording may promise more: T3 Code's session list asks "Permanently delete native ACP session?",
   and Zed's button says "Delete Thread". Neither removes anything from Letta.

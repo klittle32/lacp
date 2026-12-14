@@ -57,7 +57,7 @@ import {
   serveScriptedModel,
   setContextWindow
 } from "./helpers/E2eProcess.ts"
-import { wav } from "./helpers/Media.ts"
+import { png, wav } from "./helpers/Media.ts"
 import { observed } from "./helpers/Observed.ts"
 
 const mcpFixture = fileURLToPath(new URL("./fixtures/mcp-server.mjs", import.meta.url))
@@ -1778,6 +1778,37 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
   // error or notice follows (seen with three shapes of the part, on the local backend with this scripted
   // model). So lacp rejects the prompt itself, and nothing of it is sent, stored or replayed.
   describe("prompt content", () => {
+    /** One prompt and its whole turn. Returns what the agent said. */
+    const turn = (client: TestClient, sessionId: string, prompt: string | ReadonlyArray<unknown>) =>
+      Effect.gen(function*() {
+        const from = (yield* client.updates).length
+        const receipt = yield* client.request("session/prompt", {
+          sessionId,
+          prompt: Predicate.isString(prompt) ? [{ type: "text", text: prompt }] : prompt
+        })
+        assert.isUndefined(receipt.error)
+        const messageId = receipt.result.messageId as string
+        yield* client.update((u) => u.sessionUpdate === "user_message" && u.messageId === messageId, from)
+        const began = pipe(
+          yield* client.updates,
+          Arr.findFirstIndex((u) => u.sessionUpdate === "user_message" && u.messageId === messageId),
+          Option.getOrThrow
+        )
+        yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "idle", began)
+        return pipe(
+          (yield* client.updates).slice(began),
+          Arr.filter((u) => u.sessionUpdate === "agent_message_chunk"),
+          Arr.map((u): string => u.content.text),
+          Arr.join("")
+        )
+      })
+    /** The content parts of the prompt's message as the model endpoint received them. */
+    const received = (said: string) =>
+      Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.Unknown)))(
+        Str.replace(said, "INPUT_PARTS ", "")
+      )
+    const allText = (parts: ReadonlyArray<unknown>) => Arr.every(parts, (part) => part === "text")
+
     it.live(
       "ACP v2: a prompt with audio is rejected, and neither the model, the history nor a replay has any of it",
       () =>
@@ -1785,34 +1816,6 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
           const lmStudioUrl = yield* serveScriptedModel(scriptedModel)
           const host = yield* makeHost({ _tag: "Model", lmStudioUrl })
           const media = wav(120)
-          /** One text prompt and its whole turn. Returns what the agent said. */
-          const turn = (client: TestClient, sessionId: string, text: string) =>
-            Effect.gen(function*() {
-              const from = (yield* client.updates).length
-              const receipt = yield* client.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] })
-              assert.isUndefined(receipt.error)
-              const messageId = receipt.result.messageId as string
-              yield* client.update((u) => u.sessionUpdate === "user_message" && u.messageId === messageId, from)
-              const began = pipe(
-                yield* client.updates,
-                Arr.findFirstIndex((u) => u.sessionUpdate === "user_message" && u.messageId === messageId),
-                Option.getOrThrow
-              )
-              yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "idle", began)
-              return pipe(
-                (yield* client.updates).slice(began),
-                Arr.filter((u) => u.sessionUpdate === "agent_message_chunk"),
-                Arr.map((u): string => u.content.text),
-                Arr.join("")
-              )
-            })
-          /** The content parts of the prompt's message as the model endpoint received them. */
-          const received = (said: string) =>
-            Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.Unknown)))(
-              Str.replace(said, "INPUT_PARTS ", "")
-            )
-          const allText = (parts: ReadonlyArray<unknown>) => Arr.every(parts, (part) => part === "text")
-
           const sessionId = yield* Effect.gen(function*() {
             const client = yield* serveOn(host)
             const init = yield* client.request("initialize", initializeHybrid)
@@ -1868,6 +1871,79 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
           const wire = yield* encodeJson(replayed)
           assert.isFalse(Str.includes(wire, "audio"))
           assert.isFalse(Str.includes(wire, Str.slice(media, 0, 16)))
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      180_000
+    )
+
+    // #35: Letta Code 0.34.98 decides per model request whether an image goes out. Its local backend sends
+    // the image when the model's own entry lists image input (for LM Studio: `type: "vlm"` or a "vision"
+    // capability at `/api/v0/models`), and otherwise puts the text "(image omitted: model does not support
+    // images)" in its place. The stored message keeps the image either way. Nothing lacp can read says
+    // which kind a model is, so lacp sends the image on and warns nobody.
+    it.live(
+      "ACP v2: an image reaches a model that takes images, and a model that takes none is told it was omitted",
+      () =>
+        Effect.gen(function*() {
+          const lmStudioUrl = yield* serveScriptedModel(scriptedModel)
+          const host = yield* makeHost({ _tag: "Model", lmStudioUrl })
+          const picture = [
+            { type: "text", text: "DESCRIBE_INPUT picture" },
+            { type: "image", data: png, mimeType: "image/png" }
+          ]
+          const omitted = "(image omitted: model does not support images)"
+          yield* Effect.gen(function*() {
+            const client = yield* serveOn(host)
+            const init = yield* client.request("initialize", initializeHybrid)
+            assert.deepStrictEqual(init.result.capabilities.session.prompt, { image: {}, embeddedContext: {} })
+            const sessionId = (yield* client.request("session/new", { cwd: host.cwd })).result.sessionId as string
+            const select = (value: string) =>
+              client.request("session/set_config_option", { sessionId, configId: "model", type: "id", value }).pipe(
+                Effect.map((reply) => assert.isUndefined(reply.error))
+              )
+
+            // The session's model takes text only: the prompt is accepted, the turn runs, and the request
+            // holds a note in place of the image.
+            assert.isTrue(allText(yield* received(yield* turn(client, sessionId, picture))))
+            assert.include(yield* turn(client, sessionId, "QUOTE_CONTEXT image omitted"), omitted)
+
+            // After a change to a model that takes images, the same prompt arrives with its image...
+            yield* select("lmstudio/mock-vision-model")
+            assert.deepStrictEqual((yield* received(yield* turn(client, sessionId, picture))).at(-1), {
+              type: "image_url",
+              image_url: { url: `data:image/png;base64,<${png.length} chars>` }
+            })
+            // ...and so does the image of the earlier prompt: no note is left in the request.
+            assert.strictEqual(yield* turn(client, sessionId, "QUOTE_CONTEXT image omitted"), "NOT_IN_CONTEXT")
+
+            // Back on the text-only model the images are left out again.
+            yield* select("lmstudio/mock-model")
+            assert.isTrue(allText(yield* received(yield* turn(client, sessionId, picture))))
+            assert.include(yield* turn(client, sessionId, "QUOTE_CONTEXT image omitted"), omitted)
+          }).pipe(Effect.scoped)
+
+          // What Letta Code tells a client about the two models is the same but for their names: no key
+          // names an input type. If this fails, Letta Code has started to report one: look at #35 again.
+          const options = optionsOn(host)
+          const conn = yield* Layer.build(realLetta.pipe(
+            Layer.provide(LacpConfig.layerTest(options.config)),
+            Layer.provide(Host.layerTest(options.host))
+          )).pipe(Effect.flatMap((context) => Context.get(context, LettaAppServer).connection))
+          const listed = yield* conn.call(
+            (request_id) => ({ type: "list_models", request_id }),
+            Schema.Struct({
+              success: Schema.optional(Schema.Boolean),
+              entries: Schema.Array(Schema.Record(Schema.String, Schema.Unknown))
+            })
+          )
+          assert.deepStrictEqual(Arr.map(listed.entries, (entry) => entry["handle"]), [
+            "lmstudio/mock-model",
+            "lmstudio/mock-vision-model"
+          ])
+          const argsOf = (entry: Readonly<Record<string, unknown>>) =>
+            Predicate.isObject(entry["updateArgs"]) ? entry["updateArgs"] : {}
+          const keys = Arr.flatMap(listed.entries, (entry) => [...Rec.keys(entry), ...Rec.keys(argsOf(entry))])
+          assert.deepStrictEqual(Arr.filter(keys, (key) => /input|modal|vision|image/i.test(key)), [])
+          assert.deepStrictEqual(argsOf(listed.entries[0] ?? {}), argsOf(listed.entries[1] ?? {}))
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
       180_000
     )

@@ -24,6 +24,11 @@
 //   string cut to its length (`data:image/png;base64,<N chars>` for a data URL). It is how a test sees
 //   which media reached the model, without the media.
 // - Anything else (titles, reflection) gets "ok".
+//
+// It serves two models. Letta Code's LM Studio provider reads `type` from `/api/v0/models`: "vlm" makes
+// a model take images ("mock-vision-model"), and any other makes it text only ("mock-model"). Letta Code
+// 0.34.98 replaces an image for a text-only model with the text "(image omitted: model does not support
+// images)" before the request, so this endpoint sees a "text" part in its place.
 import http from "node:http"
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -172,7 +177,13 @@ const server = http.createServer(async (req, res) => {
   for await (const part of req) raw += part
   if (req.method === "GET" && req.url.endsWith("/models")) {
     res.writeHead(200, { "content-type": "application/json" })
-    return res.end(JSON.stringify({ object: "list", data: [{ id: "mock-model", object: "model" }] }))
+    return res.end(JSON.stringify({
+      object: "list",
+      data: [
+        { id: "mock-model", object: "model", type: "llm" },
+        { id: "mock-vision-model", object: "model", type: "vlm" }
+      ]
+    }))
   }
   if (req.method !== "POST" || !req.url.includes("/chat/completions")) {
     res.writeHead(404)
