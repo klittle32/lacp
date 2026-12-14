@@ -31,10 +31,11 @@ export class LettaDisconnected
   })
 {}
 
-/** An App Server command returned `success: false` or an undecodable response. */
+/** A request failed. Only an explicit rejection establishes that the argument was refused. */
 export class LettaRequestFailed
   extends Schema.TaggedError<LettaRequestFailed, { readonly brand: unique symbol }>()("LettaRequestFailed", {
     command: Schema.String,
+    reason: Schema.Literals(["Rejected", "Timeout", "InvalidResponse", "CliFailure"]),
     message: Schema.String
   })
 {}
@@ -51,9 +52,10 @@ const agentNotFoundPattern = /\bagent\b.*\bnot found\b/i
  * found`), so anything else, a bare 404 included, counts as a failure to look it up.
  */
 export const isAgentNotFound = (error: LettaError): boolean =>
-  error._tag === "LettaRequestFailed" && agentNotFoundPattern.test(error.message)
+  error._tag === "LettaRequestFailed" && error.reason === "Rejected" && agentNotFoundPattern.test(error.message)
 
 /** Heuristic: does this Letta failure mean the user needs to sign in? */
 export const isAuthFailure = (error: LettaError): boolean =>
-  (error._tag === "LettaStartFailed" || error._tag === "LettaRequestFailed") &&
+  (error._tag === "LettaStartFailed" ||
+    (error._tag === "LettaRequestFailed" && error.reason !== "Timeout" && error.reason !== "InvalidResponse")) &&
   authPattern.test(`${error.message} ${"output" in error ? error.output ?? "" : ""}`)

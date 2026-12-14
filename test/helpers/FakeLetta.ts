@@ -387,10 +387,16 @@ export const make = Effect.gen(function*() {
           if (started.runtime !== null) yield* emit(deviceStatus(started.runtime.conversation_id))
         }
         const decoded = yield* Schema.decodeUnknownEffect(response)(raw).pipe(
-          Effect.mapError((e) => new LettaRequestFailed({ command: command.type, message: e.message }))
+          Effect.mapError((e) =>
+            new LettaRequestFailed({ command: command.type, reason: "InvalidResponse", message: e.message })
+          )
         )
         if (decoded.success === false) {
-          return yield* new LettaRequestFailed({ command: command.type, message: decoded.error ?? "failed" })
+          return yield* new LettaRequestFailed({
+            command: command.type,
+            reason: "Rejected",
+            message: decoded.error ?? "failed"
+          })
         }
         return decoded
       }),
@@ -426,7 +432,9 @@ export const make = Effect.gen(function*() {
           settings.set(conversation, { ...settingsOf(conversation), reasoning_effort: flag("--reasoning") })
           return Effect.succeed("{}")
         }
-        return Effect.fail(new LettaRequestFailed({ command: Arr.join(args, " "), message: "unsupported" }))
+        return Effect.fail(
+          new LettaRequestFailed({ command: Arr.join(args, " "), reason: "CliFailure", message: "unsupported" })
+        )
       }))
     )
 

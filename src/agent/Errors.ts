@@ -77,4 +77,6 @@ export const agentFailure = (agentId: string, hint = "") => (error: LettaError) 
 
 /** Letta rejecting a config change means the value is invalid; any other failure means Letta is unavailable. */
 export const configFailure = (configId: string, value: string) => (error: LettaError) =>
-  error._tag === "LettaRequestFailed" ? new InvalidConfigValue({ configId, value }) : unavailable(error)
+  error._tag === "LettaRequestFailed" && error.reason === "Rejected" && !isAuthFailure(error)
+    ? new InvalidConfigValue({ configId, value })
+    : unavailable(error)

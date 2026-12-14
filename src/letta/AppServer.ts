@@ -109,7 +109,7 @@ const CALL_TIMED_OUT = "Letta did not respond in time"
 
 /** Why a call failed, in one word for its span and its log line. */
 const failureReason = (error: LettaRequestFailed | LettaDisconnected) =>
-  error._tag === "LettaDisconnected" ? "disconnected" : error.message === CALL_TIMED_OUT ? "timeout" : "failed"
+  error._tag === "LettaDisconnected" ? "disconnected" : error.reason === "Timeout" ? "timeout" : "failed"
 
 /**
  * A connection whose calls are observed: each `call` runs in a
@@ -376,18 +376,23 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
               duration: options?.timeout ?? DEFAULT_CALL_TIMEOUT,
               orElse: () =>
                 Effect.fail(
-                  new LettaRequestFailed({ command: command.type, message: CALL_TIMED_OUT })
+                  new LettaRequestFailed({ command: command.type, reason: "Timeout", message: CALL_TIMED_OUT })
                 )
             })
           )
           const decoded = yield* Schema.decodeUnknownEffect(response)(raw).pipe(
             Effect.mapError((error) =>
-              new LettaRequestFailed({ command: command.type, message: `Unexpected response: ${error.message}` })
+              new LettaRequestFailed({
+                command: command.type,
+                reason: "InvalidResponse",
+                message: `Unexpected response: ${error.message}`
+              })
             )
           )
           if (decoded.success === false) {
             return yield* new LettaRequestFailed({
               command: command.type,
+              reason: "Rejected",
               message: decoded.error ?? "Request failed"
             })
           }
@@ -454,7 +459,7 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
 
       /** The failure of the `letta` subcommand `args`. */
       const cliFailed = (args: ReadonlyArray<string>) => (message: string) =>
-        new LettaRequestFailed({ command: `letta ${Arr.join(args, " ")}`, message })
+        new LettaRequestFailed({ reason: "CliFailure", command: `letta ${Arr.join(args, " ")}`, message })
 
       const cli = Effect.fn("LettaAppServer.cli")(
         function*(args: ReadonlyArray<string>) {
@@ -524,7 +529,13 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
   static readonly layerConnection = (
     connection: LettaConnection,
     cli: (args: ReadonlyArray<string>) => Effect.Effect<string, LettaRequestFailed> = (args) =>
-      Effect.fail(new LettaRequestFailed({ command: `letta ${Arr.join(args, " ")}`, message: "not available" })),
+      Effect.fail(
+        new LettaRequestFailed({
+          reason: "CliFailure",
+          command: `letta ${Arr.join(args, " ")}`,
+          message: "not available"
+        })
+      ),
     restart: Effect.Effect<void> = Effect.void
   ) =>
     Layer.succeed(
