@@ -651,9 +651,8 @@ export class Agent extends Context.Service<Agent, {
       const openPending = (input: SessionPlace & { readonly sessionId: string }) =>
         inSessionScope(input, (scope, conn, mcp) =>
           Effect.gen(function*() {
-            const agentId = yield* agents.resolve(conn, input.cwd)
-            const [agent, models] = yield* Effect.all([
-              agents.retrieve(conn, agentId),
+            const [{ agentId, agent }, models] = yield* Effect.all([
+              agents.resolve(conn, input.cwd),
               settings.catalog(conn)
             ], { concurrency: "unbounded" })
             const session = yield* makeSession({

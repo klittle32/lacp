@@ -9,9 +9,8 @@ import { Array as Arr, Context, Effect, FileSystem, Layer, Option, Path, pipe, R
 import { LacpConfig } from "../Config.ts"
 import { Host } from "../Host.ts"
 import type { LettaConnection } from "../letta/AppServer.ts"
-import { isAgentNotFound } from "../letta/Errors.ts"
 import { AgentRetrieveResponse, type AgentState } from "../letta/Protocol.ts"
-import { agentFailure, AgentNotFound, type AgentUnavailable, unavailable } from "./Errors.ts"
+import { agentFailure, AgentNotFound, type AgentUnavailable } from "./Errors.ts"
 
 /** The agents the host's Letta Code last used, from its settings files. */
 const HostSettings = Schema.Struct({
@@ -30,8 +29,11 @@ export class AgentResolver extends Context.Service<AgentResolver, {
    * exists. A failure to look one up fails: it says nothing about the others.
    */
   find(conn: LettaConnection, cwd: string): Effect.Effect<Option.Option<string>, AgentUnavailable>
-  /** Like `find`, but fails when there is no agent to use. */
-  resolve(conn: LettaConnection, cwd: string): Effect.Effect<string, AgentNotFound | AgentUnavailable>
+  /** Return a fresh state for this open, reusing the successful discovery response. */
+  resolve(
+    conn: LettaConnection,
+    cwd: string
+  ): Effect.Effect<{ readonly agentId: string; readonly agent: AgentState }, AgentNotFound | AgentUnavailable>
   /** The agent's state, which also confirms that it exists. */
   retrieve(conn: LettaConnection, agentId: string): Effect.Effect<AgentState, AgentNotFound | AgentUnavailable>
 }>()("lacp/agent/AgentResolver") {
@@ -52,8 +54,10 @@ export class AgentResolver extends Context.Service<AgentResolver, {
 
       /** The agents the host's Letta Code last used for `cwd`, the project's own first. */
       const hostLastAgents = Effect.fnUntraced(function*(cwd: string) {
-        const project = yield* readSettings(path.join(cwd, ".letta", "settings.local.json"))
-        const global = yield* readSettings(path.join(host.home, ".letta", "settings.json"))
+        const [project, global] = yield* Effect.all([
+          readSettings(path.join(cwd, ".letta", "settings.local.json")),
+          readSettings(path.join(host.home, ".letta", "settings.json"))
+        ], { concurrency: 2 })
         return new Set([
           ...Arr.flatMap(Option.toArray(project), (settings) => [
             ...pipe(
@@ -75,31 +79,6 @@ export class AgentResolver extends Context.Service<AgentResolver, {
           { timeout: "20 seconds" }
         )
 
-      const find = Effect.fn("AgentResolver.find")(function*(conn: LettaConnection, cwd: string) {
-        if (Option.isSome(config.agentId)) return config.agentId
-        const cached = byCwd.get(cwd)
-        if (cached !== undefined) return Option.some(cached)
-        const found = yield* Effect.findFirst(yield* hostLastAgents(cwd), (agentId) =>
-          retrieved(conn, agentId).pipe(
-            Effect.map((response) => response.agent !== null),
-            Effect.catch((error) => isAgentNotFound(error) ? Effect.succeed(false) : Effect.fail(unavailable(error)))
-          ))
-        if (Option.isSome(found)) {
-          byCwd.set(cwd, found.value)
-          yield* Effect.logInfo(`Using the host's last Letta agent ${found.value}`)
-        }
-        return found
-      })
-
-      const resolve = Effect.fn("AgentResolver.resolve")(function*(conn: LettaConnection, cwd: string) {
-        const found = yield* find(conn, cwd)
-        if (Option.isSome(found)) return found.value
-        return yield* new AgentNotFound({
-          message: `No Letta agent to use for ${cwd}, and lacp does not create agents. ` +
-            "Set LETTA_AGENT_ID or --agent-id, or use an agent with `letta` in this project first."
-        })
-      })
-
       const retrieve = Effect.fn("AgentResolver.retrieve")(function*(conn: LettaConnection, agentId: string) {
         // A configured agent that is missing is a mistake to fix there, not a reason to use another.
         const hint = Option.contains(config.agentId, agentId) ? " (set by --agent-id or LETTA_AGENT_ID)" : ""
@@ -108,6 +87,51 @@ export class AgentResolver extends Context.Service<AgentResolver, {
           return yield* new AgentNotFound({ message: `Letta has no agent ${agentId}${hint}` })
         }
         return response.agent
+      })
+
+      // A connection failure tells us nothing about the next candidate.
+      const candidate = (conn: LettaConnection, agentId: string) =>
+        retrieve(conn, agentId).pipe(
+          Effect.map((agent) => Option.some({ agentId, agent })),
+          Effect.catchTag("AgentNotFound", () => Effect.succeed(Option.none<{ agentId: string; agent: AgentState }>()))
+        )
+
+      const discover = Effect.fnUntraced(function*(conn: LettaConnection, cwd: string) {
+        const cached = byCwd.get(cwd)
+        if (cached !== undefined) {
+          const hit = yield* candidate(conn, cached)
+          if (Option.isSome(hit)) return hit
+          if (byCwd.get(cwd) === cached) byCwd.delete(cwd)
+        }
+        for (const agentId of yield* hostLastAgents(cwd)) {
+          if (agentId === cached) continue
+          const found = yield* candidate(conn, agentId)
+          if (Option.isNone(found)) continue
+          byCwd.set(cwd, agentId)
+          yield* Effect.logInfo(`Using the host's last Letta agent ${agentId}`)
+          return found
+        }
+        return Option.none<{ agentId: string; agent: AgentState }>()
+      })
+
+      const find = Effect.fn("AgentResolver.find")(function*(conn: LettaConnection, cwd: string) {
+        if (Option.isSome(config.agentId)) return config.agentId
+        const cached = byCwd.get(cwd)
+        if (cached !== undefined) return Option.some(cached)
+        return Option.map(yield* discover(conn, cwd), (found) => found.agentId)
+      })
+
+      const resolve = Effect.fn("AgentResolver.resolve")(function*(conn: LettaConnection, cwd: string) {
+        if (Option.isSome(config.agentId)) {
+          const agentId = config.agentId.value
+          return { agentId, agent: yield* retrieve(conn, agentId) }
+        }
+        const found = yield* discover(conn, cwd)
+        if (Option.isSome(found)) return found.value
+        return yield* new AgentNotFound({
+          message: `No Letta agent to use for ${cwd}, and lacp does not create agents. ` +
+            "Set LETTA_AGENT_ID or --agent-id, or use an agent with `letta` in this project first."
+        })
       })
 
       return AgentResolver.of({ find, resolve, retrieve })

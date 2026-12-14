@@ -124,6 +124,7 @@ export const chooseRuntime = (input: {
 }
 
 interface Candidate {
+  readonly checkedFile?: boolean
   readonly path: string
   readonly source: string
 }
@@ -330,7 +331,7 @@ export class LettaExecutable extends Context.Service<LettaExecutable, {
 
       /** Probes a candidate: `Some(install)` if it is a usable Letta Code. */
       const probe = Effect.fnUntraced(function*(candidate: Candidate) {
-        if (!(yield* isFile(candidate.path))) return Option.none<ProbeResult>()
+        if (candidate.checkedFile !== true && !(yield* isFile(candidate.path))) return Option.none<ProbeResult>()
         const install = yield* toInstall(candidate)
         const output = yield* run(install.command, [...install.prefixArgs, "--version"], "20 seconds")
         const version = Option.flatMap(output, parseVersion)
@@ -366,6 +367,7 @@ export class LettaExecutable extends Context.Service<LettaExecutable, {
           (dir) => Arr.map(files, (file): Candidate => ({ path: path.join(dir, file), source: "--letta-path" }))
         )
         return Effect.filter(onPath, (c) => isFile(c.path)).pipe(
+          Effect.map(Arr.map((c): Candidate => ({ ...c, checkedFile: true }))),
           Effect.filterOrElse(
             (found) => found.length > 0,
             () =>
@@ -432,8 +434,9 @@ export class LettaExecutable extends Context.Service<LettaExecutable, {
         const found = yield* tryAll([...pathCandidates(), ...wellKnownCandidates()])
         if (Option.isSome(found)) return found.value
 
-        const fallbacks = [...Option.toArray(yield* loginShellCandidate), ...Option.toArray(yield* npmGlobalCandidate)]
-        const last = yield* tryAll(fallbacks)
+        const shell = yield* tryAll(Option.toArray(yield* loginShellCandidate))
+        if (Option.isSome(shell)) return shell.value
+        const last = yield* tryAll(Option.toArray(yield* npmGlobalCandidate))
         if (Option.isSome(last)) return last.value
 
         if (rejected.length > 0) {
