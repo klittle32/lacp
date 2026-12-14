@@ -301,7 +301,32 @@ const launchBrowser = (executable: Option.Option<string>) =>
 
 const screenshot = (page: Page, file: string) => ui(`save ${file}`, () => page.screenshot({ path: file }))
 
-const threadText = (page: Page) => ui("read the thread", () => page.locator("main").innerText())
+const threadText = (page: Page) =>
+  ui("read the thread", () => page.locator("main").innerText()).pipe(Effect.map(withoutTitle))
+
+/**
+ * The thread's text without its header ("lacp-smoke / <title>"). Until T3
+ * has named a thread its title is the first prompt, which would count as a
+ * second copy of that prompt.
+ */
+const withoutTitle = (text: string): string => {
+  const lines = Str.split(text, "\n")
+  const separator = Arr.findFirstIndex(lines, (line) => Str.trim(line) === "/")
+  const isHeader = Option.exists(
+    separator,
+    (at) => at <= 2 && Arr.some(Arr.take(lines, at), (line) => Str.trim(line) === "lacp-smoke")
+  )
+  if (!isHeader) return text
+  const title = pipe(
+    Arr.drop(lines, Option.getOrThrow(separator) + 1),
+    Arr.findFirstIndex((line) => Str.trim(line) !== ""),
+    Option.map((offset) => Option.getOrThrow(separator) + 1 + offset)
+  )
+  return Option.match(title, {
+    onNone: () => text,
+    onSome: (at) => Arr.join(Arr.drop(lines, at + 1), "\n")
+  })
+}
 
 /** Waits until the thread's text satisfies `done`. */
 const waitForThread = (page: Page, step: string, done: (text: string) => boolean, timeout: Duration.Input) =>
