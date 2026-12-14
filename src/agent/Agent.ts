@@ -590,7 +590,7 @@ export class Agent extends Context.Service<Agent, {
             grace: Dropped.graceOf(conn, config.droppedAnswerGrace)
           }).pipe(Effect.mapError(unavailable))
           const entries = Arr.reverse(read.entries)
-          const unreadable = Arr.filter(read.entries, (entry) => entry._tag === "Unreadable").length
+          const unreadable = Arr.reduce(entries, 0, (n, entry) => entry._tag === "Unreadable" ? n + 1 : n)
           const reachedStart = !read.more && !read.blocked
           const complete = reachedStart && unreadable === 0
           const history = Translator.make(translatorContext(path, session.cwd, session.settings, session.mcp))
@@ -635,6 +635,12 @@ export class Agent extends Context.Service<Agent, {
           yield* send(history.finishReplay(session.translator.isOpen))
           const gap: Option.Option<ReplayGap> = unreadable > 0
             ? Option.some(replayUnreadable(unreadable, read.blocked, read.more))
+            : read.blocked
+            ? Option.some<ReplayGap>({
+              severity: "warning",
+              title: "Older messages could not be loaded",
+              description: "Letta Code did not provide a way to continue to older messages."
+            })
             : read.more
             ? Option.some(REPLAY_GAP)
             : summarized

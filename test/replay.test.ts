@@ -293,6 +293,25 @@ describe("replay reports whether it reached the start of the conversation", () =
     return { fake, client }
   })
 
+  for (const empty of [false, true]) {
+    it.live(`stops at a repeated cursor without duplicating rows (empty page: ${empty})`, () =>
+      Effect.gen(function*() {
+        const { fake, client } = yield* opened
+        let calls = 0
+        yield* fake.on("conversation_messages_list", () => {
+          calls++
+          return {
+            ...history(calls > 1 && empty ? [] : ["m1"]),
+            has_more: calls < 4,
+            next_before: "m1"
+          }
+        })
+        assert.deepStrictEqual(yield* load(client), Option.some({ complete: false }))
+        assert.strictEqual(calls, 2)
+        assert.deepStrictEqual(chunkTexts(yield* settled(client)), ["History m1"])
+      }))
+  }
+
   it.live("reports an empty history as complete, and no history when none was asked for", () =>
     Effect.gen(function*() {
       const { client } = yield* opened

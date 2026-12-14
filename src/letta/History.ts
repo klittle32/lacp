@@ -48,7 +48,7 @@ export interface Read {
   readonly entries: ReadonlyArray<Entry>
   /** The conversation holds older messages than these: the read ended at the number of rows asked for. */
   readonly more: boolean
-  /** The read ended at a message Letta did not return, with no way to read the ones before it. */
+  /** A missing message or invalid cursor prevented reading further back. */
   readonly blocked: boolean
 }
 
@@ -113,23 +113,15 @@ export const read = Effect.fnUntraced(function*(
       )
     )
 
-  let listed: ReadonlyArray<string> | undefined
-  /** The ids of the conversation's messages, oldest first, as far as its record lists them. */
-  const messageIds = Effect.suspend(() =>
-    listed !== undefined
-      ? Effect.succeed(listed)
-      : conn.call(
-        (request_id) => ({ type: "conversation_retrieve", request_id, conversation_id: conversationId }),
-        MessageIds
-      ).pipe(
-        Effect.map((response) => response.conversation?.in_context_message_ids ?? []),
-        Effect.orElseSucceed((): ReadonlyArray<string> => []),
-        Effect.tap((ids) =>
-          Effect.sync(() => {
-            listed = ids
-          })
-        )
-      )
+  /** Fetch the oldest-first id list lazily, at most once per read. */
+  const messageIds = yield* Effect.cached(
+    conn.call(
+      (request_id) => ({ type: "conversation_retrieve", request_id, conversation_id: conversationId }),
+      MessageIds
+    ).pipe(
+      Effect.map((response) => response.conversation?.in_context_message_ids ?? []),
+      Effect.orElseSucceed((): ReadonlyArray<string> => [])
+    )
   )
 
   /**
@@ -171,6 +163,10 @@ export const read = Effect.fnUntraced(function*(
    * what made it too large is among them.
    */
   const owed = Arr.map(LIMITS, () => 0)
+  // A page-size retry can reuse a cursor. Only remember cursors from
+  // successful pages that actually asked us to advance.
+  const cursors = new Set<string>()
+  let emptyPages = 0
   let before = Option.none<string>()
   while (true) {
     const read = entries.length
@@ -203,16 +199,28 @@ export const read = Effect.fnUntraced(function*(
       answer = Option.some(past)
     }
     if (Option.isNone(answer)) continue
+    const next = answer.value.has_more === true
+      ? Option.fromNullishOr(answer.value.next_before).pipe(Option.filter(Str.isNonEmpty))
+      : Option.none<string>()
+    const repeated = Option.exists(next, (cursor) => cursors.has(cursor))
+    emptyPages = answer.value.messages.length === 0 ? emptyPages + 1 : 0
     for (const row of answer.value.messages) {
+      // Some backends return the newest page again for a stale cursor.
+      if (repeated && Option.exists(idOf(row), (id) => seen.has(id))) continue
       entries.push({ _tag: "Row", row })
+      count++
       const id = idOf(row)
       if (Option.isSome(id)) seen.add(id.value)
     }
-    count += answer.value.messages.length
     if (count > options.rows) return { entries: upTo(entries, options.rows), more: true, blocked: false }
     for (const index of owed.keys()) owed[index] = (owed[index] ?? 0) - (entries.length - read)
     while (step > 0 && (owed[step] ?? 0) <= 0) step -= 1
-    before = answer.value.has_more === true ? Option.fromNullishOr(answer.value.next_before) : Option.none()
-    if (Option.isNone(before)) return { entries, more: false, blocked: false }
+    if (answer.value.has_more !== true) return { entries, more: false, blocked: false }
+    if (Option.isNone(next) || repeated || emptyPages >= SKIP_ATTEMPTS) {
+      yield* Effect.logWarning("Stopping history replay because Letta pagination made no progress")
+      return { entries, more: false, blocked: true }
+    }
+    cursors.add(next.value)
+    before = next
   }
 })
