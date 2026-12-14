@@ -133,6 +133,19 @@ export type CompactionStep =
 /** Letta's command that compacts the conversation on request. */
 export const COMPACT_COMMAND = "compact"
 
+/** The message a command's result is sent as: this, then the command's id. */
+const COMMAND_RESULT = "command-"
+
+/**
+ * The command whose result an event is: the output of a `slash_command_end`
+ * or `command_end` delta. A command belongs to no run of Letta's, so the
+ * session decides whether its result is shown (`onDelta` in `Frames.ts`).
+ */
+export const commandOfResult = (event: SessionEvent): Option.Option<string> =>
+  event._tag === "AgentMessageChunk" && Str.startsWith(event.messageId, COMMAND_RESULT)
+    ? Option.some(Str.slice(event.messageId, COMMAND_RESULT.length))
+    : Option.none()
+
 interface ToolState {
   name: string
   rawArguments: string
@@ -557,7 +570,11 @@ export const make = (context: TranslatorContext): Translator => {
   const commandOutput = (d: typeof CommandEnd.Type): ReadonlyArray<TranslatedEvent> =>
     d.output === undefined || d.output === ""
       ? []
-      : [event({ _tag: "AgentMessageChunk", messageId: `command-${d.command_id}`, content: Content.text(d.output) })]
+      : [event({
+        _tag: "AgentMessageChunk",
+        messageId: `${COMMAND_RESULT}${d.command_id}`,
+        content: Content.text(d.output)
+      })]
 
   const translate = (delta: unknown): ReadonlyArray<TranslatedEvent> =>
     Option.match(decodeDelta(delta), { onNone: () => [unrecognized(delta)], onSome: translateDelta })

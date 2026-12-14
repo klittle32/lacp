@@ -953,10 +953,16 @@ export class Agent extends Context.Service<Agent, {
           const turn = yield* beginTurn(session, { accepted: false, messageId: keyed })
           const clientMessageId = turn.clientMessageId
           session.ownMessages.add(clientMessageId)
-          /** Letta did not take the prompt: the turn never began. */
-          const withdraw = Effect.sync(() => {
+          /**
+           * Letta did not take the prompt: the turn never began. Other work of Letta's may have
+           * streamed while the prompt was on its way, and its end was kept for the turn
+           * (`early`): with the turn gone, that end closes what the work opened.
+           */
+          const withdraw = Effect.suspend(() => {
+            const early = turn.phase._tag === "Submitted" ? turn.phase.early : Option.none()
             session.turn = Option.none()
             session.ownMessages.delete(clientMessageId)
+            return Option.isSome(early) ? onTurnFinished(deps, session, early.value) : Effect.void
           })
           const accepted = yield* attachment.connection.call(
             (request_id) => ({

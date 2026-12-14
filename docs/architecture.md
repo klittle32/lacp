@@ -330,6 +330,46 @@ what is reported (`onCompaction` in `agent/Frames.ts`) and holds the one compact
 - **`compaction_stats` is not decoded.** Its token counts are estimates of the messages alone and are not the
   context usage lacp reports from `usage_statistics`, so they never become a `usage_update`.
 
+### Output outside a turn
+
+Letta also sends frames while no prompt of the client is running: its own follow-up turn after background work,
+a prompt or a command another controller sent to the conversation, the late frames of a turn lacp already ended.
+The rule: **every `running` or `requires_action` lacp sends is followed by an `idle`**, and nothing opens one
+unless something is certain to close it. A v2 client takes its busy state from `state_update` (Zed from nothing
+else, T3 Code waits for `idle` before the next prompt), so an unclosed `running` shows the session as working
+until the next turn ends.
+
+What closes it is the end of a run. Output that belongs to a run of Letta's opens `running` (`setForeground` in
+`Frames.ts`), and that run's `turn_finished` ends it in `completeTurn`, with or without a turn of the client's.
+Output of no run opens nothing.
+
+| Letta sends while the session is idle                                                                 | Opens                                | Closed by                 |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------ | ------------------------- |
+| `assistant_message`, `reasoning_message`, tool calls and returns, another controller's `user_message` | `running`                            | the run's `turn_finished` |
+| `control_request` (an approval)                                                                       | `requires_action`                    | the run's `turn_finished` |
+| `slash_command_end` / `command_end` with output                                                       | nothing: dropped, logged at debug    |                           |
+| `slash_command_start`, a compaction step (`event_message`, `summary_message`, `/compact`'s lifecycle) | nothing: dropped (see "Compactions") |                           |
+| `retry`, `error_message`, `loop_error`                                                                | nothing: a notice, no state          |                           |
+| `usage_statistics`                                                                                    | nothing: a `usage_update`, no state  |                           |
+
+- **A command result is dropped while the session is idle** (`droppedCommandResult`: `Dropped the result of
+  Letta's /… command: the session is idle`). A command is not a turn: Letta ends it with `slash_command_end` and
+  sends no `turn_finished`, so nothing would close a `running` sent for it. Sending the text inside a made-up
+  `running` … `idle` pair was not chosen: the command is over when its result arrives, so `running` would be
+  false, T3 Code would start a run of its own for it, and the text alone (no prompt, no command) reads as new
+  work of the agent. It is a command another controller ran, or the end of a command whose turn was cancelled,
+  which the client was already told about. It matches a compaction outside a turn, whose `/compact` result this
+  is. Inside a turn, or during work Letta started on its own, the result is shown as before. A prompt Letta has
+  not acknowledged yet does not count: until then the session is idle and a command result is not the prompt's.
+- **v1** has no state. The same result outside a prompt was an agent message the client could attribute to
+  nothing, and is dropped by the same rule. Output of a run of Letta's own still reaches a v1 client outside a
+  prompt.
+- **If the connection drops**, the `turn_finished` is lost: `watch` ends the work with `idle` and
+  `stopReason: "error"`, as it ends a turn.
+- **A prompt Letta refuses** (or answers as a duplicate) is withdrawn without an `idle` of its own, since it
+  never got a `running`. If other work of Letta's streamed and ended while the prompt was on its way, that end
+  was kept for the prompt's turn; the withdrawal hands it on, so the work gets its `idle`.
+
 A prompt that arrives during a turn is _held_: it waits for the turn lock and is not sent to Letta until the turn
 has ended. Each session counts the cancellations that cover held prompts (`heldCancellations`). A prompt notes the
 count when it arrives and checks it once it has the lock and again just before its `input` goes to Letta; if the
@@ -411,7 +451,8 @@ login (`letta/Login.ts`), with Node on Windows. It then spawns `letta [--backend
 ws://127.0.0.1:0` with the host's environment (minus ambient Letta session variables) and connects over WebSocket
 (`effect/socket`). Responses are correlated by `request_id`; all other frames are published to a `PubSub` that
 sessions subscribe to _before_ starting their runtime, so no replayed state is missed. If the process exits or the
-socket drops, active turns end with an error and the next use starts a new App Server; sessions see the new
+socket drops, active turns (and work Letta started on its own) end with an error and the next use starts a new
+App Server; sessions see the new
 `generation` and re-attach their runtimes.
 
 ## Models and effort

@@ -474,6 +474,20 @@ export const noteUnrecognized = (
     ).pipe(Effect.annotateLogs({ session: session.id }))
   })
 
+/**
+ * Logs a command result that is not shown: it arrived while the session was
+ * idle. A command is not a turn. Letta ends it with this delta and sends no
+ * `turn_finished`, so a `running` sent for it would never get its `idle`,
+ * and the text alone would read as new work of the agent. That is a command
+ * another controller ran, or the late end of one whose turn lacp already
+ * ended. Output of a run of Letta's own is different: the run's
+ * `turn_finished` closes what it opens.
+ */
+const droppedCommandResult = (session: Session, command: string) =>
+  Effect.logDebug(`Dropped the result of Letta's /${command} command: the session is idle`).pipe(
+    Effect.annotateLogs({ session: session.id })
+  )
+
 const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame: StreamDelta) {
   // Subagent streams are summarised by their parent tool call.
   if (frame.subagent_id !== undefined && frame.subagent_id !== null) return
@@ -534,11 +548,14 @@ const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame:
         continue
       }
       case "Event": {
-        if (
-          session.localCommand && item.event._tag === "AgentMessageChunk" &&
-          Str.startsWith(item.event.messageId, "command-")
-        ) {
-          continue
+        const command = Translator.commandOfResult(item.event)
+        if (Option.isSome(command)) {
+          // The result of a command lacp runs itself is the answer to its call (`runCommand` in Agent.ts).
+          if (session.localCommand) continue
+          if (session.foreground === "idle") {
+            yield* droppedCommandResult(session, command.value)
+            continue
+          }
         }
         if (item.event._tag !== "Usage" && item.event._tag !== "Notice") {
           yield* setForeground(deps, session, "running")
@@ -694,11 +711,14 @@ export const consume = (
   )
 }
 
-/** Ends the active turn with an error if the connection drops. */
+/**
+ * Ends the active turn with an error if the connection drops, and so the work
+ * Letta started on its own: the `turn_finished` that would end it is lost.
+ */
 export const watch = (deps: Deps, session: Session, attachment: Attachment) =>
   attachment.connection.closed.pipe(
     Effect.catch((error) =>
-      Option.isSome(session.turn)
+      Option.isSome(session.turn) || session.foreground !== "idle"
         ? completeTurn(deps, session, {
           stopReason: "error",
           error: Option.some({ code: -32603, message: error.message })
