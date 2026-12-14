@@ -98,11 +98,16 @@ export const makePeer = Effect.fnUntraced(function*(
   const decodeMessage = Schema.decodeUnknownResult(Message)
   const decodeCancel = Schema.decodeUnknownResult(CancelRequest.params)
 
-  const write = (message: Outgoing) =>
+  const sendLine = (message: Outgoing) =>
     encodeLine(message).pipe(
       Effect.tap((line) => Effect.logTrace(`${label} ->`, line)),
-      Effect.flatMap((line) => transport.send(line)),
-      Effect.catch((error) => Effect.logError("Failed to encode outgoing JSON-RPC message", error.message))
+      Effect.mapError(() => RpcError.internal("Failed to encode outgoing JSON-RPC message")),
+      Effect.flatMap((line) => transport.send(line))
+    )
+
+  const write = (message: Outgoing) =>
+    sendLine(message).pipe(
+      Effect.catch((error) => Effect.logError(error.message))
     )
 
   const failure = (id: RequestId, error: RpcError): FailureMessage => ({
@@ -249,7 +254,7 @@ export const makePeer = Effect.fnUntraced(function*(
       // A timeout interrupts the wait, which tells the other side to stop, as an interrupted caller does.
       const raw = yield* pending.request(
         idKey(id),
-        write({ jsonrpc: "2.0", id, method: method.name, params: encoded }),
+        sendLine({ jsonrpc: "2.0", id, method: method.name, params: encoded }),
         { onInterrupt: sendCancel(id) }
       ).pipe(
         Effect.timeoutOrElse({

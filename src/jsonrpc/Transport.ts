@@ -4,7 +4,7 @@
  * stdout is the protocol channel, so a single writer fiber owns it: concurrent
  * senders enqueue whole lines and can never interleave partial writes.
  */
-import { type Cause, Context, Effect, Fiber, Layer, Queue, Stream, String as Str } from "effect"
+import { type Cause, Context, Deferred, Effect, Fiber, Layer, Queue, Stream, String as Str } from "effect"
 import { Stdio } from "effect/Stdio"
 
 export class Transport extends Context.Service<Transport, {
@@ -18,16 +18,26 @@ export class Transport extends Context.Service<Transport, {
     Transport,
     Effect.gen(function*() {
       const stdio = yield* Stdio
-      const outbox = yield* Queue.unbounded<string, Cause.Done>()
+      // Backpressure producers instead of retaining the whole conversation
+      // when the editor pauses reading. A failed writer ends the peer just
+      // like EOF, releasing outstanding requests and any blocked offers.
+      const outbox = yield* Queue.make<string, Cause.Done>({ capacity: 64 })
+      const failed = yield* Deferred.make<void>()
       const writer = yield* Stream.fromQueue(outbox).pipe(
         Stream.map((line) => `${line}\n`),
         Stream.run(stdio.stdout({ endOnDone: false })),
-        Effect.catchCause((cause) => Effect.logError("stdout writer failed", cause)),
+        Effect.catchCause((cause) =>
+          Queue.shutdown(outbox).pipe(
+            Effect.andThen(Deferred.succeed(failed, undefined)),
+            Effect.andThen(Effect.logError("stdout writer failed", cause))
+          )
+        ),
         Effect.forkScoped
       )
       // Flush everything already enqueued before the scope finishes closing.
       yield* Effect.addFinalizer(() => Queue.end(outbox).pipe(Effect.andThen(Fiber.join(writer))))
       const incoming = stdio.stdin.pipe(
+        Stream.interruptWhen(Deferred.await(failed)),
         Stream.decodeText(),
         Stream.splitLines,
         Stream.filter((line) => Str.trim(line).length > 0),
