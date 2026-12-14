@@ -156,6 +156,56 @@ session request. It does not test the credential, so an expired login shows as s
 session. `lacp` never signs you out: `auth/logout` is answered with an error, because the login is Letta Code's
 and all your Letta Code sessions share it. To sign out, run `letta` and use `/logout`.
 
+### Reading a turn in the log
+
+`lacp` logs to stderr, and to a file with `LACP_LOG_FILE`. Every turn ends with one line at the default level.
+These two are from a real run against Letta Code 0.34.98 (ids shortened): a first prompt whose tool call you
+approved, and the prompt after it.
+
+```
+level=INFO message="The turn ended: end_turn" session=lacp-e403af18 turn=3a496f0d elapsed="1s 918ms"
+  outcome=end_turn ended_by=letta accepted=178ms first_output=307ms
+  waits="setup 147ms, approval 1s 504ms, tool 59ms" runs=local-run-1,local-run-2 conversation=local-conv-1
+level=INFO message="The turn ended: end_turn" session=lacp-e403af18 turn=268b8d2d elapsed=48ms
+  outcome=end_turn ended_by=letta accepted=24ms first_output=38ms runs=local-run-3 conversation=local-conv-1
+```
+
+- `session` and `turn` (the id of the prompt's message) are on every line of the turn. `runs` and `conversation`
+  are Letta's ids for it.
+- `elapsed` is the whole turn, from the prompt's arrival at `lacp` to its end. `accepted` and `first_output` are
+  measured from the same moment: when Letta acknowledged the prompt, and when the first output arrived.
+- `outcome` is the stop reason the editor was given. `ended_by` says what ended the turn: `letta` (it reported
+  the end), `cancel_acknowledged` or `cancel_grace` (a cancel, with or without Letta's confirmation),
+  `background_grace` (background work finished and nothing followed), `connection_lost`, `session_closed`,
+  `command` (a slash command).
+- `waits` is where the time went, in total per kind: `previous_turn` (the prompt waited for the session's turn
+  before it), `setup` (Letta created the conversation, or `lacp` attached to a restarted App Server),
+  `letta_queue` (the prompt was in Letta's queue), `approval` and `question` (waiting for you), `tool`,
+  `background` (Letta's turn was over and its background work had not reported back) and `compaction`. Waits can
+  overlap, so they need not add up. A kind that took less than 10 ms in total is left out, and a turn with none
+  has no `waits`, as the second one above. Time in no wait is the model's.
+
+For a turn that is stuck now, set `LACP_LOG_LEVEL=debug` and follow its `turn=` id. Each step is a line with
+the time since the prompt arrived, and the last one says what the turn is waiting for. The first turn above,
+trimmed:
+
+```
+level=DEBUG message="Sending the prompt to Letta" … elapsed=147ms
+level=DEBUG message="Letta input call: ok" command=input outcome=ok took=30ms
+level=DEBUG message="Letta queued the prompt" … elapsed=178ms
+level=DEBUG message="Letta started the queued prompt" … elapsed=180ms
+level=DEBUG message="First output from Letta" … elapsed=307ms
+level=DEBUG message="Waiting for the client to approve Bash" … elapsed=313ms
+level=DEBUG message="The client answered the approval for Bash: allow" … elapsed="1s 818ms"
+level=DEBUG message="The tool call Bash ended: failed after 59ms" … elapsed="1s 887ms"
+```
+
+Letta Code queues every prompt and starts it a millisecond or two later, so the two queue lines are on every
+turn. `letta_queue` is in `waits` only when the prompt did wait there.
+
+Nothing is sent anywhere, and the log never holds a prompt, a tool's input or output, or a file's contents.
+Tool names, ids and times are all it has.
+
 ## How it works
 
 ```

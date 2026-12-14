@@ -15,7 +15,6 @@
 import {
   Array as Arr,
   Cause,
-  Clock,
   Context,
   Deferred,
   Duration,
@@ -79,6 +78,7 @@ import {
   type Deps,
   HISTORY_ROW,
   logTurn,
+  noteStarted,
   noteUnrecognized,
   onTurnFinished,
   openCompaction,
@@ -94,6 +94,7 @@ import { SessionIds } from "./SessionIds.ts"
 import { configOptions, DEFAULT_PERMISSION_MODE, initialSettings, type SessionSettings, Settings } from "./Settings.ts"
 import type { TurnResult } from "./Turn.ts"
 import * as Turn from "./Turn.ts"
+import * as TurnTrace from "./TurnTrace.ts"
 import * as Workspace from "./Workspace.ts"
 
 // ---------------------------------------------------------------------------
@@ -908,9 +909,10 @@ export class Agent extends Context.Service<Agent, {
         }
       })
 
-      /** Makes a new turn the session's turn. */
+      /** Makes a new turn the session's turn; `trace` is its prompt's diagnostics, begun when the prompt arrived. */
       const beginTurn = Effect.fnUntraced(function*(
         session: Session,
+        trace: TurnTrace.TurnTrace,
         state: { readonly accepted: boolean; readonly messageId: Option.Option<string> }
       ) {
         const turn: Turn.Turn = {
@@ -921,9 +923,15 @@ export class Agent extends Context.Service<Agent, {
           preexisting: new Set(session.backgroundSubagents),
           phase: state.accepted ? Turn.Phase.Running() : Turn.Phase.Submitted({ started: false, early: Option.none() }),
           error: Option.none(),
-          began: yield* Clock.currentTimeMillis,
+          began: trace.received,
+          trace,
           streamed: false
         }
+        TurnTrace.identify(
+          trace,
+          turn.clientMessageId,
+          Option.map(session.attachment, (attachment) => attachment.runtime.conversation_id)
+        )
         session.turn = Option.some(turn)
         return turn
       })
@@ -946,11 +954,15 @@ export class Agent extends Context.Service<Agent, {
         prompt: ReadonlyArray<ContentBlock>,
         command: { readonly name: string; readonly args: string },
         keyed: Option.Option<string>,
-        release: Effect.Effect<void>
+        release: Effect.Effect<void>,
+        trace: TurnTrace.TurnTrace
       ) {
-        const turn = yield* beginTurn(session, { accepted: true, messageId: keyed })
+        const turn = yield* beginTurn(session, trace, { accepted: true, messageId: keyed })
         const messageId = turn.clientMessageId
         session.localCommand = true
+        // A command is not queued: lacp calls it, and its answer ends the turn.
+        trace.disposition = Option.some("command")
+        yield* noteStarted(turn)
         yield* logTurn(session, `Running the /${command.name} command`)
         yield* emit(session, { _tag: "UserMessage", messageId, content: prompt })
         yield* setForeground(deps, session, "running")
@@ -988,7 +1000,8 @@ export class Agent extends Context.Service<Agent, {
             session,
             result._tag === "Success"
               ? { stopReason: "end_turn", error: Option.none() }
-              : { stopReason: "error", error: Option.some({ code: -32603, message: output }) }
+              : { stopReason: "error", error: Option.some({ code: -32603, message: output }) },
+            "command"
           )
         }).pipe(Effect.forkIn(session.scope))
         return handle
@@ -1025,13 +1038,15 @@ export class Agent extends Context.Service<Agent, {
       /**
        * Inserts a prompt as the session's next turn. `keyed` is the message id
        * of a prompt that came with an idempotency key. `received` is the
-       * session's count of held cancellations when the prompt arrived.
+       * session's count of held cancellations when the prompt arrived. `trace`
+       * is the prompt's diagnostics: the turn takes it over, and ends it.
        */
-      const insert = Effect.fnUntraced(function*(
+      const insertTraced = Effect.fnUntraced(function*(
         session: Session,
         blocks: ReadonlyArray<SupportedBlock>,
         keyed: Option.Option<string>,
-        received: number
+        received: number,
+        trace: TurnTrace.TurnTrace
       ) {
         const sessionId = session.id
         /**
@@ -1046,21 +1061,30 @@ export class Agent extends Context.Service<Agent, {
         )
         // Waiting for the previous turn stays interruptible even where the caller makes
         // inserting the prompt uninterruptible (the v2 receipt).
-        yield* Effect.interruptible(Semaphore.take(session.turnLock, 1))
+        if (!(yield* Semaphore.takeIfAvailable(session.turnLock, 1))) {
+          yield* Effect.interruptible(Semaphore.take(session.turnLock, 1)).pipe(
+            TurnTrace.waiting(Option.some(trace), "previous_turn")
+          )
+        }
         const release = Semaphore.release(session.turnLock, 1).pipe(Effect.asVoid)
         return yield* Effect.gen(function*() {
           // The lock is free only once the cancelled turn has ended, so its idle is out by now.
           yield* unlessCancelled
+          const before = session.attachment
+          yield* TurnTrace.openWait(trace, "setup")
           const attachment = yield* materialize(session)
+          // Only a conversation that was created, or attached again after a restart, was waited for.
+          if (Option.exists(before, (current) => current === attachment)) TurnTrace.dropWait(trace, "setup")
+          else yield* TurnTrace.closeWait(trace, "setup")
           // Creating the conversation takes a while, and no turn is there to cancel meanwhile.
           yield* unlessCancelled
           const command = slashCommand(plainText(blocks), session.commands)
           // A command's message lives only in this session, so its key does too: it is not recorded.
           if (Option.isSome(command)) {
-            return yield* runCommand(session, attachment, blocks, command.value, keyed, release)
+            return yield* runCommand(session, attachment, blocks, command.value, keyed, release, trace)
           }
 
-          const turn = yield* beginTurn(session, { accepted: false, messageId: keyed })
+          const turn = yield* beginTurn(session, trace, { accepted: false, messageId: keyed })
           const clientMessageId = turn.clientMessageId
           session.ownMessages.add(clientMessageId)
           /**
@@ -1088,6 +1112,8 @@ export class Agent extends Context.Service<Agent, {
           })
           // The model may ask the user questions only where the client can be asked them.
           const tools = Questions.toolSelection(yield* deps.asksQuestions)
+          yield* TurnTrace.step(trace, "submitted")
+          yield* logTurn(session, "Sending the prompt to Letta")
           const accepted = yield* attachment.connection.call(
             (request_id) => ({
               type: "input",
@@ -1118,6 +1144,7 @@ export class Agent extends Context.Service<Agent, {
             // no frame follows, so the prompt is answered as the retry it is and the lock given back.
             yield* logTurn(session, "Letta already has the prompt: answering it as a retry", "Info")
             yield* withdraw
+            yield* TurnTrace.end(trace, { outcome: "duplicate", endedBy: "not_accepted" })
             if (Option.isSome(keyed)) yield* recordPrompt(session, clientMessageId)
             yield* release
             return alreadyInserted(clientMessageId)
@@ -1137,9 +1164,13 @@ export class Agent extends Context.Service<Agent, {
           }
           const early = turn.phase._tag === "Submitted" ? turn.phase.early : Option.none()
           Turn.accept(turn, accepted.disposition === "queued")
+          trace.disposition = Option.some(turn.phase._tag === "Queued" ? "queued" : "started")
+          yield* TurnTrace.step(trace, "accepted")
+          if (turn.phase._tag === "Queued") yield* TurnTrace.openWait(trace, "letta_queue")
+          yield* noteStarted(turn)
           yield* logTurn(
             session,
-            turn.phase._tag === "Queued" ? "Letta queued the prompt behind earlier work" : "Letta accepted the prompt"
+            turn.phase._tag === "Queued" ? "Letta queued the prompt" : "Letta accepted the prompt"
           )
           yield* emit(session, { _tag: "UserMessage", messageId: clientMessageId, content: blocks })
           yield* setForeground(deps, session, "running")
@@ -1148,6 +1179,39 @@ export class Agent extends Context.Service<Agent, {
           return yield* handleOf(session, turn, release)
         }).pipe(Effect.onError(() => release))
       })
+
+      /**
+       * Inserts a prompt (see {@link insertTraced}) with its diagnostics, begun
+       * here, as the prompt arrives. A prompt that fails ends them: no turn will.
+       */
+      const insert = (
+        session: Session,
+        blocks: ReadonlyArray<SupportedBlock>,
+        keyed: Option.Option<string>,
+        received: number
+      ) =>
+        Effect.flatMap(
+          TurnTrace.begin(session.id),
+          (trace) =>
+            insertTraced(session, blocks, keyed, received, trace).pipe(
+              Effect.onError(() =>
+                TurnTrace.end(trace, {
+                  outcome: "rejected",
+                  endedBy: trace.steps.submitted === undefined ? "not_sent" : "not_accepted"
+                }).pipe(Effect.flatMap(Option.match({
+                  onNone: () => Effect.void,
+                  onSome: (summary) =>
+                    Effect.logDebug("The prompt did not become a turn").pipe(
+                      Effect.annotateLogs({
+                        session: session.id,
+                        elapsed: TurnTrace.elapsed(summary),
+                        ...TurnTrace.annotations(summary)
+                      })
+                    )
+                })))
+              )
+            )
+        )
 
       /** A keyed prompt's first attempt: answered from the record if a lacp before this one inserted it. */
       const insertKeyed = Effect.fnUntraced(function*(
@@ -1206,23 +1270,23 @@ export class Agent extends Context.Service<Agent, {
         if (Option.isNone(session.turn)) {
           // Work of Letta's own that was only kept open for its questions ends with them.
           if (Option.isSome(session.heldWork)) {
-            yield* completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() })
+            yield* completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() }, "cancel")
           }
           return
         }
         const turn = session.turn.value
         // Only waiting for background work: stop waiting (the work itself carries on in Letta).
         if (Turn.waitingForBackground(turn)) {
-          yield* completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() })
+          yield* completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() }, "cancel")
           return
         }
         /** Ends the turn without waiting for Letta to report its end, dropping the turn's late output. */
-        const abandon = (reason: string) =>
+        const abandon = (reason: string, by: TurnTrace.EndedBy) =>
           Effect.suspend(() =>
             Option.isSome(session.turn) && session.turn.value === turn
               ? logTurn(session, reason).pipe(
                 Effect.andThen(Effect.sync(() => turn.runs.forEach((run) => session.abandonedRuns.add(run)))),
-                Effect.andThen(completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() }))
+                Effect.andThen(completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() }, by))
               )
               : Effect.void
           )
@@ -1237,7 +1301,9 @@ export class Agent extends Context.Service<Agent, {
             // Letta reports the end of an aborted turn only once the model request settles,
             // which can take as long as the model stays silent; its acknowledgement is enough.
             Effect.flatMap((response) =>
-              response.aborted === true ? abandon("Letta acknowledged the cancellation") : Effect.void
+              response.aborted === true
+                ? abandon("Letta acknowledged the cancellation", "cancel_acknowledged")
+                : Effect.void
             ),
             Effect.catch((error) => Effect.logWarning(`Letta did not acknowledge the cancellation: ${error.message}`)),
             Effect.annotateLogs("session", session.id),
@@ -1247,7 +1313,8 @@ export class Agent extends Context.Service<Agent, {
         // If Letta never reports the end of the turn, end it ourselves.
         yield* Effect.sleep(config.cancelGrace).pipe(
           Effect.andThen(abandon(
-            `Letta did not end the cancelled turn within ${Duration.format(config.cancelGrace)}; ending it`
+            `Letta did not end the cancelled turn within ${Duration.format(config.cancelGrace)}; ending it`,
+            "cancel_grace"
           )),
           Effect.forkIn(session.scope)
         )
@@ -1279,11 +1346,11 @@ export class Agent extends Context.Service<Agent, {
           yield* cancel(sessionId, "keep")
           yield* Deferred.await(done).pipe(Effect.timeoutOption("5 seconds"))
           if (Option.isSome(session.turn)) {
-            yield* completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() })
+            yield* completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() }, "session_closed")
           }
         } else if (Option.isSome(session.heldWork)) {
           // Kept open for Letta's questions, which close with the session.
-          yield* completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() })
+          yield* completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() }, "session_closed")
         }
         // Waiting above can be cancelled, leaving the session open; from here it must end whole.
         yield* Effect.uninterruptible(Effect.suspend(() => {

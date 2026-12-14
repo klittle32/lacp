@@ -21,6 +21,7 @@ import {
   pipe,
   Predicate,
   PubSub,
+  Record as Rec,
   Redacted,
   References,
   Schedule,
@@ -57,6 +58,7 @@ import {
   setContextWindow
 } from "./helpers/E2eProcess.ts"
 import { wav } from "./helpers/Media.ts"
+import { observed } from "./helpers/Observed.ts"
 
 const mcpFixture = fileURLToPath(new URL("./fixtures/mcp-server.mjs", import.meta.url))
 const scriptedModel = fileURLToPath(new URL("./fixtures/scripted-model.mjs", import.meta.url))
@@ -284,6 +286,64 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
         content: []
       })
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 180_000)
+
+  // The diagnostics of a real turn: Letta Code's own acknowledgement, runs, approval and tool
+  // call end up in one summary, and the App Server calls behind it are spans of their own.
+  it.live(
+    "a turn's diagnostics: its summary, its waits, its span and the calls behind it",
+    () =>
+      observed((seen) =>
+        Effect.gen(function*() {
+          const { client, cwd } = yield* startReal()
+          yield* client.setPermissionPolicy(allowOnce)
+          yield* client.request("initialize", initializeHybrid)
+          const sessionId = (yield* client.request("session/new", { cwd })).result.sessionId as string
+          const receipt = yield* client.request("session/prompt", {
+            sessionId,
+            prompt: [{ type: "text", text: "please inspect $TRANSCRIPT_PATH" }]
+          })
+          yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "idle")
+
+          const ends = Arr.filter(seen.lines, (line) => Str.startsWith(line.message, "The turn ended"))
+          assert.lengthOf(ends, 1)
+          const summary = ends[0]?.annotations ?? {}
+          assert.include(summary, {
+            session: sessionId,
+            turn: receipt.result.messageId,
+            outcome: "end_turn",
+            ended_by: "letta"
+          })
+          // The first prompt created the conversation: the longest wait of this turn, and the first named.
+          assert.match(String(summary["waits"]), /^setup \S/)
+          assert.match(String(summary["runs"]), /\S/)
+          assert.match(String(summary["conversation"]), /\S/)
+          for (const key of ["elapsed", "accepted", "first_output"]) assert.isString(summary[key], key)
+
+          const turns = Arr.filter(seen.spans, (span) => span.name === "Agent.turn")
+          assert.lengthOf(turns, 1)
+          assert.strictEqual(turns[0]?.status._tag, "Ended")
+          // The client approved a tool call, and the tool ran: the span has both waits, however short.
+          assert.strictEqual(turns[0]?.attributes.get("wait.approval.count"), 1)
+          assert.strictEqual(turns[0]?.attributes.get("wait.tool.count"), 1)
+          const called = pipe(
+            seen.spans,
+            Arr.filter((span) => span.name === "LettaAppServer.call"),
+            Arr.map((span) => `${String(span.attributes.get("command"))}: ${String(span.attributes.get("outcome"))}`)
+          )
+          assert.includeMembers(called, ["runtime_start: ok", "input: ok"])
+          // The command the model asked to run is tool input: it is in no log line and no span.
+          const holds = (value: unknown) => Str.includes(String(value), "TRANSCRIPT_PATH")
+          assert.isFalse(
+            Arr.some(seen.lines, (line) =>
+              // Letta Code's own output is logged as it is, at debug; lacp's diagnostics are the other lines.
+              !Str.startsWith(line.message, "[letta]") &&
+              (holds(line.message) || Arr.some(Rec.values(line.annotations), holds)))
+          )
+          assert.isFalse(Arr.some(seen.spans, (span) => Arr.some(Arr.fromIterable(span.attributes.values()), holds)))
+        }).pipe(Effect.scoped)
+      ).pipe(Effect.provide(NodeServices.layer)),
+    60_000
+  )
 
   it.live("ACP v2: the client's MCP servers are registered with Letta as external tools", () =>
     Effect.gen(function*() {

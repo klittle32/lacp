@@ -29,7 +29,13 @@ import {
   String as Str
 } from "effect"
 import type { LacpConfig } from "../Config.ts"
-import type { CompactionStatus, PermissionDecision, QuestionOutcome, SessionEvent } from "../domain/Events.ts"
+import type {
+  CompactionStatus,
+  PermissionDecision,
+  QuestionOutcome,
+  SessionEvent,
+  ToolCallPatch
+} from "../domain/Events.ts"
 import type { Frame } from "../letta/AppServer.ts"
 import * as Commands from "../letta/Commands.ts"
 import {
@@ -55,6 +61,7 @@ import type { Attachment, Session } from "./Session.ts"
 import { configOptions, decodePermissionMode } from "./Settings.ts"
 import type { TurnResult } from "./Turn.ts"
 import * as Turn from "./Turn.ts"
+import * as TurnTrace from "./TurnTrace.ts"
 
 /** What the handlers need from the agent core's services. */
 export interface Deps {
@@ -123,6 +130,7 @@ export const openCompaction = Effect.fnUntraced(function*(deps: Deps, session: S
   // Nothing runs between this check and the claim: the id is made first.
   if (Option.isSome(session.compaction)) return
   session.compaction = Option.some(compactionId)
+  yield* beginWait(session, "compaction")
   yield* emit(deps, session, { _tag: "Compaction", compactionId, status: "in_progress" })
 })
 
@@ -142,7 +150,7 @@ export const closeCompaction = (deps: Deps, session: Session, end: CompactionEnd
     if (Option.isNone(open)) return Effect.void
     session.compaction = Option.none()
     if (end.status === "completed") forgetToldRoots(session)
-    return emit(deps, session, compactionEnded(open.value, end))
+    return endWait(session, "compaction").pipe(Effect.andThen(emit(deps, session, compactionEnded(open.value, end))))
   })
 
 /**
@@ -154,6 +162,7 @@ const completeCompaction = Effect.fnUntraced(function*(deps: Deps, session: Sess
   const compactionId = Option.getOrElse(session.compaction, () => fresh)
   session.compaction = Option.none()
   forgetToldRoots(session)
+  yield* endWait(session, "compaction")
   yield* emit(
     deps,
     session,
@@ -220,11 +229,38 @@ const onCompaction = Effect.fnUntraced(function*(deps: Deps, session: Session, s
 // Turns
 // ---------------------------------------------------------------------------
 
+/** The diagnostics of the session's turn, if it is in one. */
+const traceOf = (session: Session) => Option.map(session.turn, (turn) => turn.trace)
+
+/** Begins a wait of the session's turn (see `TurnTrace.WaitKind`). Outside a turn there is nothing to time. */
+const beginWait = (session: Session, kind: TurnTrace.WaitKind, id = "", label: Option.Option<string> = Option.none()) =>
+  Effect.suspend(() =>
+    Option.match(traceOf(session), {
+      onNone: () => Effect.void,
+      onSome: (trace) => TurnTrace.openWait(trace, kind, id, label)
+    })
+  )
+
+/** Ends a wait of the session's turn and returns it, if it was open. */
+const endWait = (session: Session, kind: TurnTrace.WaitKind, id = "") =>
+  Effect.suspend(() =>
+    Option.match(traceOf(session), {
+      onNone: () => Effect.succeedNone,
+      onSome: (trace) => TurnTrace.closeWait(trace, kind, id)
+    })
+  )
+
 /**
- * Logs a step of the session's turn, with the time since the turn began.
- * The log never holds prompts or tool input.
+ * Logs a step of the session's turn, with the time since its prompt arrived
+ * and whatever `more` the step has to say. The log never holds prompts or
+ * tool input.
  */
-export const logTurn = (session: Session, message: string, level: LogLevel.Severity = "Debug") =>
+export const logTurn = (
+  session: Session,
+  message: string,
+  level: LogLevel.Severity = "Debug",
+  more: Readonly<Record<string, string>> = {}
+) =>
   Effect.gen(function*() {
     const now = yield* Clock.currentTimeMillis
     const turn = Option.getOrUndefined(session.turn)
@@ -232,7 +268,8 @@ export const logTurn = (session: Session, message: string, level: LogLevel.Sever
       session: session.id,
       ...(turn === undefined
         ? {}
-        : { turn: turn.clientMessageId, elapsed: Duration.format(Duration.millis(now - turn.began)) })
+        : { turn: turn.clientMessageId, elapsed: Duration.format(Duration.millis(now - turn.began)) }),
+      ...more
     }))
   })
 
@@ -242,25 +279,61 @@ const noteOutput = (session: Session) =>
     const turn = Option.getOrUndefined(session.turn)
     if (turn === undefined || turn.streamed || !Turn.started(turn)) return Effect.void
     turn.streamed = true
-    return logTurn(session, "First output from Letta")
+    return TurnTrace.step(turn.trace, "first_output").pipe(
+      Effect.andThen(logTurn(session, "First output from Letta"))
+    )
   })
+
+/** Records that Letta runs the turn, once it does: the prompt no longer waits in Letta's queue. */
+export const noteStarted = (turn: Turn.Turn) =>
+  Effect.suspend(() =>
+    Turn.started(turn)
+      ? TurnTrace.closeWait(turn.trace, "letta_queue").pipe(
+        Effect.andThen(TurnTrace.step(turn.trace, "started"))
+      )
+      : Effect.void
+  )
 
 /** Letta started the turn (see Turn.start). */
 const startTurn = (session: Session, turn: Turn.Turn) =>
   Effect.suspend(() => {
     const queued = turn.phase._tag === "Queued"
     Turn.start(turn)
-    return queued ? logTurn(session, "Letta started the queued prompt") : Effect.void
+    return noteStarted(turn).pipe(
+      Effect.andThen(queued ? logTurn(session, "Letta started the queued prompt") : Effect.void)
+    )
   })
 
-/** Ends the session's turn: closes its tool calls and its compaction, reports idle, resolves its handle. */
-export const completeTurn = Effect.fnUntraced(function*(deps: Deps, session: Session, result: TurnResult) {
+/**
+ * Ends the session's turn: closes its diagnostics, its tool calls and its
+ * compaction, reports idle, resolves its handle. `by` says what ended it
+ * (see `TurnTrace.EndedBy`).
+ *
+ * The end is logged at info with the turn's summary as annotations: how long
+ * it took, when Letta acknowledged it and first answered, and what it waited
+ * for (`TurnTrace.annotations`).
+ */
+export const completeTurn = Effect.fnUntraced(function*(
+  deps: Deps,
+  session: Session,
+  result: TurnResult,
+  by: TurnTrace.EndedBy
+) {
   const ended = `${result.stopReason}${
     Option.match(result.error, { onNone: () => "", onSome: (error) => ` (${error.message})` })
   }`
-  yield* Option.isSome(session.turn)
-    ? logTurn(session, `The turn ended: ${ended}`, "Info")
-    : logTurn(session, `A turn Letta ran on its own ended: ${ended}`)
+  if (Option.isSome(session.turn)) {
+    const turn = session.turn.value
+    const summary = yield* TurnTrace.end(turn.trace, { outcome: result.stopReason, endedBy: by, runs: turn.runs })
+    yield* logTurn(
+      session,
+      `The turn ended: ${ended}`,
+      "Info",
+      Option.match(summary, { onNone: () => ({}), onSome: TurnTrace.annotations })
+    )
+  } else {
+    yield* logTurn(session, `A turn Letta ran on its own ended: ${ended}`)
+  }
   yield* emitAll(
     deps,
     session,
@@ -339,7 +412,7 @@ const releaseWhenSettled = (deps: Deps, session: Session) =>
             `The background work is done and no follow-up turn started within ${
               Duration.format(deps.config.backgroundGrace)
             }`
-          ).pipe(Effect.andThen(completeTurn(deps, session, turn.phase.result)))
+          ).pipe(Effect.andThen(completeTurn(deps, session, turn.phase.result, "background_grace")))
           : Effect.void
       )),
       FiberHandle.run(session.grace),
@@ -395,13 +468,16 @@ export const onTurnFinished = Effect.fnUntraced(function*(deps: Deps, session: S
     }
     // Letta's own turn is over, so a compaction it left unreported will not be reported any more.
     yield* closeCompaction(deps, session, unfinishedCompaction(stopReason))
-    if (Option.isSome(turn)) turn.value.phase = Turn.Phase.Held({ result, followUp: false })
-    else session.heldWork = Option.some(result)
+    if (Option.isSome(turn)) {
+      turn.value.phase = Turn.Phase.Held({ result, followUp: false })
+      // The time until the work reports back (its follow-up turn starts) or the turn ends.
+      if (background) yield* TurnTrace.openWait(turn.value.trace, "background")
+    } else session.heldWork = Option.some(result)
     // Nothing of this work can go on before the user answers.
     if (session.openQuestions > 0) yield* setForeground(deps, session, "requires_action")
     return
   }
-  yield* completeTurn(deps, session, result)
+  yield* completeTurn(deps, session, result, "letta")
 })
 
 /**
@@ -415,11 +491,11 @@ const releaseUnblocked = (deps: Deps, session: Session) =>
     if (turn === undefined) {
       return Option.match(session.heldWork, {
         onNone: () => Effect.void,
-        onSome: (result) => completeTurn(deps, session, result)
+        onSome: (result) => completeTurn(deps, session, result, "questions_settled")
       })
     }
     return Turn.waitingForBackground(turn) && !awaitsBackground(deps, session, turn)
-      ? completeTurn(deps, session, turn.phase.result)
+      ? completeTurn(deps, session, turn.phase.result, "questions_settled")
       : Effect.void
   })
 
@@ -490,7 +566,8 @@ const onControlRequest = Effect.fnUntraced(
       deps.client.requestPermission(session.id, request).pipe(
         Effect.ensuring(Effect.sync(() => {
           session.approvals = Math.max(0, session.approvals - 1)
-        }))
+        })),
+        TurnTrace.waiting(traceOf(session), "approval", frame.request_id)
       ),
       {
         onDone: (decision) => {
@@ -622,7 +699,8 @@ const onQuestion = Effect.fnUntraced(function*(deps: Deps, session: Session, rec
     deps.client.askQuestions(session.id, Questions.request(receipt)).pipe(
       Effect.ensuring(Effect.sync(() => {
         session.openQuestions = Math.max(0, session.openQuestions - 1)
-      }))
+      })),
+      TurnTrace.waiting(traceOf(session), "question", receipt.toolCallId)
     ),
     {
       onDone: (outcome) =>
@@ -693,6 +771,26 @@ const droppedCommandResult = (session: Session, command: string) =>
     Effect.annotateLogs({ session: session.id })
   )
 
+/**
+ * Times a tool call of the session's turn, from the moment it runs to its
+ * final status, and logs its end with the tool's name. Never its input or output.
+ */
+const noteTool = Effect.fnUntraced(function*(session: Session, patch: ToolCallPatch) {
+  if (patch.status === "in_progress") {
+    yield* beginWait(session, "tool", patch.toolCallId, Option.fromUndefinedOr(patch.name))
+    return
+  }
+  if (patch.status !== "completed" && patch.status !== "failed" && patch.status !== "cancelled") return
+  const ended = yield* endWait(session, "tool", patch.toolCallId)
+  if (Option.isNone(ended)) return
+  yield* logTurn(
+    session,
+    `The tool call ${Option.getOrElse(ended.value.label, () => "(unnamed)")} ended: ${patch.status} after ${
+      Duration.format(Duration.millis(ended.value.millis))
+    }`
+  )
+})
+
 const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame: StreamDelta) {
   // Subagent streams are summarised by their parent tool call.
   if (frame.subagent_id !== undefined && frame.subagent_id !== null) return
@@ -705,6 +803,7 @@ const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame:
   if (Option.isSome(otid)) session.answers.delete(otid.value.otid)
   if (Option.isSome(session.turn) && Turn.waitingForBackground(session.turn.value)) {
     session.turn.value.phase = Turn.Phase.Held({ ...session.turn.value.phase, followUp: true })
+    yield* endWait(session, "background")
     yield* logTurn(session, "The background work reported back; following Letta's follow-up turn")
   }
   for (const item of session.translator.delta(frame.delta)) {
@@ -755,7 +854,7 @@ const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame:
           yield* completeTurn(deps, session, {
             stopReason: "error",
             error: Option.some({ code: -32603, message: item.message })
-          })
+          }, "letta_error")
         }
         continue
       }
@@ -773,6 +872,7 @@ const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame:
           yield* setForeground(deps, session, "running")
           yield* noteOutput(session)
         }
+        if (item.event._tag === "ToolCall") yield* noteTool(session, item.event.patch)
         yield* emit(deps, session, item.event)
       }
     }
@@ -872,7 +972,7 @@ const onQueueUpdate = Effect.fnUntraced(function*(deps: Deps, session: Session, 
     if (removed.client_message_id !== turn.value.clientMessageId) continue
     if (removed.disposition === "dequeued") yield* startTurn(session, turn.value)
     if (removed.disposition === "cancelled") {
-      yield* completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() })
+      yield* completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() }, "letta_dropped")
     }
   }
 })
@@ -940,7 +1040,7 @@ export const watch = (deps: Deps, session: Session, attachment: Attachment) =>
         ? completeTurn(deps, session, {
           stopReason: "error",
           error: Option.some({ code: -32603, message: error.message })
-        })
+        }, "connection_lost")
         : Effect.void
     )
   )

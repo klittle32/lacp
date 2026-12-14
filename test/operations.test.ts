@@ -16,6 +16,7 @@ import * as Frames from "../src/agent/Frames.ts"
 import * as Operations from "../src/agent/Operations.ts"
 import { type Attachment, makeSession, type Session } from "../src/agent/Session.ts"
 import * as Turn from "../src/agent/Turn.ts"
+import * as TurnTrace from "../src/agent/TurnTrace.ts"
 import type { PermissionDecision, SessionEvent } from "../src/domain/Events.ts"
 import * as Bridge from "../src/mcp/Bridge.ts"
 import type { McpServerConfig } from "../src/mcp/Config.ts"
@@ -164,6 +165,7 @@ const setup = Effect.gen(function*() {
     phase: Turn.Phase.Running(),
     error: Option.none(),
     began: 0,
+    trace: yield* TurnTrace.begin(session.id),
     streamed: false
   })
   session.foreground = "running"
@@ -345,7 +347,7 @@ describe("operations by request id", () => {
       const second = yield* ask("perm-2", "tool-2")
       yield* hold("kept")
 
-      yield* Frames.completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() })
+      yield* Frames.completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() }, "cancel")
       assert.isTrue(first.cancelled)
       assert.isTrue(second.cancelled)
       assert.strictEqual(session.approvals, 0)

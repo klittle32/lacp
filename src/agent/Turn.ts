@@ -8,6 +8,7 @@
 import { Data, type Deferred, type Option } from "effect"
 import type { ErrorInfo, StopReason } from "../domain/Events.ts"
 import type { TurnFinished } from "../letta/Protocol.ts"
+import type { TurnTrace } from "./TurnTrace.ts"
 
 export interface TurnResult {
   readonly stopReason: StopReason
@@ -44,8 +45,10 @@ export interface Turn {
   phase: Phase
   /** An error Letta reported in the turn's stream, for its end. */
   error: Option.Option<string>
-  /** When the turn began, in epoch milliseconds; its log reports times from here. */
+  /** When the turn's prompt arrived, in epoch milliseconds; its log reports times from here. */
   readonly began: number
+  /** The turn's diagnostics (see `TurnTrace.ts`), closed when the turn ends. */
+  readonly trace: TurnTrace
   /** Whether the turn has streamed output yet; its log reports the first. */
   streamed: boolean
 }

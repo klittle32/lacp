@@ -17,6 +17,7 @@ import type { AgentError } from "./Errors.ts"
 import * as Operations from "./Operations.ts"
 import type { SessionSettings, Target } from "./Settings.ts"
 import type * as Turn from "./Turn.ts"
+import * as TurnTrace from "./TurnTrace.ts"
 
 /** A session's runtime on one App Server connection (generation); replaced after a restart. */
 export interface Attachment {
@@ -303,5 +304,30 @@ export const makeSession = Effect.fnUntraced(function*(input: SessionInput) {
     mcp: input.mcp
   }
   yield* input.mcp.changes.pipe(Stream.runForEach(() => updateTools(session)), Effect.forkIn(input.scope))
+  // A turn still open when the scope closes (lacp is stopping) has no end to report to the
+  // client. Its diagnostics are closed all the same, and the log says where it was.
+  yield* Scope.addFinalizer(
+    input.scope,
+    Effect.suspend(() =>
+      Option.match(session.turn, {
+        onNone: () => Effect.void,
+        onSome: (turn) =>
+          TurnTrace.end(turn.trace, { outcome: "abandoned", endedBy: "session_closed", runs: turn.runs }).pipe(
+            Effect.flatMap(Option.match({
+              onNone: () => Effect.void,
+              onSome: (summary) =>
+                Effect.logInfo("The turn was still open when its session closed").pipe(
+                  Effect.annotateLogs({
+                    session: session.id,
+                    turn: turn.clientMessageId,
+                    elapsed: TurnTrace.elapsed(summary),
+                    ...TurnTrace.annotations(summary)
+                  })
+                )
+            }))
+          )
+      })
+    )
+  )
   return session
 })

@@ -9,6 +9,7 @@
  */
 import {
   Array as Arr,
+  Clock,
   Context,
   Deferred,
   Duration,
@@ -102,6 +103,52 @@ const BACKEND_ARGS: Record<AuthMode, ReadonlyArray<string>> = {
   "api-key": ["--backend", "cloud"],
   local: ["--backend", "local"]
 }
+
+/** What a call that got no response in time fails with. */
+const CALL_TIMED_OUT = "Letta did not respond in time"
+
+/** Why a call failed, in one word for its span and its log line. */
+const failureReason = (error: LettaRequestFailed | LettaDisconnected) =>
+  error._tag === "LettaDisconnected" ? "disconnected" : error.message === CALL_TIMED_OUT ? "timeout" : "failed"
+
+/**
+ * A connection whose calls are observed: each `call` runs in a
+ * `LettaAppServer.call` span that carries the command's type and its outcome,
+ * and its end is logged at debug with how long it took. Only the command's
+ * type is used, never its payload.
+ */
+export const observed = (connection: LettaConnection): LettaConnection => ({
+  ...connection,
+  call: (make, response, options) =>
+    Effect.suspend(() => {
+      // The command is built inside `call`, with its request id; its type is known from then on.
+      const sent = { type: "unknown" }
+      return Effect.flatMap(Clock.currentTimeMillis, (began) =>
+        connection.call(
+          (requestId) => {
+            const command = make(requestId)
+            sent.type = command.type
+            return command
+          },
+          response,
+          options
+        ).pipe(
+          Effect.onExit((exit) =>
+            Effect.gen(function*() {
+              const took = (yield* Clock.currentTimeMillis) - began
+              const outcome = Exit.isSuccess(exit)
+                ? "ok"
+                : Option.match(Exit.findErrorOption(exit), { onNone: () => "interrupted", onSome: failureReason })
+              yield* Effect.annotateCurrentSpan({ command: sent.type, outcome })
+              yield* Effect.logDebug(`Letta ${sent.type} call: ${outcome}`).pipe(
+                Effect.annotateLogs({ command: sent.type, outcome, took: Duration.format(Duration.millis(took)) })
+              )
+            })
+          ),
+          Effect.withSpan("LettaAppServer.call", { kind: "client" })
+        ))
+    })
+})
 
 const LISTEN_PATTERN = /WebSocket:\s+(wss?:\/\/\S+)/
 const DEFAULT_CALL_TIMEOUT = Duration.seconds(60)
@@ -318,7 +365,7 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
               duration: options?.timeout ?? DEFAULT_CALL_TIMEOUT,
               orElse: () =>
                 Effect.fail(
-                  new LettaRequestFailed({ command: command.type, message: "Letta did not respond in time" })
+                  new LettaRequestFailed({ command: command.type, message: CALL_TIMED_OUT })
                 )
             })
           )
@@ -354,7 +401,7 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
           `Connected to Letta Code ${info.letta_code_version} App Server (backend: ${info.backend}, protocol ${info.protocol_version})`
         )
 
-        return {
+        return observed({
           generation,
           info,
           call,
@@ -362,7 +409,7 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
           subscribe: PubSub.subscribe(frames),
           isAlive: pending.isClosed.pipe(Effect.map((closed) => !closed)),
           closed: pending.closed
-        } satisfies LettaConnection
+        })
       })
 
       interface Live {
@@ -472,7 +519,7 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
     Layer.succeed(
       LettaAppServer,
       LettaAppServer.of({
-        connection: Effect.succeed(connection),
+        connection: Effect.succeed(observed(connection)),
         warmup: Effect.void,
         cli,
         runtime: Effect.succeedSome("node"),

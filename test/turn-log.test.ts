@@ -55,11 +55,12 @@ describe("turn log", () => {
 
         const turn = steps(lines, sessionId)
         assert.deepStrictEqual(Arr.map(turn, (line) => line.message), [
+          "Sending the prompt to Letta",
           "Letta accepted the prompt",
           "First output from Letta",
           "The turn ended: end_turn"
         ])
-        assert.deepStrictEqual(Arr.map(turn, (line) => line.level), ["Debug", "Debug", "Info"])
+        assert.deepStrictEqual(Arr.map(turn, (line) => line.level), ["Debug", "Debug", "Debug", "Info"])
         assert.strictEqual(new Set(Arr.map(turn, (line) => line.annotations["turn"])).size, 1)
         assert.isTrue(Arr.every(turn, (line) => typeof line.annotations["elapsed"] === "string"))
         assert.isFalse(Arr.some(lines, (line) => Str.includes(line.message, "secret plan")))

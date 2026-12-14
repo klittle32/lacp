@@ -34,6 +34,7 @@ src/
 │   ├── Operations.ts     a session's in-flight MCP tool calls and approval requests, by Letta's `request_id`, and question forms, by tool call id
 │   ├── Runtime.ts        `runtime_start` for a conversation: lacp's client info and flags, frames subscribed first
 │   ├── Turn.ts           a turn's phase (Submitted, Queued, Running, Held) and its transitions
+│   ├── TurnTrace.ts      a prompt's diagnostics: its steps, its waits, its summary, its `Agent.turn` span
 │   ├── AgentResolver.ts  which Letta agent a session uses: configured, the host's last one, or a new one
 │   ├── Settings.ts       a session's model, effort and mode: config options and applying changes (a service)
 │   ├── SessionIds.ts     lacp's own ids for sessions created before their conversation, and each session's stored record
@@ -786,10 +787,34 @@ What each attempt after the first gets:
 
 A cancelled turn does not free its key: the prompt was inserted, so a retry returns its id and runs nothing.
 
-Each turn's steps are logged (`logTurn` in `Frames.ts`) with the session, the turn (the id of the prompt's user
-message) and the time since the turn began: accepted or queued, first output, approval waits and answers, held for
-background work, cancellation, and the end with its stop reason. The end is logged at info, the steps at debug.
-Prompts and tool input are never logged.
+### Turn diagnostics
+
+Every prompt has one `TurnTrace` (`agent/TurnTrace.ts`), from the moment it arrives (`insert` in `Agent.ts`) to
+its end. It records when each step happened (sent to Letta, acknowledged, started, first output), what the turn
+waited for and for how long, and what ended it. The README's
+["Reading a turn in the log"](../README.md#reading-a-turn-in-the-log) shows the output and lists the waits.
+
+- **Log.** Each step is logged at debug (`logTurn` in `Frames.ts`) with the session, the turn (the id of the
+  prompt's user message) and the time since the prompt arrived. The end is one line at info, with the turn's
+  summary as annotations (`TurnTrace.annotations`). This is the existing log: stderr and the optional log file.
+  The summary leaves out a kind of wait that took less than 10 ms in total (`SHORTEST_WAIT_SHOWN`). Letta Code
+  0.34.98 answers every prompt `disposition: "queued"` and starts it a millisecond or two later, so the step is
+  logged as `Letta queued the prompt` and `letta_queue` is on the summary only when the prompt did wait there.
+  One more debug line reports each App Server call: its command type, its outcome and how long it took.
+- **Spans.** `Agent.prompt` covers accepting the prompt and ends when the client has its answer. `Agent.turn`
+  starts inside it and ends with the turn, however long that takes, with the summary as attributes and the steps
+  as events. Every App Server call runs in a `LettaAppServer.call` span with the command's type and its outcome
+  (`observed` in `letta/AppServer.ts`). The turn's span keeps every wait, however short. No exporter is
+  installed: Effect's default tracer keeps the spans in memory only, and the tests read them with a tracer of
+  their own.
+
+A trace is closed exactly once, by `TurnTrace.end`, on every path: `completeTurn` for a turn that ended, `insert`
+for a prompt that failed or was withdrawn before it had one, and the session scope's finalizer for a turn still
+open when lacp stops (`abandoned`). Closing ends the span and every wait still open. What a trace keeps is
+bounded: a fixed set of steps, one total per kind of wait, the waits open right now, and at most eight run ids.
+
+Diagnostics hold times, counts, ids and tool names. Prompts, tool input and output and file contents are never
+logged or put on a span, and a turn's diagnostics hold no path either.
 
 A frame, stream delta or replayed history row that does not decode is dropped, and logged at debug once per type per session
 (`noteUnrecognized` in `Frames.ts`): `Dropped a Letta frame of the unrecognized type "…" (keys: …)`. The line names
@@ -892,3 +917,5 @@ Tool calls are presented with the MCP tool's title and its `readOnlyHint`, throu
 - `test/questions.test.ts` replays the frames of a real question (`test/fixtures/question-frames.json`, through
   `test/helpers/QuestionFrames.ts`) with a test's own questions filled in; `test/question-frames.test.ts` asserts
   what the capture itself shows.
+- `test/turn-diagnostics.test.ts` reads a turn's diagnostics as data (log annotations and spans) through
+  `test/helpers/Observed.ts`, which gives each test a logger and a tracer of its own.
