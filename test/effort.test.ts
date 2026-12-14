@@ -291,7 +291,13 @@ describe("effort", () => {
       const client = yield* startWith(
         Layer.succeed(
           LettaAppServer,
-          LettaAppServer.of({ connection: Ref.get(current), warmup: Effect.void, cli: fake.cli })
+          LettaAppServer.of({
+            connection: Ref.get(current),
+            warmup: Effect.void,
+            cli: fake.cli,
+            runtime: Effect.succeedSome("node"),
+            restart: Effect.void
+          })
         ),
         { config: { agentId: Option.some(Fake.AGENT_ID) }, host: { home: "/nonexistent-home", cwd: "/work" } }
       )

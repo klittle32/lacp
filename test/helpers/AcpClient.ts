@@ -25,6 +25,7 @@ import { FetchHttpClient } from "effect/http"
 import { AcpServer } from "../../src/agent/AcpServer.ts"
 import { Agent } from "../../src/agent/Agent.ts"
 import { AgentResolver } from "../../src/agent/AgentResolver.ts"
+import { AuthStatus } from "../../src/agent/AuthStatus.ts"
 import { AcpClient } from "../../src/agent/Client.ts"
 import { SessionIds } from "../../src/agent/SessionIds.ts"
 import { Settings } from "../../src/agent/Settings.ts"
@@ -100,10 +101,10 @@ export const allowOnce: PermissionPolicy = (params) => ({
 })
 
 /** Starts a full server (real AcpServer/Agent/peer) wired to `fake`, set up (as usual) with an agent to talk to. */
-export const start = (fake: FakeLetta, config: Partial<LacpConfigShape> = {}) =>
-  startWith(LettaAppServer.layerConnection(fake.connection, fake.cli), {
+export const start = (fake: FakeLetta, config: Partial<LacpConfigShape> = {}, host: Partial<HostShape> = {}) =>
+  startWith(LettaAppServer.layerConnection(fake.connection, fake.cli, fake.restart), {
     config: { agentId: Option.some(AGENT_ID), ...config },
-    host: { home: "/nonexistent-home", cwd: "/work" }
+    host: { home: "/nonexistent-home", cwd: "/work", ...host }
   })
 
 /** Starts a full server on any App Server layer. */
@@ -129,6 +130,7 @@ export const startWith = <E>(
       Layer.provide(AgentResolver.layer),
       Layer.provide(McpBridges.layer),
       Layer.provide(FetchHttpClient.layer),
+      Layer.provide(AuthStatus.layer),
       Layer.provide(appServer),
       Layer.provideMerge(AcpClient.layer),
       Layer.provide(JsonRpcPeer.layer),

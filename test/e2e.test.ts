@@ -15,18 +15,21 @@ import {
   Effect,
   FileSystem,
   Layer,
+  Logger,
   Option,
   Path,
   pipe,
   Predicate,
   PubSub,
+  Redacted,
+  References,
   Schedule,
   Schema,
   Stream,
   String as Str
 } from "effect"
 import { fileURLToPath } from "node:url"
-import { LacpConfig, type LettaRuntime } from "../src/Config.ts"
+import { LacpConfig, type LacpConfigShape, type LettaRuntime } from "../src/Config.ts"
 import { Host } from "../src/Host.ts"
 import { layerWebSocket, LettaAppServer, type LettaConnection } from "../src/letta/AppServer.ts"
 import { LettaExecutable } from "../src/letta/Executable.ts"
@@ -45,11 +48,19 @@ import {
   type TestClient,
   unanswered
 } from "./helpers/AcpClient.ts"
-import { type Backend, bunAvailable, createAgent, serveScriptedModel, setContextWindow } from "./helpers/E2eProcess.ts"
+import {
+  type Backend,
+  bunAvailable,
+  createAgent,
+  serveFixture,
+  serveScriptedModel,
+  setContextWindow
+} from "./helpers/E2eProcess.ts"
 import { wav } from "./helpers/Media.ts"
 
 const mcpFixture = fileURLToPath(new URL("./fixtures/mcp-server.mjs", import.meta.url))
 const scriptedModel = fileURLToPath(new URL("./fixtures/scripted-model.mjs", import.meta.url))
+const refusingLetta = fileURLToPath(new URL("./fixtures/refusing-letta.mjs", import.meta.url))
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))
 
@@ -1036,6 +1047,211 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
 
   // `session/fork`, on Letta Code 0.34.98 with its local backend. Letta copies the conversation
   // (`conversation_fork`); lacp gives the copy a session id and a record of its own.
+  describe("authentication status", () => {
+    // No account, no login and nobody's API key: every credential here is made up, and a made-up
+    // one is only ever sent to the refusing server on this machine.
+    const FAKE_KEY = "sk-let-FAKE-lacp-e2e-not-a-real-key"
+    const FAKE_AGENT = "agent-11111111-2222-4333-8444-555555555555"
+    const KEY_ACCOUNT = { label: "Letta API key", description: "LETTA_API_KEY from the environment", active: true }
+    const LOGIN_ACCOUNT = {
+      label: "Letta login",
+      description: "Stored by `letta setup` in ~/.letta/settings.json",
+      active: true
+    }
+
+    /**
+     * A fresh host with no Letta login. `LETTA_SKIP_KEYCHAIN_CHECK` keeps Letta Code (and lacp) off
+     * the system keychain, which belongs to the real user and is not part of the throwaway home.
+     */
+    const makeAuthHost = (extra: Record<string, string> = {}) =>
+      Effect.gen(function*() {
+        const home = yield* tempDirectory("lacp-e2e-home-")
+        const cwd = yield* tempDirectory("lacp-e2e-project-")
+        const env = {
+          PATH: yield* Config.String("PATH").pipe(Config.withDefault("")),
+          HOME: home,
+          DISABLE_AUTOUPDATER: "1",
+          LETTA_CODE_TELEM: "0",
+          DO_NOT_TRACK: "1",
+          LETTA_SKIP_KEYCHAIN_CHECK: "1",
+          ...extra
+        }
+        return { home, cwd, env }
+      })
+
+    const serveAuth = (
+      host: Effect.Success<ReturnType<typeof makeAuthHost>>,
+      config: Partial<LacpConfigShape>
+    ) =>
+      startWith(realLetta, {
+        config: {
+          agentId: Option.some(FAKE_AGENT),
+          lettaPath: Option.fromUndefinedOr(letta),
+          lettaRuntime: "node",
+          ...config
+        },
+        host: { cwd: host.cwd, home: host.home, env: host.env, execPath: process.execPath, platform: process.platform }
+      })
+
+    const statusUpdates = (client: TestClient) =>
+      Effect.map(
+        client.agentNotifications,
+        (all) => pipe(all, Arr.filter((m) => m.method === "auth/status_update"), Arr.map((m) => m.params))
+      )
+
+    it.live(
+      "needs no login on the local backend, and a session changes nothing about that",
+      () =>
+        Effect.gen(function*() {
+          const { client, cwd } = yield* startReal()
+          const init = yield* client.request("initialize", initializeHybrid)
+          assert.deepStrictEqual(init.result.capabilities.auth, { status: {} })
+          assert.deepStrictEqual((yield* client.request("auth/status")).result, { state: "not_required" })
+          assert.isDefined((yield* client.request("session/new", { cwd })).result.sessionId)
+          assert.deepStrictEqual((yield* client.request("auth/status")).result, { state: "not_required" })
+          assert.deepStrictEqual(yield* statusUpdates(client), [])
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      180_000
+    )
+
+    it.live(
+      "auth host: the App Server says which backend the host's Letta Code settings chose",
+      () =>
+        Effect.gen(function*() {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
+          // Nothing saved: Letta Code defaults to Letta Cloud, and there is no login for it.
+          const cloud = yield* serveAuth(yield* makeAuthHost(), { auth: "host" })
+          yield* cloud.request("initialize", initializeHybrid)
+          assert.deepStrictEqual((yield* cloud.request("auth/status")).result, { state: "unauthenticated" })
+
+          // The local backend saved as the host's choice, as `letta setup` saves it.
+          const host = yield* makeAuthHost()
+          yield* fs.makeDirectory(path.join(host.home, ".letta"), { recursive: true })
+          yield* fs.writeFileString(
+            path.join(host.home, ".letta", "settings.json"),
+            yield* encodeJson({ preferredBackendMode: "local" })
+          )
+          const local = yield* serveAuth(host, { auth: "host" })
+          yield* local.request("initialize", initializeHybrid)
+          assert.deepStrictEqual((yield* local.request("auth/status")).result, { state: "not_required" })
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      180_000
+    )
+
+    it.live(
+      "Letta Cloud without a login is unauthenticated, and a sign-in made meanwhile is picked up and used",
+      () =>
+        Effect.gen(function*() {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
+          const refusing = yield* serveFixture(refusingLetta)
+          // No LETTA_BASE_URL: this is Letta Cloud with no credential at all, which Letta Code refuses
+          // itself before it sends anything.
+          const host = yield* makeAuthHost()
+          const client = yield* serveAuth(host, { auth: "cloud-oauth" })
+          const init = yield* client.request("initialize", {
+            ...initializeHybrid,
+            capabilities: { auth: { terminal: {} } }
+          })
+          assert.strictEqual(init.result.authMethods[0].methodId, "letta-setup")
+          assert.deepStrictEqual((yield* client.request("auth/status")).result, { state: "unauthenticated" })
+
+          const missing = yield* client.request("session/new", { cwd: host.cwd })
+          assert.strictEqual(missing.error?.code, -32000)
+          assert.include(missing.error?.message, "Missing LETTA_API_KEY")
+          assert.deepStrictEqual(yield* statusUpdates(client), [])
+
+          // A running App Server keeps the login it started with: the same request fails the same way
+          // after a credential appears, unless lacp starts Letta Code again. The credential stands in
+          // for a login: a made-up key, with the server it is for in the same file.
+          yield* fs.makeDirectory(path.join(host.home, ".letta"), { recursive: true })
+          yield* fs.writeFileString(
+            path.join(host.home, ".letta", "settings.json"),
+            yield* encodeJson({ env: { LETTA_API_KEY: FAKE_KEY, LETTA_BASE_URL: refusing } })
+          )
+          const refused = yield* client.request("session/new", { cwd: host.cwd })
+          assert.strictEqual(refused.error?.code, -32000)
+          // The new App Server read the file: the request reached the server the file names, which refused the key.
+          assert.include(refused.error?.message, "refused by the lacp test server")
+          assert.deepStrictEqual(yield* statusUpdates(client), [
+            { state: "authenticated", accounts: [LOGIN_ACCOUNT] },
+            { state: "unauthenticated", accounts: [LOGIN_ACCOUNT] }
+          ])
+          assert.deepStrictEqual((yield* client.request("auth/status")).result, {
+            state: "unauthenticated",
+            accounts: [LOGIN_ACCOUNT]
+          })
+
+          // Asked to sign out, lacp refuses, and the file is as it was.
+          assert.strictEqual((yield* client.request("auth/logout", {})).error?.code, -32603)
+          assert.include(yield* fs.readFileString(path.join(host.home, ".letta", "settings.json")), FAKE_KEY)
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      180_000
+    )
+
+    it.live(
+      "an API key from the environment: configured, refused by the server, and never in a frame or a log line",
+      () =>
+        Effect.gen(function*() {
+          const refusing = yield* serveFixture(refusingLetta)
+          const lines: Array<string> = []
+          const frames: Array<unknown> = []
+          const logged = Logger.layer([Logger.map(Logger.formatLogFmt, (line) => void lines.push(line))])
+          const apiKey = Option.some(Redacted.make(FAKE_KEY))
+
+          yield* Effect.gen(function*() {
+            const host = yield* makeAuthHost({ LETTA_BASE_URL: refusing })
+            const client = yield* serveAuth(host, { auth: "api-key", apiKey })
+            const call = (method: string, params?: unknown) =>
+              Effect.tap(client.request(method, params), (reply) => Effect.sync(() => void frames.push(reply)))
+            const init = yield* call("initialize", initializeHybrid)
+            assert.deepStrictEqual(init.result.authMethods, [])
+            assert.deepStrictEqual((yield* call("auth/status")).result, {
+              state: "authenticated",
+              accounts: [KEY_ACCOUNT]
+            })
+            const refused = yield* call("session/new", { cwd: host.cwd })
+            assert.strictEqual(refused.error?.code, -32000)
+            assert.include(refused.error?.message, "401")
+            assert.deepStrictEqual(yield* statusUpdates(client), [{
+              state: "unauthenticated",
+              accounts: [KEY_ACCOUNT]
+            }])
+            yield* call("session/list", {})
+            frames.push(...(yield* client.agentNotifications))
+
+            // A server that cannot be reached says nothing about the key: no `-32000`, and no update.
+            const unreachable = yield* makeAuthHost({ LETTA_BASE_URL: "http://127.0.0.1:9" })
+            const offline = yield* serveAuth(unreachable, { auth: "api-key", apiKey })
+            yield* offline.request("initialize", initializeHybrid)
+            yield* offline.request("auth/status")
+            const failed = yield* offline.request("session/new", { cwd: unreachable.cwd })
+            assert.strictEqual(failed.error?.code, -32603)
+            assert.deepStrictEqual(yield* statusUpdates(offline), [])
+            assert.strictEqual((yield* offline.request("auth/status")).result.state, "authenticated")
+            frames.push(failed)
+
+            // The same server with no key at all: only that server knows whether it wants one.
+            const keyless = yield* serveAuth(unreachable, { auth: "cloud-oauth" })
+            yield* keyless.request("initialize", initializeHybrid)
+            assert.deepStrictEqual((yield* keyless.request("auth/status")).result, { state: "unknown" })
+          }).pipe(Effect.provide(logged), Effect.provideService(References.MinimumLogLevel, "All"))
+
+          const all = `${yield* encodeJson(frames)}\n${Arr.join(lines, "\n")}`
+          // The check reads what it claims to: lacp's log, Letta Code's own output, and every frame to and from it.
+          assert.include(all, "Starting Letta Code App Server")
+          assert.include(all, "[letta]")
+          assert.include(all, "letta ->")
+          assert.include(all, "letta <-")
+          assert.include(all, "auth/status_update")
+          assert.isFalse(Str.includes(all, FAKE_KEY))
+          assert.isFalse(Str.includes(all, "sk-let-"))
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      180_000
+    )
+  })
+
   describe("session/fork", () => {
     const record = (host: E2eHost, sessionId: string) =>
       Effect.gen(function*() {

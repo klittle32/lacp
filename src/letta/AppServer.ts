@@ -117,6 +117,17 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
    * connects to an App Server it did not start.
    */
   cli(args: ReadonlyArray<string>): Effect.Effect<string, LettaRequestFailed>
+  /**
+   * What runs the Letta Code lacp starts (see {@link LettaInstall}). None when
+   * lacp connects to an App Server it did not start, or finds no Letta Code.
+   */
+  readonly runtime: Effect.Effect<Option.Option<LettaInstall["runtime"]>>
+  /**
+   * Ends the live connection, and the App Server lacp started for it. The next
+   * use starts a new one, which reads the host's Letta settings and login
+   * again: a running App Server keeps the ones it started with.
+   */
+  readonly restart: Effect.Effect<void>
 }>()("lacp/letta/LettaAppServer") {
   static readonly layer = Layer.effect(
     LettaAppServer,
@@ -432,19 +443,41 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
           )
       )
 
-      return LettaAppServer.of({ connection, warmup, cli })
+      const runtime = Option.isSome(config.appServerUrl)
+        ? Effect.succeedNone
+        : executable.resolve.pipe(Effect.map((install) => install.runtime), Effect.option)
+
+      const restart = SynchronizedRef.updateEffect(
+        state,
+        Effect.fnUntraced(function*({ live, generation }) {
+          if (Option.isSome(live)) {
+            yield* Effect.logInfo("Restarting the Letta Code App Server")
+            yield* Scope.close(live.value.scope, Exit.void)
+          }
+          return { live: Option.none<Live>(), generation }
+        })
+      )
+
+      return LettaAppServer.of({ connection, warmup, cli, runtime, restart })
     })
   )
 
-  /** A server backed by an already-established connection (for tests). */
+  /** A server backed by an already-established connection (for tests): Letta Code under Node, never restarted. */
   static readonly layerConnection = (
     connection: LettaConnection,
     cli: (args: ReadonlyArray<string>) => Effect.Effect<string, LettaRequestFailed> = (args) =>
-      Effect.fail(new LettaRequestFailed({ command: `letta ${Arr.join(args, " ")}`, message: "not available" }))
+      Effect.fail(new LettaRequestFailed({ command: `letta ${Arr.join(args, " ")}`, message: "not available" })),
+    restart: Effect.Effect<void> = Effect.void
   ) =>
     Layer.succeed(
       LettaAppServer,
-      LettaAppServer.of({ connection: Effect.succeed(connection), warmup: Effect.void, cli })
+      LettaAppServer.of({
+        connection: Effect.succeed(connection),
+        warmup: Effect.void,
+        cli,
+        runtime: Effect.succeedSome("node"),
+        restart
+      })
     )
 }
 

@@ -150,6 +150,12 @@ T3 Nightly finishes the turn from that update. Set `LACP_ECHO_PROMPTS=false` to 
 Run `lacp` as the agent command with the environment above. Clients that support terminal authentication are
 offered a **Sign in to Letta** method, which runs `lacp setup` (that is, your `letta setup`) in a terminal.
 
+ACP v2 clients can ask whether you need to sign in (`auth/status`). `lacp` answers from what it can read: the
+backend in use, whether `LETTA_API_KEY` or a stored Letta login is there, and whether Letta refused the last
+session request. It does not test the credential, so an expired login shows as signed in until Letta refuses a
+session. `lacp` never signs you out: `auth/logout` is answered with an error, because the login is Letta Code's
+and all your Letta Code sessions share it. To sign out, run `letta` and use `/logout`.
+
 ## How it works
 
 ```

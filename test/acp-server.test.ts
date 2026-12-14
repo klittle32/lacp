@@ -25,6 +25,7 @@ describe("initialize", () => {
       assert.strictEqual(reply.result.protocolVersion, 2)
       assert.strictEqual(reply.result.info.name, "lacp")
       assert.deepStrictEqual(reply.result.capabilities, {
+        auth: { status: {} },
         session: {
           prompt: { image: {}, embeddedContext: {} },
           mcp: { stdio: {}, http: {} },

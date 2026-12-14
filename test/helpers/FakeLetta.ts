@@ -16,6 +16,10 @@ export interface FakeLetta {
   readonly connection: LettaConnection
   /** Stands in for `letta <args>` (`model list` and `model set`). */
   readonly cli: (args: ReadonlyArray<string>) => Effect.Effect<string, LettaRequestFailed>
+  /** Stands in for restarting the App Server: counted, and the connection stays as it is. */
+  readonly restart: Effect.Effect<void>
+  /** How many times the App Server was restarted. */
+  readonly restarts: Ref.Ref<number>
   /** Every `letta` subcommand run, in order. */
   readonly cliCalls: Ref.Ref<ReadonlyArray<ReadonlyArray<string>>>
   /** Every command sent or called, in order. */
@@ -24,6 +28,8 @@ export interface FakeLetta {
   emit(frame: Record<string, unknown>): Effect.Effect<void>
   /** Overrides the response to a command type. */
   on(type: Command["type"], handler: Handler): Effect.Effect<void>
+  /** Answers a command type as usual again. */
+  off(type: Command["type"]): Effect.Effect<void>
   /**
    * Holds commands of `type` back until the gate opens, then answers them as
    * usual. `entered` completes once one has arrived.
@@ -188,6 +194,7 @@ export const make = Effect.gen(function*() {
   const settings = new Map<string, Record<string, unknown>>()
   const settingsOf = (id: string) => settings.get(id) ?? { reasoning_effort: "medium", context_window_limit: 200_000 }
   const cliCalls = yield* Ref.make<ReadonlyArray<ReadonlyArray<string>>>([])
+  const restarts = yield* Ref.make(0)
   /** Stored messages per conversation, oldest first, for the conversations a test gave some. */
   const rows = new Map<string, ReadonlyArray<Record<string, unknown>>>()
   const forks = new Array<Fork>()
@@ -380,10 +387,13 @@ export const make = Effect.gen(function*() {
   const fake: FakeLetta = {
     connection,
     cli,
+    restart: Ref.update(restarts, Number.increment),
+    restarts,
     cliCalls,
     commands,
     emit,
     on: (type, handler) => Effect.sync(() => handlers.set(type, handler)),
+    off: (type) => Effect.sync(() => void handlers.delete(type)),
     gate: (type) =>
       Effect.gen(function*() {
         const entered = yield* Deferred.make<void>()

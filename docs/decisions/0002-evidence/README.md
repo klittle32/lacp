@@ -8,5 +8,8 @@ subject, each written on 2026-12-13 with file and line for its claims and a list
 - `zed.md`: Zed at `3c13985`, ACP SDK 5.8.0.
 - `v1-clients.md`: Zed's default path, CodeCompanion.nvim, agent-shell, marimo, and the v1 schema.
 
-These are readings, not test results: each says nothing was run. The one run is the T3 Code smoke test recorded
+`auth-status.md` is later (2026-12-14, for #22) and differs: it marks each claim as run against Letta Code 0.34.98
+or read in its source.
+
+The four above are readings, not test results: each says nothing was run. The one run is the T3 Code smoke test recorded
 in the assessment. They are a snapshot and are not kept up to date.

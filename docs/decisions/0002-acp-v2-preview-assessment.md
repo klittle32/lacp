@@ -640,6 +640,25 @@ Code today, so the `audio` prompt capability stays off.
 - **Not run:** Letta Cloud, a real provider, Zed. Revisit when Letta Code forwards audio: the patched run
   above is the check to repeat.
 
+Done on 2026-12-14 for #22 (the tables above describe lacp before it), against Letta Code 0.34.98 on throwaway
+homes, with no Letta account. The research, marked run or read, is in
+[`0002-evidence/auth-status.md`](0002-evidence/auth-status.md).
+
+- **`auth.status` is advertised and `auth/status` is served** on v2. The state comes from the backend the App
+  Server reports, from whether Letta refused or started the last session request, and from which credential
+  Letta Code would use (`LETTA_API_KEY`, or a stored login's presence). lacp reads and never tests a credential:
+  `authenticated` means configured, as the schema defines it.
+- **`auth/status_update` is sent only to a client that has asked**, and only on what lacp learns: a session
+  request Letta refuses with `-32000`, one that starts after that, a sign-in found at the next session request
+  or reported by `auth/login`, and a slow App Server's answer. A network or server failure changes nothing.
+- **`auth/login` after a refusal starts the App Server again.** Run on Letta Code under Node: a running App
+  Server keeps the login it started with, so a sign-in changed nothing until then.
+- **`auth/logout` is refused** (`-32603`, `data.signedOut: false`) in place of `{}`. lacp signs nobody out: the
+  login is Letta Code's and every Letta Code session on the machine shares it.
+- **Not verified:** everything that needs a real Letta Cloud login (a stored login on a real host, an expired or
+  revoked token, the keychain under Bun), a turn that fails for a credential, and Zed and T3 Code against this.
+- v1 is as it was.
+
 ## Not determined
 
 - Whether Letta's cloud backend returns `otid` on stored rows, and what its assistant ids look like.

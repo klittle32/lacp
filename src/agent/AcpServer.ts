@@ -11,7 +11,7 @@
  * one. A client that asks for v2 but sends a v1-shaped request is answered as
  * v1, which keeps hybrid clients working.
  */
-import { Array as Arr, Context, Effect, Layer, Match, Option, Path, Ref, Result, Schema } from "effect"
+import { Array as Arr, Context, Effect, Layer, Match, Option, Path, Ref, Result, Schema, SynchronizedRef } from "effect"
 import * as Mcp from "../acp/Mcp.ts"
 import * as ProjectV1 from "../acp/ProjectV1.ts"
 import * as ProjectV2 from "../acp/ProjectV2.ts"
@@ -25,6 +25,7 @@ import * as Method from "../jsonrpc/Method.ts"
 import { JsonRpcPeer } from "../jsonrpc/Peer.ts"
 import { AGENT_NAME, AGENT_TITLE, VERSION } from "../Version.ts"
 import { Agent, type SessionSummary } from "./Agent.ts"
+import { AuthStatus, type AuthStatusReport } from "./AuthStatus.ts"
 import { AcpClient } from "./Client.ts"
 import type { AgentError } from "./Errors.ts"
 import * as Features from "./Features.ts"
@@ -35,6 +36,10 @@ import * as Workspace from "./Workspace.ts"
 const SETUP_METHOD_ID = "letta-setup"
 const SETUP_NAME = "Sign in to Letta"
 const SETUP_DESCRIPTION = "Runs `letta setup` in a terminal to sign in to Letta (once per machine)."
+
+/** Why `auth/logout` is refused. */
+const LOGOUT_REFUSED = "lacp did not sign you out. The Letta login belongs to Letta Code on this machine and every "
+  + "Letta Code session shares it. To sign out, run `letta` and use /logout."
 
 const agentInfo = { name: AGENT_NAME, title: AGENT_TITLE, version: VERSION }
 
@@ -98,6 +103,7 @@ export class AcpServer extends Context.Service<AcpServer, {
       const client = yield* AcpClient
       const agent = yield* Agent
       const config = yield* LacpConfig
+      const auth = yield* AuthStatus
       const path = yield* Path.Path
       const surface = yield* Ref.make(Option.none<Method.Dispatcher>())
 
@@ -110,13 +116,16 @@ export class AcpServer extends Context.Service<AcpServer, {
       const authenticate = ({ methodId }: { readonly methodId: string }) =>
         methodId === SETUP_METHOD_ID ? Effect.succeed({}) : Effect.fail(RpcError.invalidParams({ methodId }))
 
-      /** `additionalDirectories` says whether a session's roots are reported: v2 advertises them, v1 does not. */
+      /**
+       * `additionalDirectories` says whether a session's roots are reported: v2 advertises them, v1 does not.
+       * `run` maps the core's failures, and on v2 also notes what they say about the login.
+       */
       const listSessions =
-        (additionalDirectories: boolean) =>
+        (additionalDirectories: boolean, run: typeof rpc) =>
         (
           params: { readonly cwd?: string | null | undefined; readonly cursor?: string | null | undefined }
         ) =>
-          rpc(
+          run(
             agent.listSessions({ cwd: Option.fromNullishOr(params.cwd), cursor: Option.fromNullishOr(params.cursor) })
           )
             .pipe(Effect.map((r) => ({
@@ -191,7 +200,7 @@ export class AcpServer extends Context.Service<AcpServer, {
             ))
         ]),
         Features.advertised((c) => ({ ...c, sessionCapabilities: { ...c.sessionCapabilities, list: {} } }), [
-          Method.handle(V1.ListSessions, listSessions(false))
+          Method.handle(V1.ListSessions, listSessions(false, rpc))
         ]),
         Features.advertised((c) => ({ ...c, sessionCapabilities: { ...c.sessionCapabilities, resume: {} } }), [
           Method.handle(V1.ResumeSession, loadV1(false))
@@ -241,6 +250,47 @@ export class AcpServer extends Context.Service<AcpServer, {
           onSuccess: (roots) => Effect.succeed(roots)
         })
 
+      // Authentication status (v2 only). It is the whole connection's, and lacp only reads it:
+      // the login belongs to the host's Letta Code (see AuthStatus.ts).
+
+      /** The last status this client was sent. None until it asks: a client that never asks is sent no update. */
+      const authSent = yield* SynchronizedRef.make(Option.none<V2.AuthStatusSnapshot>())
+      const sameAuthStatus = Schema.toEquivalence(V2.AuthStatusSnapshot)
+
+      const authSnapshot = (status: AuthStatusReport): V2.AuthStatusSnapshot => ({
+        state: status.state,
+        ...(status.accounts.length > 0 ? { accounts: status.accounts } : {})
+      })
+
+      /** `auth/status_update`, when the status differs from the last one sent. */
+      const sendAuthUpdate = (status: AuthStatusReport) =>
+        SynchronizedRef.updateEffect(authSent, (last) => {
+          const next = authSnapshot(status)
+          return Option.isNone(last) || sameAuthStatus(last.value, next)
+            ? Effect.succeed(last)
+            : peer.notify(V2.AuthStatusUpdate, next).pipe(Effect.as(Option.some(next)))
+        })
+
+      /** `auth/status`. From the first one on, lacp follows the status for this client. */
+      const authStatus = auth.listen(sendAuthUpdate).pipe(
+        Effect.andThen(SynchronizedRef.modifyEffect(
+          authSent,
+          () => Effect.map(auth.current, (status) => [authSnapshot(status), Option.some(authSnapshot(status))] as const)
+        ))
+      )
+
+      /** {@link rpc} for a v2 request that needs Letta: a refusal for want of a credential is noted. */
+      const observed = <A>(effect: Effect.Effect<A, AgentError>) =>
+        auth.settle.pipe(
+          Effect.andThen(effect),
+          Effect.tapError((error) => error._tag === "AgentUnavailable" && error.auth ? auth.refused : Effect.void),
+          Effect.mapError(toRpcError)
+        )
+
+      /** {@link observed} for a request that starts a session, which Letta does only with a credential it accepts. */
+      const started = <A>(effect: Effect.Effect<A, AgentError>) =>
+        observed(effect).pipe(Effect.tap(() => auth.accepted))
+
       /** The v2 surface for one client: its profile says whether it shows one session's options for all models. */
       const v2 = (profile: ClientProfile) => {
         const everyModel = profile.quirks.everyModelOptions
@@ -275,7 +325,7 @@ export class AcpServer extends Context.Service<AcpServer, {
               (params) =>
                 Effect.all([Mcp.fromWire(2, params.mcpServers), rootsOf(params.additionalDirectories)]).pipe(
                   Effect.flatMap(([mcpServers, roots]) =>
-                    rpc(agent.newSession({ cwd: params.cwd, roots, mcpServers }))
+                    started(agent.newSession({ cwd: params.cwd, roots, mcpServers }))
                   ),
                   Effect.map((setup) => ({
                     sessionId: setup.sessionId,
@@ -291,7 +341,7 @@ export class AcpServer extends Context.Service<AcpServer, {
               }
               return Effect.all([Mcp.fromWire(2, params.mcpServers), rootsOf(params.additionalDirectories)]).pipe(
                 Effect.flatMap(([mcpServers, roots]) =>
-                  rpc(agent.loadSession({
+                  started(agent.loadSession({
                     sessionId: params.sessionId,
                     cwd: params.cwd,
                     roots,
@@ -328,7 +378,7 @@ export class AcpServer extends Context.Service<AcpServer, {
                 rootsOf(params.additionalDirectories)
               ]).pipe(
                 Effect.flatMap(([mcpServers, roots]) =>
-                  rpc(agent.forkSession({ sessionId: params.sessionId, cwd: params.cwd, roots, mcpServers }))
+                  started(agent.forkSession({ sessionId: params.sessionId, cwd: params.cwd, roots, mcpServers }))
                 ),
                 Effect.map((setup) => ({
                   sessionId: setup.sessionId,
@@ -338,16 +388,22 @@ export class AcpServer extends Context.Service<AcpServer, {
               )
             })
           ]),
+          // Read-only: which credential Letta Code would use and what Letta last said about it.
+          // Answering never asks Letta to check the credential, and is never `-32000`.
+          Features.advertised((c) => ({ ...c, auth: { ...c.auth, status: {} } }), [
+            Method.handle(V2.AuthStatus, () => authStatus)
+          ]),
           Features.baseline([
-            Method.handle(V2.Login, authenticate),
-            Method.handle(
-              V2.Logout,
-              () =>
-                Effect.logInfo("auth/logout: sign out with Letta Code itself (`letta setup`); nothing to do here").pipe(
-                  Effect.as({})
-                )
-            ),
-            Method.handle(V2.ListSessions, listSessions(true)),
+            // The client ran `lacp setup` in its terminal and says it is done. lacp looks again.
+            Method.handle(V2.Login, (params) => authenticate(params).pipe(Effect.tap(() => auth.signedIn))),
+            // Refused, not answered: lacp signs nobody out. The login is Letta Code's own and every
+            // other Letta Code session on the machine uses it, so `{}` would report a sign-out
+            // that did not happen.
+            Method.handle(V2.Logout, () =>
+              Effect.logInfo("auth/logout refused: lacp does not sign out of Letta").pipe(
+                Effect.andThen(Effect.fail(RpcError.internal(LOGOUT_REFUSED, { signedOut: false })))
+              )),
+            Method.handle(V2.ListSessions, listSessions(true, observed)),
             Method.handle(V2.CloseSession, closeSession),
             Method.handle(
               V2.SetSessionConfigOption,

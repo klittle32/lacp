@@ -80,7 +80,7 @@ export const AgentCapabilities = Schema.Struct({
     additionalDirectories: Marker,
     _meta: Meta
   })),
-  auth: Marker,
+  auth: optNull(Schema.Struct({ status: Marker, _meta: Meta })),
   _meta: Meta
 })
 export type AgentCapabilities = typeof AgentCapabilities.Type
@@ -116,6 +116,31 @@ export const Initialize = request("initialize", InitializeRequest, InitializeRes
 
 export const Login = request("auth/login", Schema.Struct({ methodId: Schema.String, _meta: Meta }), EmptyResponse)
 export const Logout = request("auth/logout", Schema.Struct({ _meta: Meta }), EmptyResponse)
+
+/** Whether the user needs to sign in before a session can start. */
+export const AuthState = Schema.Literals(["authenticated", "unauthenticated", "not_required", "unknown"])
+
+/** A credential the agent has configured. Display only: no field may hold a secret. */
+export const AuthAccount = Schema.Struct({
+  label: Schema.String,
+  description: optNull(Schema.String),
+  active: optNull(Schema.Boolean),
+  name: optNull(Schema.String),
+  email: optNull(Schema.String),
+  organization: optNull(Schema.String),
+  _meta: Meta
+})
+
+/** The whole authentication status: the `auth/status` response, and each `auth/status_update`. */
+export const AuthStatusSnapshot = Schema.Struct({
+  state: AuthState,
+  accounts: opt(Schema.Array(AuthAccount)),
+  _meta: Meta
+})
+export type AuthStatusSnapshot = typeof AuthStatusSnapshot.Type
+
+export const AuthStatus = request("auth/status", Schema.Struct({ _meta: Meta }), AuthStatusSnapshot)
+export const AuthStatusUpdate = notification("auth/status_update", AuthStatusSnapshot)
 
 // ---------------------------------------------------------------------------
 // Sessions

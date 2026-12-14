@@ -19,6 +19,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { AcpServer } from "./agent/AcpServer.ts"
 import { Agent } from "./agent/Agent.ts"
 import { AgentResolver } from "./agent/AgentResolver.ts"
+import { AuthStatus } from "./agent/AuthStatus.ts"
 import { AcpClient } from "./agent/Client.ts"
 import { SessionIds } from "./agent/SessionIds.ts"
 import { Settings } from "./agent/Settings.ts"
@@ -174,6 +175,7 @@ const ServerLayer = AcpServer.layer.pipe(
   Layer.provide(AgentResolver.layer),
   Layer.provide(McpBridges.layer),
   Layer.provide(FetchHttpClient.layer),
+  Layer.provide(AuthStatus.layer),
   Layer.provide(LettaAppServer.layer),
   Layer.provide(LettaExecutable.layer),
   Layer.provide(layerWebSocket),

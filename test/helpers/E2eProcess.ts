@@ -17,19 +17,22 @@ export const bunAvailable = spawnSync("bun", ["--version"]).status === 0
 /** Letta's offline deterministic backend, or a model endpoint on the local backend. */
 export type Backend = { readonly _tag: "Deterministic" } | { readonly _tag: "Model"; readonly lmStudioUrl: string }
 
-/** Serves the scripted model and returns its base URL. */
-export const serveScriptedModel = (script: string) =>
+/** Runs a fixture that serves HTTP on a free port and prints the port, and returns its origin. */
+export const serveFixture = (script: string) =>
   Effect.acquireRelease(
     Effect.callback<{ readonly url: string; readonly kill: () => void }>((resume) => {
       const child = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "inherit"] })
       child.stdout.once(
         "data",
         (port) =>
-          resume(Effect.succeed({ url: `http://127.0.0.1:${Str.trim(String(port))}/v1`, kill: () => child.kill() }))
+          resume(Effect.succeed({ url: `http://127.0.0.1:${Str.trim(String(port))}`, kill: () => child.kill() }))
       )
     }),
-    (model) => Effect.sync(model.kill)
-  ).pipe(Effect.map((model) => model.url))
+    (served) => Effect.sync(served.kill)
+  ).pipe(Effect.map((served) => served.url))
+
+/** Serves the scripted model and returns its base URL. */
+export const serveScriptedModel = (script: string) => Effect.map(serveFixture(script), (origin) => `${origin}/v1`)
 
 /** Makes an agent with `letta` itself, as a user would: lacp never creates them. */
 export const createAgent = (letta: string | undefined, env: Record<string, string>, cwd: string, backend: Backend) => {

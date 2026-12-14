@@ -39,6 +39,7 @@ src/
 │   ├── SessionIds.ts     lacp's own ids for sessions created before their conversation, and each session's stored record
 │   ├── Workspace.ts      a session's additional workspace roots: validation, what the agent is told of them, and when
 │   ├── Errors.ts         the core's errors, mapped onto JSON-RPC errors by AcpServer
+│   ├── AuthStatus.ts     whether the user needs to sign in to Letta: read from the backend, the host's credential and what Letta last said
 │   ├── Client.ts         the client port: the client's profile; emit events / request permission / ask questions on its surface
 │   ├── Prompt.ts         ACP prompt content → Letta message content; slash-command detection
 │   └── PromptKeys.ts     a prompt's idempotency key → its message id (UUIDv5); the keyed prompts a record keeps
@@ -807,6 +808,31 @@ sessions subscribe to _before_ starting their runtime, so no replayed state is m
 socket drops, active turns (and work Letta started on its own) end with an error and the next use starts a new
 App Server; sessions see the new
 `generation` and re-attach their runtimes.
+
+### Authentication status
+
+ACP v2 only (`auth/status`, `auth/status_update`, capability `auth.status`). lacp holds no credential: the login
+is the host's Letta Code's, shared with every other Letta Code session on the machine. `AuthStatus` only reads,
+and decides in this order:
+
+1. The backend. lacp's own flag for `local`, `api-key` and `cloud-oauth`. For `host`, and for an App Server lacp
+   did not start, what `app_server_info` reports. `local` is `not_required`. Not known yet is `unknown`.
+2. What Letta said. A session request it refused for want of a valid credential (the failures answered
+   `-32000`) is `unauthenticated`. A network or server failure (`-32603`) says nothing.
+3. The credential Letta Code would use: `LETTA_API_KEY` reaching it, else a login in `~/.letta/settings.json`,
+   else, when Bun may run Letta Code, one in the system keychain. Found is `authenticated`, which means
+   configured and not checked. None for Letta Cloud is `unauthenticated`. None for another server, or one lacp
+   cannot see, is `unknown` until a session starts.
+
+`auth/status` sends Letta nothing. An update goes only to a client that has asked for the status, and only when
+the status differs from the last one sent. lacp learns of a change at a v2 session request (`new`, `resume`,
+`fork`, `list`), at `auth/login`, and when a slow App Server answers. An expired or revoked credential is
+therefore reported at the next session request, not when it happens.
+
+A running App Server keeps the login it started with. After a refusal, `auth/login`, or a session request that
+finds a different credential on the host, makes lacp start it again (`LettaAppServer.restart`). `auth/logout` is
+answered with an error: lacp signs nobody out. The run and read evidence is in
+`docs/decisions/0002-evidence/auth-status.md`.
 
 ## Models and effort
 
