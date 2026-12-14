@@ -331,13 +331,20 @@ describe("compaction updates", () => {
         yield* fake.emit(
           Fake.delta(conversation, { message_type: "slash_command_end", command_id: "compact", success: true })
         )
-        // A frame lacp does answer, to know the ones before it were handled.
-        yield* fake.emit(Fake.deviceStatus(conversation, { supported_commands: ["compact"], mod_commands: [] }))
-        yield* client.update((u) => u.sessionUpdate === "available_commands_update", before)
+        // A frame lacp does answer, to know the ones before it were handled. Its command list is one no
+        // other device status of the session has, so a late first status is not taken for it.
+        yield* fake.emit(Fake.deviceStatus(conversation, { supported_commands: ["doctor"], mod_commands: [] }))
+        yield* client.update(
+          (u) =>
+            u.sessionUpdate === "available_commands_update" && u.availableCommands.length === 1 &&
+            u.availableCommands[0].name === "doctor",
+          before
+        )
         yield* client.dispatched
 
         const after = (yield* client.updates).slice(before)
-        assert.deepStrictEqual(Arr.map(after, (u) => u.sessionUpdate), ["available_commands_update"])
+        // Letta's first device status of the session may still be on its way: only setup updates may show.
+        assert.deepStrictEqual(Arr.filter(after, (u) => !ofSetup(u)), [])
         assert.deepStrictEqual(
           Arr.filter(lines, Str.includes("compaction")),
           [
