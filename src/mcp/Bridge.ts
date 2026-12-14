@@ -136,7 +136,7 @@ export const connectAll = Effect.fnUntraced(function*(
         Effect.result
       )
     }),
-    { concurrency: "unbounded" }
+    { concurrency: 4 }
   )
   const connections = Arr.flatMap(results, (r) => (r._tag === "Success" ? [r.success] : []))
   const failures = Arr.flatMap(
@@ -145,25 +145,45 @@ export const connectAll = Effect.fnUntraced(function*(
   )
   for (const failure of failures) yield* Effect.logWarning(`MCP server ${failure.server}: ${failure.message}`)
 
+  // Reserve a name for its original pair for the lifetime of the bridge.
+  // An old call must never be redirected by a reordered or shortened list.
+  const owners = new Map<string, string>()
+  const keyOf = ({ connection, tool }: Entry) => {
+    const server = connection.server.name
+    return `${server.length}:${server}${tool.name}`
+  }
+  const subscriptions = yield* Effect.forEach(connections, (connection) => connection.changes)
   let entries = new Map<string, Entry>()
   // Servers change their tools independently; one rebuild at a time keeps the last one current.
   const rebuildLock = yield* Semaphore.make(1)
   const rebuild = Semaphore.withPermits(rebuildLock, 1)(Effect.gen(function*() {
-    const next = new Map<string, Entry>()
+    const available: Array<Entry> = []
     for (const connection of connections) {
-      for (const tool of yield* connection.tools) {
-        let name = lettaToolName(connection.server.name, tool.name)
-        if (next.has(name)) name = lettaToolName(connection.server.name, `${tool.name}_${hash(connection.server.name)}`)
-        next.set(name, { connection, tool })
+      for (const tool of yield* connection.tools) available.push({ connection, tool })
+    }
+    const next = new Map<string, Entry>()
+    const ambiguous = new Set<string>()
+    for (const entry of available) {
+      const key = keyOf(entry)
+      let name = lettaToolName(entry.connection.server.name, entry.tool.name)
+      if (owners.has(name) && owners.get(name) !== key) {
+        name = `${Str.slice(name, 0, MAX_NAME - 9)}_${Str.padStart(hash(key), 8, "0")}`
       }
+      if (next.has(name) || ambiguous.has(name) || (owners.has(name) && owners.get(name) !== key)) {
+        next.delete(name)
+        ambiguous.add(name)
+        yield* Effect.logWarning(`Skipping ambiguous MCP tool ${name}`)
+        continue
+      }
+      owners.set(name, key)
+      next.set(name, entry)
     }
     entries = next
   }))
   yield* rebuild
 
   const changes = yield* PubSub.unbounded<void>()
-  for (const connection of connections) {
-    const subscription = yield* connection.changes
+  for (const subscription of subscriptions) {
     yield* PubSub.take(subscription).pipe(
       Effect.andThen(rebuild),
       Effect.andThen(PubSub.publish(changes, undefined)),

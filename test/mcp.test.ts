@@ -1,6 +1,6 @@
 import { NodePath, NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Array as Arr, Effect, Layer, Option, Path, pipe, PubSub, Schema, String as Str } from "effect"
+import { Array as Arr, Effect, Layer, Option, Path, pipe, PubSub, Queue, Schema, Stream, String as Str } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { pathToFileURL } from "node:url"
 import * as Bridge from "../src/mcp/Bridge.ts"
@@ -62,6 +62,27 @@ describe("Bridge", () => {
     assert.strictEqual(long.length, 64)
     assert.notStrictEqual(long, Bridge.lettaToolName(Str.repeat("a", 40), Str.repeat("c", 40)))
   })
+
+  it.live("routes three colliding names to their original tools across a reordered refresh", () =>
+    Effect.gen(function*() {
+      const bridge = yield* Bridge.connectAll([{ ...stdioServer, args: [fixture, "--collisions"] }], options)
+      const originalNames = new Map<string, string>()
+      const check = Effect.gen(function*() {
+        const tools = yield* bridge.tools
+        for (const original of ["a.b", "a_b", "a b"]) {
+          const tool = Option.getOrThrow(Arr.findFirst(tools, (t) => t.label === `fixture: ${original}`))
+          assert.isAtMost(tool.name.length, 64)
+          assert.strictEqual(tool.name, originalNames.get(original) ?? tool.name)
+          originalNames.set(original, tool.name)
+          assert.deepStrictEqual(yield* bridge.call(tool.name, {}), { content: [{ type: "text", text: original }] })
+        }
+      })
+      yield* check
+      const changes = yield* bridge.changes.pipe(Stream.toQueue({ capacity: 1 }))
+      yield* bridge.call("mcp__fixture__reveal", {})
+      yield* Queue.take(changes).pipe(Effect.orDie, Effect.timeout("5 seconds"))
+      yield* check
+    }).pipe(Effect.scoped, Effect.provide(TestLayer)))
 
   it.effect("converts MCP results to Letta results", () =>
     Effect.gen(function*() {

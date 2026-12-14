@@ -6,9 +6,11 @@ import {
   Array as Arr,
   type Duration,
   Effect,
+  Equal,
   Option,
   pipe,
   PubSub,
+  Queue,
   Ref,
   type Scope,
   Stream,
@@ -62,7 +64,7 @@ export const connect = Effect.fnUntraced(function*(server: McpServerConfig, opti
   const peer = yield* makePeer({ cancelMethod: McpCancelled.name, label: `mcp:${server.name}` }).pipe(
     Effect.provideService(Transport, opened.transport)
   )
-  const scope = yield* Effect.scope
+  const invalidations = yield* Queue.sliding<void>(1)
   const tools = yield* Ref.make<ReadonlyArray<Mcp.Tool>>([])
   const changes = yield* PubSub.unbounded<ReadonlyArray<Mcp.Tool>>()
 
@@ -85,16 +87,18 @@ export const connect = Effect.fnUntraced(function*(server: McpServerConfig, opti
     Stream.take(MAX_PAGES),
     Stream.runCollect,
     Effect.mapBoth({
-      onSuccess: (pages) => pages.flat(),
+      onSuccess: Arr.flatten,
       onFailure: (error) => failure(`tools/list failed: ${error.message}`)
     })
   )
 
-  const refresh = listAll.pipe(
-    Effect.tap((list) => Ref.set(tools, list)),
-    Effect.tap((list) => PubSub.publish(changes, list)),
-    Effect.tap((list) => Effect.logInfo(`MCP server ${server.name}: ${list.length} tool(s)`))
-  )
+  const refresh = Effect.gen(function*() {
+    const list = yield* listAll
+    if (Equal.equals(yield* Ref.get(tools), list)) return
+    yield* Ref.set(tools, list)
+    yield* PubSub.publish(changes, list)
+    yield* Effect.logInfo(`MCP server ${server.name}: ${list.length} tool(s)`)
+  })
 
   const dispatcher = Method.router([
     Method.handle(Mcp.Ping, () => Effect.succeed({})),
@@ -110,14 +114,9 @@ export const connect = Effect.fnUntraced(function*(server: McpServerConfig, opti
           )
         }))
       })),
-    // A notification handler runs inline in the read loop, so a refresh (itself a
-    // request awaiting a response from that loop) must be forked.
-    Method.handleNotification(Mcp.ToolsListChanged, () =>
-      refresh.pipe(
-        Effect.catch((error) => Effect.logWarning(error.message)),
-        Effect.forkIn(scope),
-        Effect.asVoid
-      )),
+    // Invalidate without blocking the peer that serves the replies. One
+    // pending signal covers any burst while the current list is in flight.
+    Method.handleNotification(Mcp.ToolsListChanged, () => Queue.offer(invalidations, undefined).pipe(Effect.asVoid)),
     Method.handleNotification(
       Mcp.LogMessage,
       (message) =>
@@ -137,12 +136,17 @@ export const connect = Effect.fnUntraced(function*(server: McpServerConfig, opti
     },
     { timeout: options.timeout ?? "30 seconds" }
   ).pipe(Effect.mapError((error) => failure(`initialize failed: ${error.message}`)))
-  if (!Mcp.SUPPORTED_PROTOCOL_VERSIONS.includes(info.protocolVersion)) {
+  if (!Arr.contains(Mcp.SUPPORTED_PROTOCOL_VERSIONS, info.protocolVersion)) {
     return yield* failure(`unsupported MCP protocol version ${info.protocolVersion}`)
   }
   yield* opened.initialized(info.protocolVersion)
   yield* peer.notify(Mcp.Initialized, {})
   if (info.capabilities.tools !== undefined) yield* refresh
+  yield* Queue.take(invalidations).pipe(
+    Effect.andThen(refresh.pipe(Effect.catch((error) => Effect.logWarning(error.message)))),
+    Effect.forever,
+    Effect.forkScoped
+  )
 
   return {
     server,
