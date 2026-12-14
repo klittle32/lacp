@@ -72,6 +72,13 @@ const encodeResponse = Schema.encodeEffect(Schema.fromJsonString(Response))
 export const receiptOf = (toolName: string, toolReturn: string): Option.Option<Receipt> =>
   toolName === TOOL ? decodeReceipt(toolReturn) : Option.none()
 
+/** Letta keys answers by text alone. Two equal questions cannot have
+ * distinct answers, even when their headers or choices differ. */
+export const ambiguous = (receipt: Receipt) => {
+  const questions = Arr.map(receipt.questions, (item) => item.question)
+  return Arr.dedupe(questions).length !== questions.length
+}
+
 /** The questions as the client is asked them. A choice's value is its label: Letta has no other name for it. */
 export const request = (receipt: Receipt): QuestionRequest => ({
   toolCallId: receipt.toolCallId,
@@ -126,6 +133,7 @@ export const answersOf = (
   receipt: Receipt,
   answers: ReadonlyArray<QuestionAnswer>
 ): Option.Option<Record<string, string>> => {
+  if (ambiguous(receipt)) return Option.none()
   const texts = Arr.map(receipt.questions, (question, index) => answerText(question, answers[index]))
   if (Arr.every(texts, Str.isEmpty)) return Option.none()
   return Option.some(Rec.fromEntries(

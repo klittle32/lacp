@@ -624,6 +624,16 @@ describe("questions as forms", () => {
   })
 
   describe("never a form", () => {
+    it.live("dismisses questions whose answers would overwrite each other", () =>
+      Effect.gen(function*() {
+        const s = yield* asking(unanswered)
+        yield* Q.post(s.fake, s.conversation, "call-duplicate", [LIBRARY, { ...LIBRARY, header: "Another" }])
+        const { reply } = yield* replyTo(s, "call-duplicate")
+        assert.strictEqual(reply.status, "dismissed")
+        assert.deepStrictEqual(yield* s.client.agentRequests, [])
+        assert.lengthOf(yield* Q.answersSent(s.fake), 1)
+      }))
+
     it.live("a question that asks for a secret gets no form, and Letta is told it was dismissed", () =>
       Effect.gen(function*() {
         const s = yield* asking(unanswered)

@@ -608,12 +608,15 @@ const answerQuestions = Effect.fnUntraced(
   function*(deps: Deps, session: Session, receipt: Questions.Receipt, answers: Option.Option<Record<string, string>>) {
     const said = Option.isSome(answers) ? "answered" : "dismissed"
     const clientMessageId = yield* deps.uuid
+    // Move directly from an open form to an answer in flight. An end
+    // frame must never see both counts at zero during this handoff.
+    session.openQuestions = Math.max(0, session.openQuestions - 1)
+    session.answers.add(clientMessageId)
     const sent = yield* Effect.gen(function*() {
       const attachment = yield* Effect.fromOption(session.attachment)
       const content = yield* Questions.notification(receipt, answers)
       // Letta echoes the message with this id: it is lacp's own, and no prompt of another controller.
       session.ownMessages.add(clientMessageId)
-      session.answers.add(clientMessageId)
       const accepted = yield* attachment.connection.call(
         (request_id) => ({
           type: "input",
@@ -686,20 +689,27 @@ const onQuestion = Effect.fnUntraced(function*(deps: Deps, session: Session, rec
     yield* logTurn(session, "Letta posted questions; this client is not asked them")
     return
   }
+  session.openQuestions += 1
+  if (Questions.ambiguous(receipt)) {
+    yield* emit(deps, session, {
+      _tag: "Notice",
+      severity: "warning",
+      title: "Questions dismissed",
+      description: "Two questions had identical text. Letta could not tell their answers apart."
+    })
+    yield* answerQuestions(deps, session, receipt, Option.none())
+    return
+  }
   if (Questions.asksForSecret(receipt)) {
     yield* logTurn(session, "Letta posted a question that asks for a secret; it is not put in a form", "Info")
     yield* answerQuestions(deps, session, receipt, Option.none())
     return
   }
-  session.openQuestions += 1
   yield* logTurn(session, "Waiting for the client to answer Letta's questions")
   yield* Operations.run(
     session.questions,
     receipt.toolCallId,
     deps.client.askQuestions(session.id, Questions.request(receipt)).pipe(
-      Effect.ensuring(Effect.sync(() => {
-        session.openQuestions = Math.max(0, session.openQuestions - 1)
-      })),
       TurnTrace.waiting(traceOf(session), "question", receipt.toolCallId)
     ),
     {
@@ -712,7 +722,9 @@ const onQuestion = Effect.fnUntraced(function*(deps: Deps, session: Session, rec
           ? logTurn(session, "Letta's questions were interrupted").pipe(
             Effect.andThen(answerQuestions(deps, session, receipt, Option.none()))
           )
-          : Effect.void
+          : Effect.sync(() => {
+            session.openQuestions = Math.max(0, session.openQuestions - 1)
+          })
     }
   )
 })
