@@ -631,7 +631,8 @@ export class Agent extends Context.Service<Agent, {
             }
             yield* send(events)
           }
-          yield* send(history.finishTurn("end_turn"))
+          // A call without a stored result is over, unless the turn the session is running has it.
+          yield* send(history.finishReplay(session.translator.isOpen))
           const gap: Option.Option<ReplayGap> = unreadable > 0
             ? Option.some(replayUnreadable(unreadable, read.blocked, read.more))
             : read.more

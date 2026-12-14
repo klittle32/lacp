@@ -43,6 +43,7 @@ import {
   type RuntimeScope,
   RuntimeStartResponse
 } from "../src/letta/Protocol.ts"
+import { NO_STORED_RESULT } from "../src/letta/Translator.ts"
 import {
   allowOnce,
   initializeHybrid,
@@ -1605,7 +1606,10 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
               ["idle"]
             )
             assert.deepStrictEqual(userIds(first), [asked.result.messageId])
-            assert.isTrue(Arr.some(first, (u) => u.sessionUpdate === "tool_call_update" && u.status === "pending"))
+            // Letta stored no result for the copied call: it is replayed as interrupted, never as completed.
+            const copied = Arr.filter(first, (u) => u.sessionUpdate === "tool_call_update")
+            assert.deepStrictEqual(Arr.map(copied, (u) => u.status), ["pending", "cancelled"])
+            assert.deepStrictEqual(Arr.map(copied[1].content, (c: any) => c.content.text), [NO_STORED_RESULT])
 
             const prompt = yield* turn(client, childId, "hello")
             // One request in all: the source's, still open. The fork raised none and answered none.

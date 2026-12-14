@@ -381,6 +381,12 @@ More detail: [docs/architecture.md](docs/architecture.md). Why both ACP versions
   the second run ran it again. `lacp` cannot stop that second run. On ACP v1 a client that sends the prompt
   again runs it a third time, because v1 has no idempotency key. A session resumed without a replay is still
   sent Letta's echo of the prompt under the prompt's id. Letta Cloud was not run.
+- A tool call Letta's history holds no result for is replayed as interrupted, not as completed. That happens
+  when `lacp` or the editor was killed while the call waited for an approval or an editor's tool ran.
+  ACP v2 clients see it `cancelled`, v1 clients `failed` (v1 has no other status for it), both with the line
+  "Interrupted. Letta's history holds no result for this tool call, so it is not known whether it ran." An
+  editor's tool may have run and changed something before the kill: `lacp` cannot tell. The session is idle
+  afterwards and nothing else says that the turn was cut off.
 - A message Letta Code cannot return is missing from a replay. That is a message whose stored row is over 4 MiB
   alone, in practice a prompt with an image of more than about 4 MiB of base64. The rest of the history is
   replayed around it, `session/load` and `session/resume` succeed, and the client is told: ACP v2 clients get a

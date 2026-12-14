@@ -327,6 +327,40 @@ describe("Translator", () => {
       assert.deepStrictEqual(t.finishTurn("end_turn"), [])
     }))
 
+  it.effect("ends a replay by cancelling the calls without a result, except the ones a running turn has", () =>
+    Effect.gen(function*() {
+      const t = yield* make
+      const call = (id: string) => ({
+        message_type: "approval_request_message",
+        id: `row-${id}`,
+        tool_call: { tool_call_id: id, name: "Glob", arguments: "{\"pattern\":\"*.ts\"}" }
+      })
+      t.history(call("done"))
+      t.history({
+        message_type: "tool_return_message",
+        id: "r",
+        tool_call_id: "done",
+        status: "success",
+        tool_return: ""
+      })
+      t.history(call("cut-off"))
+      t.history(call("live"))
+      assert.isFalse(t.isOpen("done"))
+      assert.isTrue(t.isOpen("cut-off"))
+      assert.isFalse(t.isOpen("unknown"))
+      // Never `completed` or `failed`: the rows do not say whether the tool ran.
+      assert.deepStrictEqual(t.finishReplay((id) => id === "live"), [{
+        _tag: "ToolCall",
+        patch: {
+          toolCallId: "cut-off",
+          status: "cancelled",
+          content: [{ _tag: "Content", content: { type: "text", text: Translator.NO_STORED_RESULT } }]
+        }
+      }])
+      assert.isFalse(t.isOpen("cut-off"))
+      assert.deepStrictEqual(t.finishReplay(() => false), [])
+    }))
+
   it.effect("reports usage against the context window", () =>
     Effect.gen(function*() {
       const t = yield* make

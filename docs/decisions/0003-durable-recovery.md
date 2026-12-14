@@ -268,6 +268,8 @@ Not fixed here, as instructed. Both are replay bugs and both are visible without
    (`src/letta/Translator.ts`, around lines 737 to 752). The test "killed while an approval is pending" in
    `spike/durable/test/baseline.test.ts` asserts the current statuses `["pending", "completed"]` so the
    behaviour is on record. When the bug is fixed that assertion should change.
+   **Fixed in #39:** such a call is now replayed as `cancelled` (`failed` on ACP v1) with a line that says its
+   outcome is unknown, and the assertion is `["pending", "cancelled"]`. The tables above describe the state before.
 
 A related design gap, not a bug: after such a kill a keyed retry is answered as already inserted while the
 turn is dead, so the client is never told.

@@ -96,7 +96,23 @@ export interface Translator {
   }
   /** Closes tool calls left open when a turn ends. */
   readonly finishTurn: (stopReason: "cancelled" | "error" | "end_turn") => ReadonlyArray<SessionEvent>
+  /**
+   * Ends a replayed history. A tool call the rows hold no result for is closed
+   * as `cancelled`, with {@link NO_STORED_RESULT} after what it showed: nothing
+   * will finish it, and the rows do not say whether it ran. A call that `live`
+   * names is left as the rows had it, because the session's running turn ends it.
+   */
+  readonly finishReplay: (live: (toolCallId: string) => boolean) => ReadonlyArray<SessionEvent>
+  /** Whether the turn that is running has this tool call and no result for it yet. */
+  readonly isOpen: (toolCallId: string) => boolean
 }
+
+/**
+ * What a replayed tool call says when Letta's history holds no result for it: the turn was cut off while it
+ * waited for an approval or ran. It does not say the tool did not run, because an editor's tool may have.
+ */
+export const NO_STORED_RESULT = "Interrupted. Letta's history holds no result for this tool call, so it is not known " +
+  "whether it ran."
 
 /** A translated event, a user-message echo the session may want to drop, or a report of finished work. */
 export type TranslatedEvent =
@@ -767,6 +783,25 @@ export const make = (context: TranslatorContext): Translator => {
       tools.clear()
       seen.clear()
       return events
-    }
+    },
+    finishReplay: (live) => {
+      const events: Array<SessionEvent> = []
+      for (const [id, state] of tools) {
+        if (state.finished || live(id)) continue
+        const presented = Option.getOrElse(state.presented, () => presentation(state))
+        events.push({
+          _tag: "ToolCall",
+          patch: {
+            toolCallId: id,
+            status: "cancelled",
+            content: [...presented.content, { _tag: "Content", content: Content.text(NO_STORED_RESULT) }]
+          }
+        })
+      }
+      tools.clear()
+      seen.clear()
+      return events
+    },
+    isOpen: (id) => tools.get(id)?.finished === false
   }
 }

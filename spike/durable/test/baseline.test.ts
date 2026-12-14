@@ -284,9 +284,10 @@ withLayer(NodeServices.layer, { excludeTestServices: true })(
           // Letta Code does not run this one again, and the approval is not asked again.
           assert.strictEqual(yield* second.permissionRequests, 0)
           assert.isFalse(yield* fs.exists(path.join(host.cwd, "approved.txt")))
-          // The replay ends the tool call that never ran as `completed`, and the session is idle.
+          // Letta Code stored no result for the tool call, so the replay ends it as `cancelled` (issue #39:
+          // it used to be `completed`). The session is idle.
           const tools = Arr.filter(second.updates(), (u) => u.sessionUpdate === "tool_call_update")
-          assert.deepStrictEqual(Arr.map(tools, (u) => u.status), ["pending", "completed"])
+          assert.deepStrictEqual(Arr.map(tools, (u) => u.status), ["pending", "cancelled"])
           assert.deepStrictEqual(
             pipe(second.updates(), Arr.filter((u) => u.sessionUpdate === "state_update"), Arr.map((u) => u.state)),
             ["idle"]

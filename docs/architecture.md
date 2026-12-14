@@ -251,8 +251,8 @@ method and its capabilities are unchanged.
   - _During a running turn_, the child holds the turn's prompt and none of its answer (whatever of the answer
     Letta had stored would be there too). The source's answer arrives in the source only.
   - _During a pending approval_, the child holds the `approval_request_message` row with no request behind it.
-    A replay before its first prompt shows that call as finished, because a replay closes every call its rows
-    leave open. On the child's first prompt Letta itself stores a `tool_return_message` for the call ("The agent
+    A replay before its first prompt shows that call as interrupted (see "Tool calls without a stored result").
+    On the child's first prompt Letta itself stores a `tool_return_message` for the call ("The agent
     harness automatically closed this stale pending tool call …", `status: "error"`) and one more
     `user_message` row with an `otid` of its own, which is its `<system-reminder>` about the environment. A
     replay then shows the call as failed with that text, and not the reminder, which the translator drops like
@@ -472,6 +472,36 @@ events go out.
 - Anything that must sit between the history and the live events has to be emitted inside `replay`, while the
   gate is held. The marker is: between the resume request's first update and `replay_complete`, every update is
   replayed history.
+
+### Tool calls without a stored result
+
+A tool call is stored as an `approval_request_message` or `tool_call_message` row, and its result as a
+`tool_return_message` row with the same `tool_call_id`. A result with `status: "success"` replays as `completed`
+and one with `status: "error"` as `failed`, with Letta's text. Letta Code 0.34.98 stores an error for a denied
+call ("The user rejected this tool call."), for a turn cancelled at an approval ("Interrupted by user") and for
+an approval open when lacp shuts down in order ("The user cancelled the request."). All run.
+
+A call with no result row was cut off: lacp or the editor was killed while it waited for an approval or while an
+editor MCP tool ran, or the conversation was forked at an approval. Both kill cases leave the same rows, which
+end at the request, so the rows cannot say whether the tool ran. An editor's tool may have. The replay therefore does not report it as `completed`. At its end (`Translator.finishReplay`), before
+`ReplayComplete`, each such call is closed:
+
+- **Status.** `cancelled` in the core. ACP v2 has that status and sends it. ACP v1 has `pending`, `in_progress`,
+  `completed` and `failed` only, so `ProjectV1` sends `failed`, as it does for a call cancelled live.
+- **Words.** The call's content keeps what it showed (a diff, for an edit) and gains one line of text,
+  `NO_STORED_RESULT`: "Interrupted. Letta's history holds no result for this tool call, so it is not known
+  whether it ran." No `rawOutput` is sent. On v1 that line is what tells this `failed` from a tool's own failure.
+- **A call the running turn still has is left alone.** When an open session is replayed during its turn
+  (`loadSession` on a session lacp holds), the session's own translator knows the calls of that turn. A call it
+  holds without a result (`Translator.isOpen`: a pending approval, a tool that is running, work Letta started on
+  its own) stays as the row gave it, `pending`, and the turn's live events end it as they always did.
+- **A session being opened knows of no turn.** `openSession` replays before `attach`, so a new lacp closes every
+  call without a result. If a live App Server then offers the approval again (`recover_approvals`) or sends the
+  result, that live update reopens or ends the call. The status can then go from `cancelled` to `pending` or
+  `completed`.
+- **The session state is unchanged.** The replay still ends `idle` after a turn that was cut off, which is true:
+  nothing is running and a prompt can be sent. Nothing but the closed call says that a turn was cut off (see
+  `docs/decisions/0003-durable-recovery.md`).
 
 ### Images in a replayed prompt
 
