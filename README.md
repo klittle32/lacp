@@ -208,6 +208,23 @@ ACP client ──stdio, JSON-RPC (ACP v1 or v2)──▶ lacp ──WebSocket─
   - If a fork fails after Letta Code made the copy, the copy stays in Letta (nothing is ever deleted there) and
     `lacp` hides it, as it hides a deleted session.
   - ACP v1 has no `session/fork`, so v1 clients offer no fork for `lacp`.
+- **A project's other folders are told to the agent, not granted.** When an ACP v2 client opens a session with
+  more than one folder (`additionalDirectories`: T3 Code's tracked folders, Zed's v2 preview with several
+  worktrees), `lacp` tells the agent which directories belong to the workspace besides the working directory, in
+  a short note Letta Code receives with your next prompt, and tells it again only when the list changes (a
+  resume with other folders, or after a compaction). The note is not shown as something you typed, in the editor
+  or in a replay. The editor's MCP servers get the same folders as their roots, and `session/list` reports them.
+  - **It changes what the agent knows, not what it may do.** Letta Code's tools are not limited to the working
+    directory to begin with: in Unrestricted mode the agent could already read and write anywhere, and in
+    Standard mode it asks first, as before. `lacp` approves nothing because a folder is on the list, and never
+    edits Letta's permission settings. One consequence: in Standard mode Letta Code runs a read-only shell
+    command (`cat`, `ls`) inside the working directory without asking, and still asks for one in another folder
+    of the workspace.
+  - **It is not a sandbox.** Leaving a folder off the list, or removing it on resume, does not stop the agent
+    from reaching it. It is then only no longer told about it.
+  - A folder that is not an absolute path is refused (`-32602`) and the session does not open. Folders inside
+    the working directory, and the same folder named twice (also through a symlink), are told once or not at all.
+  - ACP v1 clients are not offered this: a v1 session has its working directory only.
 - Tool calls run inside Letta Code, with its permission rules. When Letta needs approval, `lacp` asks the editor
   (`session/request_permission`) and forwards the answer, including "always allow" suggestions.
 - When the agent wants to ask you something (Letta Code's `AskUserQuestion` tool), editors that support ACP v2
@@ -284,6 +301,11 @@ More detail: [docs/architecture.md](docs/architecture.md). Why both ACP versions
   memory with its parent, and a fork of a compacted conversation starts at the last summary (see "How it
   works"). `session/fork` is still an unstable part of the ACP v2 draft and may change. On Letta Cloud it was
   not run: the behavior there is taken from Letta's documentation.
+- Additional workspace folders (`additionalDirectories`, ACP v2 only) are context for the agent and roots for
+  the editor's MCP servers. They grant no access and confine nothing (see "How it works"): Letta Code has no
+  per-session list of extra folders, and `lacp` does not write its settings files to fake one. Whether a model
+  makes use of the list is up to the model. After a compaction the list is told again only by the `lacp` that
+  saw the compaction. Zed and Letta Cloud were not run with it.
 - Deleting a session hides it in `lacp` and leaves the Letta conversation in place (see "How it works"). A
   client's own wording may promise more: T3 Code's session list asks "Permanently delete native ACP session?",
   and Zed's button says "Delete Thread". Neither removes anything from Letta.

@@ -132,6 +132,8 @@ const setup = Effect.gen(function*() {
     id: "session-operations",
     agentId: Fake.AGENT_ID,
     cwd,
+    roots: [],
+    toldRoots: Option.none(),
     scope,
     mcp,
     mcpServers: [holdServer],

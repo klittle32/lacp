@@ -282,7 +282,7 @@ describe("replay holds the session's live events", () => {
 
 describe("replay reports whether it reached the start of the conversation", () => {
   const load = (client: TestClient, replay = true) =>
-    client.agent.loadSession({ sessionId: CONVERSATION, cwd: "/work", replay, mcpServers: [] }).pipe(
+    client.agent.loadSession({ sessionId: CONVERSATION, cwd: "/work", roots: [], replay, mcpServers: [] }).pipe(
       Effect.map((setup) => setup.history)
     )
 
@@ -308,7 +308,13 @@ describe("replay reports whether it reached the start of the conversation", () =
     Effect.gen(function*() {
       const { client } = yield* opened
       const sessionId = (yield* client.request("session/new", { cwd: "/work", mcpServers: [] })).result.sessionId
-      const setup = yield* client.agent.loadSession({ sessionId, cwd: "/work", replay: true, mcpServers: [] })
+      const setup = yield* client.agent.loadSession({
+        sessionId,
+        cwd: "/work",
+        roots: [],
+        replay: true,
+        mcpServers: []
+      })
       assert.deepStrictEqual(setup.history, Option.some({ complete: true }))
     }))
 

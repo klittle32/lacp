@@ -22,6 +22,7 @@ import {
   Effect,
   Equal,
   Exit,
+  FileSystem,
   Layer,
   Option,
   Path,
@@ -83,7 +84,7 @@ import {
   watch,
   withdrawQuestions
 } from "./Frames.ts"
-import { plainText, slashCommand, toLettaContent } from "./Prompt.ts"
+import { plainText, slashCommand, toLettaContent, withReminder } from "./Prompt.ts"
 import * as PromptKeys from "./PromptKeys.ts"
 import { type StartedRuntime, startRuntime } from "./Runtime.ts"
 import { type Attachment, makeSession, type Session, targetOf, translatorContext } from "./Session.ts"
@@ -91,6 +92,7 @@ import { SessionIds } from "./SessionIds.ts"
 import { configOptions, DEFAULT_PERMISSION_MODE, initialSettings, type SessionSettings, Settings } from "./Settings.ts"
 import type { TurnResult } from "./Turn.ts"
 import * as Turn from "./Turn.ts"
+import * as Workspace from "./Workspace.ts"
 
 // ---------------------------------------------------------------------------
 // Public model
@@ -194,6 +196,20 @@ export interface SessionSummary {
   readonly cwd: string
   readonly title: Option.Option<string>
   readonly updatedAt: Option.Option<string>
+  /** The additional workspace roots the session was last opened with. */
+  readonly additionalDirectories: ReadonlyArray<string>
+}
+
+/**
+ * Where a session works: its directory, and its additional workspace roots
+ * as `Workspace.fromWire` returns them (none for a client that sends none).
+ * The roots tell the agent and the client's MCP servers what the workspace
+ * is. They grant nothing: Letta approves tool calls as it did without them.
+ */
+export interface SessionPlace {
+  readonly cwd: string
+  readonly roots: ReadonlyArray<string>
+  readonly mcpServers: ReadonlyArray<McpServerConfig>
 }
 
 // ---------------------------------------------------------------------------
@@ -203,21 +219,18 @@ export interface SessionSummary {
 export class Agent extends Context.Service<Agent, {
   /** Starts Letta Code in the background. */
   readonly warmup: Effect.Effect<void>
-  newSession(input: {
-    readonly cwd: string
-    readonly mcpServers: ReadonlyArray<McpServerConfig>
-  }): Effect.Effect<SessionSetup, AgentError>
+  newSession(input: SessionPlace): Effect.Effect<SessionSetup, AgentError>
   /**
    * Attaches to an existing conversation. With `replay`, its history is
    * emitted first, the session's live events are held until it is out, and
    * the setup's `history` says whether that was all of it.
+   *
+   * The roots are the session's whole list from now on, whatever it was
+   * opened with before: the agent is told of the change with its next prompt.
    */
-  loadSession(input: {
-    readonly sessionId: string
-    readonly cwd: string
-    readonly replay: boolean
-    readonly mcpServers: ReadonlyArray<McpServerConfig>
-  }): Effect.Effect<SessionSetup, AgentError>
+  loadSession(
+    input: SessionPlace & { readonly sessionId: string; readonly replay: boolean }
+  ): Effect.Effect<SessionSetup, AgentError>
   listSessions(input: {
     readonly cwd: Option.Option<string>
     readonly cursor: Option.Option<string>
@@ -271,13 +284,10 @@ export class Agent extends Context.Service<Agent, {
    *
    * The child is on the source's agent, so the two share its memory. It takes
    * nothing of the source's work in progress: a turn, an approval or a
-   * question the source waits on stays the source's.
+   * question the source waits on stays the source's. Its roots are the
+   * request's, not the source's.
    */
-  forkSession(input: {
-    readonly sessionId: string
-    readonly cwd: string
-    readonly mcpServers: ReadonlyArray<McpServerConfig>
-  }): Effect.Effect<SessionSetup, AgentError>
+  forkSession(input: SessionPlace & { readonly sessionId: string }): Effect.Effect<SessionSetup, AgentError>
   /**
    * The foreground state of a session, for v2 `session/resume` snapshots. It
    * waits its turn at the session's gate to the client, so it is the state
@@ -298,6 +308,7 @@ export class Agent extends Context.Service<Agent, {
       const sessionIds = yield* SessionIds
       const agents = yield* AgentResolver
       const path = yield* Path.Path
+      const fs = yield* FileSystem.FileSystem
       const bridges = yield* Bridge.McpBridges
       const layerScope = yield* Effect.scope
       const sessions = new Map<string, Session>()
@@ -412,18 +423,15 @@ export class Agent extends Context.Service<Agent, {
        * scope closed again.
        */
       const inSessionScope = <A, E>(
-        input: {
-          readonly sessionId: string
-          readonly cwd: string
-          readonly mcpServers: ReadonlyArray<McpServerConfig>
-        },
+        input: SessionPlace & { readonly sessionId: string },
         open: (scope: Scope.Closeable, conn: LettaConnection, mcp: Bridge.McpBridge) => Effect.Effect<A, E>
       ) =>
         Scope.fork(layerScope).pipe(Effect.flatMap((scope) =>
           Effect.all([
             connection,
             bridges.connectAll(input.mcpServers, {
-              roots: [input.cwd],
+              // The session's roots are the servers' roots too, after its directory.
+              roots: Arr.dedupe([input.cwd, ...input.roots]),
               clientInfo: { name: AGENT_NAME, title: AGENT_TITLE, version: VERSION }
             }).pipe(Scope.provide(scope))
           ], { concurrency: "unbounded" }).pipe(
@@ -561,11 +569,7 @@ export class Agent extends Context.Service<Agent, {
        * Letta beyond reading the agent and its models: the conversation is
        * created by the first prompt. It takes an agent that exists.
        */
-      const openPending = (input: {
-        readonly sessionId: string
-        readonly cwd: string
-        readonly mcpServers: ReadonlyArray<McpServerConfig>
-      }) =>
+      const openPending = (input: SessionPlace & { readonly sessionId: string }) =>
         inSessionScope(input, (scope, conn, mcp) =>
           Effect.gen(function*() {
             const agentId = yield* agents.resolve(conn, input.cwd)
@@ -577,6 +581,9 @@ export class Agent extends Context.Service<Agent, {
               id: input.sessionId,
               agentId,
               cwd: input.cwd,
+              roots: input.roots,
+              // No conversation yet, so nothing was told to one.
+              toldRoots: Option.none(),
               scope,
               mcp,
               mcpServers: input.mcpServers,
@@ -616,6 +623,33 @@ export class Agent extends Context.Service<Agent, {
       const materialize = (session: Session) =>
         withConversation(session, { pending: createConversation(session), attached: Effect.succeed })
 
+      /** Records that a session now has a conversation, with the roots `session/list` reports for it. */
+      const recordConversation = (session: Session, conversationId: string) =>
+        sessionIds.upsert(session.id, {
+          conversationId,
+          ...(session.roots.length > 0 ? { additionalDirectories: session.roots } : {})
+        })
+
+      /** The roots a session's record says its conversation was told, if it was told any. */
+      const recordedTold = (sessionId: string) =>
+        sessionIds.read(sessionId).pipe(
+          Effect.map(Option.flatMap((record) => Option.fromUndefinedOr(record.toldDirectories)))
+        )
+
+      /**
+       * Keeps the record of a session that has a conversation in step with the
+       * roots it is open with. A session that never had roots gets no record for it.
+       */
+      const recordRoots = Effect.fnUntraced(function*(session: Session) {
+        const before = Option.match(yield* sessionIds.read(session.id), {
+          onNone: (): ReadonlyArray<string> => [],
+          onSome: (record) => record.additionalDirectories ?? []
+        })
+        if (!Equal.equals(before, session.roots)) {
+          yield* sessionIds.upsert(session.id, { additionalDirectories: session.roots })
+        }
+      })
+
       /** Creates a pending session's conversation and applies the model, effort and mode chosen meanwhile. */
       const createConversation = Effect.fnUntraced(function*(session: Session) {
         // Under the setup lock: a session closed by now gets no conversation, and `deleteSession`,
@@ -636,7 +670,7 @@ export class Agent extends Context.Service<Agent, {
         if (session.closed) {
           // Closed while Letta created the conversation. It exists, so the session keeps it
           // (a delete then forgets it), and nothing more is set up for a session that is gone.
-          yield* sessionIds.record(session.id, conversationId)
+          yield* recordConversation(session, conversationId)
           return yield* new PromptCancelled({ sessionId: session.id })
         }
         yield* settings.realize(
@@ -645,7 +679,7 @@ export class Agent extends Context.Service<Agent, {
           initialSettings(started.response, session.settings.models, session.settings.mode)
         )
         yield* settle(session, attachment)
-        yield* sessionIds.record(session.id, conversationId)
+        yield* recordConversation(session, conversationId)
         yield* Effect.logInfo(`Session ${session.id} now has Letta conversation ${conversationId} (agent ${agentId})`)
         const after = configOptions(session.settings)
         if (!Equal.equals(before, after)) yield* emit(session, { _tag: "ConfigOptions", options: after })
@@ -675,15 +709,17 @@ export class Agent extends Context.Service<Agent, {
        * runtime's frames wait in its subscription until `attach`. The scope is
        * closed again if opening fails.
        */
-      const openSession = (input: {
-        readonly sessionId: string
-        readonly conversationId: string
-        readonly cwd: string
-        readonly mcpServers: ReadonlyArray<McpServerConfig>
-        readonly replay: boolean
-        /** The permission mode to start in when none is configured: a fork starts in its source's. */
-        readonly mode?: Option.Option<PermissionMode>
-      }) =>
+      const openSession = (
+        input: SessionPlace & {
+          readonly sessionId: string
+          readonly conversationId: string
+          readonly replay: boolean
+          /** The permission mode to start in when none is configured: a fork starts in its source's. */
+          readonly mode?: Option.Option<PermissionMode>
+          /** What the conversation was told of its roots: the session's record says, except for a fork. */
+          readonly toldRoots?: Option.Option<ReadonlyArray<string>>
+        }
+      ) =>
         inSessionScope(input, (scope, conn, mcp) =>
           Effect.gen(function*() {
             const stored = yield* storedConversation(conn, input.sessionId, input.conversationId, input.cwd)
@@ -699,6 +735,8 @@ export class Agent extends Context.Service<Agent, {
               id: input.sessionId,
               agentId: stored.agentId,
               cwd: input.cwd,
+              roots: input.roots,
+              toldRoots: input.toldRoots ?? (yield* recordedTold(input.sessionId)),
               scope,
               mcp,
               mcpServers: input.mcpServers,
@@ -716,15 +754,14 @@ export class Agent extends Context.Service<Agent, {
 
       // --- operations -------------------------------------------------------
 
-      const openNewSession = Effect.fn("Agent.newSession")(function*(input: {
-        readonly sessionId: string
-        readonly cwd: string
-        readonly mcpServers: ReadonlyArray<McpServerConfig>
-      }) {
+      const openNewSession = Effect.fn("Agent.newSession")(function*(
+        input: SessionPlace & { readonly sessionId: string }
+      ) {
         const session = yield* openPending(input)
         yield* Effect.logInfo(
           `Opened session ${session.id}` +
             ` (agent ${session.agentId}) in ${input.cwd}` +
+            (input.roots.length > 0 ? ` and ${Arr.join(input.roots, ", ")}` : "") +
             (session.mcp.connected.length > 0 ? ` with MCP servers: ${Arr.join(session.mcp.connected, ", ")}` : "") +
             "; Letta creates its conversation with the first prompt"
         )
@@ -736,29 +773,26 @@ export class Agent extends Context.Service<Agent, {
        * interrupted request closes the session. Once it has returned, the session
        * is the caller's.
        */
-      const newSession = (input: {
-        readonly cwd: string
-        readonly mcpServers: ReadonlyArray<McpServerConfig>
-      }) =>
+      const newSession = (input: SessionPlace) =>
         sessionIds.make.pipe(
           Effect.flatMap((sessionId) =>
             openNewSession({ ...input, sessionId }).pipe(Effect.onInterrupt(() => closeOpenSession(sessionId)))
           )
         )
 
-      const loadSession = Effect.fn("Agent.loadSession")(function*(input: {
-        readonly sessionId: string
-        readonly cwd: string
-        readonly replay: boolean
-        readonly mcpServers: ReadonlyArray<McpServerConfig>
-      }) {
+      const loadSession = Effect.fn("Agent.loadSession")(function*(
+        input: SessionPlace & { readonly sessionId: string; readonly replay: boolean }
+      ) {
         // A deleted session is unknown from then on, under every id its conversation has.
         if (yield* sessionIds.forgotten(input.sessionId)) {
           return yield* new SessionNotFound({ sessionId: input.sessionId })
         }
         const open = sessions.get(input.sessionId)
-        // A session reopened from another directory or with other MCP servers gets a new runtime.
-        const existing = open !== undefined && open.cwd === input.cwd && Equal.equals(open.mcpServers, input.mcpServers)
+        // A session reopened from another directory, with other MCP servers or with other roots gets a
+        // new runtime: the roots are what its MCP servers were given at connect, and Letta's runtime is
+        // the session's, so the two are replaced together.
+        const existing = open !== undefined && open.cwd === input.cwd &&
+            Equal.equals(open.mcpServers, input.mcpServers) && Equal.equals(open.roots, input.roots)
           ? open
           : undefined
         if (open !== undefined && existing === undefined) yield* closeOpenSession(open.id)
@@ -786,6 +820,7 @@ export class Agent extends Context.Service<Agent, {
           ...input,
           conversationId: conversationId.value
         })
+        yield* recordRoots(session)
         const title = Option.filter(
           Option.fromNullishOr(conversation.summary ?? conversation.description),
           Str.isNonEmpty
@@ -837,17 +872,24 @@ export class Agent extends Context.Service<Agent, {
           kept,
           (c) =>
             // A conversation created for a session lacp opened first is listed under that session's id.
-            sessionIds.sessionOf(c.id).pipe(Effect.map((sessionId) => {
-              const id = Option.getOrElse(sessionId, () => c.id)
-              const mapped = cwdMap[`conversation:${c.id}`] ?? sessions.get(id)?.cwd
+            Effect.gen(function*() {
+              const id = Option.getOrElse(yield* sessionIds.sessionOf(c.id), () => c.id)
+              const open = sessions.get(id)
+              const mapped = cwdMap[`conversation:${c.id}`] ?? open?.cwd
+              // An open session's roots are the ones it has now; a closed one's are those it was last opened with.
+              const roots = open?.roots ?? Option.match(yield* sessionIds.read(id), {
+                onNone: (): ReadonlyArray<string> => [],
+                onSome: (record) => record.additionalDirectories ?? []
+              })
               return {
                 sessionId: id,
                 cwd: mapped ?? host.cwd,
                 mapped: mapped !== undefined,
                 title: Option.fromNullishOr(c.summary ?? c.description).pipe(Option.filter((t) => t !== "")),
-                updatedAt: Option.fromNullishOr(c.last_message_at ?? c.updated_at ?? c.created_at)
+                updatedAt: Option.fromNullishOr(c.last_message_at ?? c.updated_at ?? c.created_at),
+                additionalDirectories: roots
               }
-            }))
+            })
         )
         const last = response.conversations.at(-1)
         return {
@@ -1030,6 +1072,18 @@ export class Agent extends Context.Service<Agent, {
             session.ownMessages.delete(clientMessageId)
             return Option.isSome(early) ? onTurnFinished(deps, session, early.value) : Effect.void
           })
+          // The agent is told the session's roots with the first prompt after they changed (Workspace.ts).
+          const listing = session.roots.length === 0 && Option.match(session.toldRoots, {
+              onNone: () => true,
+              onSome: (told) => told.length === 0
+            })
+            ? Option.none()
+            : Option.some(yield* Workspace.listing(fs, path, session.cwd, session.roots))
+          const reminder = Option.flatMap(listing, (list) => Workspace.notice(session.cwd, list, session.toldRoots))
+          const content = Option.match(reminder, {
+            onNone: () => toLettaContent(blocks),
+            onSome: (text) => withReminder(text, toLettaContent(blocks))
+          })
           // The model may ask the user questions only where the client can be asked them.
           const tools = Questions.toolSelection(yield* deps.asksQuestions)
           const accepted = yield* attachment.connection.call(
@@ -1039,7 +1093,7 @@ export class Agent extends Context.Service<Agent, {
               runtime: attachment.runtime,
               payload: {
                 kind: "create_message",
-                messages: [{ role: "user", content: toLettaContent(blocks), client_message_id: clientMessageId }],
+                messages: [{ role: "user", content, client_message_id: clientMessageId }],
                 ...tools
               }
             }),
@@ -1067,6 +1121,18 @@ export class Agent extends Context.Service<Agent, {
             return alreadyInserted(clientMessageId)
           }
           if (Option.isSome(keyed)) yield* recordPrompt(session, clientMessageId)
+          if (Option.isSome(reminder) && Option.isSome(listing)) {
+            const told = Workspace.told(listing.value)
+            session.toldRoots = Option.some(told)
+            yield* sessionIds.upsert(session.id, { toldDirectories: told })
+            yield* logTurn(
+              session,
+              told.length > 0
+                ? `Told the agent the session's additional directories: ${Arr.join(told, ", ")}`
+                : "Told the agent the session has no additional directories any more",
+              "Info"
+            )
+          }
           const early = turn.phase._tag === "Submitted" ? turn.phase.early : Option.none()
           Turn.accept(turn, accepted.disposition === "queued")
           yield* logTurn(
@@ -1283,7 +1349,8 @@ export class Agent extends Context.Service<Agent, {
           yield* Semaphore.withPermits(open.setupLock, 1)(Effect.void)
           return {
             conversationId: Option.map(open.attachment, (attachment) => attachment.runtime.conversation_id),
-            settings: Option.some(open.settings)
+            settings: Option.some(open.settings),
+            toldRoots: open.toldRoots
           }
         }
         const conversationId = sessionIds.isProvisional(sessionId)
@@ -1292,7 +1359,11 @@ export class Agent extends Context.Service<Agent, {
         // An id of lacp's that is not open and has no conversation names nothing to copy.
         if (Option.isNone(conversationId)) return yield* new SessionNotFound({ sessionId })
         yield* storedConversation(conn, sessionId, conversationId.value, cwd)
-        return { conversationId, settings: Option.none<SessionSettings>() }
+        return {
+          conversationId,
+          settings: Option.none<SessionSettings>(),
+          toldRoots: yield* recordedTold(sessionId)
+        }
       })
 
       /**
@@ -1327,11 +1398,9 @@ export class Agent extends Context.Service<Agent, {
           }))
         )
 
-      const forkSession = Effect.fn("Agent.forkSession")(function*(input: {
-        readonly sessionId: string
-        readonly cwd: string
-        readonly mcpServers: ReadonlyArray<McpServerConfig>
-      }) {
+      const forkSession = Effect.fn("Agent.forkSession")(function*(
+        input: SessionPlace & { readonly sessionId: string }
+      ) {
         const conn = yield* connection
         // An id of its own: keyed prompt ids derive from it (PromptKeys.ts), and Letta's
         // record of the source's prompts is not copied, so the child must not reuse them.
@@ -1396,9 +1465,16 @@ export class Agent extends Context.Service<Agent, {
             sessionId: childId,
             conversationId,
             replay: false,
-            mode: Option.flatMap(source.settings, (settings) => settings.mode)
+            mode: Option.flatMap(source.settings, (settings) => settings.mode),
+            // The copy holds what the source was told, so the child is told only where its roots differ.
+            toldRoots: source.toldRoots
           }))
-          yield* sessionIds.upsert(childId, { conversationId, parentSessionId: input.sessionId })
+          yield* sessionIds.upsert(childId, {
+            conversationId,
+            parentSessionId: input.sessionId,
+            ...(session.roots.length > 0 ? { additionalDirectories: session.roots } : {}),
+            ...(Option.isSome(source.toldRoots) ? { toldDirectories: source.toldRoots.value } : {})
+          })
           yield* Effect.logInfo(
             `Forked session ${input.sessionId} into ${childId}: Letta conversation ${conversationId} ` +
               `(agent ${session.agentId}) is a copy of the source's, which was not changed`

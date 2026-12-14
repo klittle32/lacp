@@ -36,6 +36,12 @@
  *     `session/resume`, and show the source's turn and the fork's answer with
  *     no "Unsupported ACP update" row. The fork must have a record of its own
  *     with its conversation and its parent, and the source no further prompt.
+ * 11. The project tracks a second folder outside its own (`t3 project add
+ *     --track`), and lacp advertises `session.additionalDirectories`: T3 must
+ *     send that folder as `additionalDirectories` on the `session/new` of a
+ *     thread (and on none of its provider checks' sessions), and the model
+ *     must have been told it in lacp's reminder, which the scripted model
+ *     quotes back into the thread.
  *
  * Letta Code runs on its local backend against the scripted model in
  * test/fixtures/scripted-model.mjs, so no Letta account or model provider is
@@ -985,6 +991,59 @@ const forkCheck = Effect.fnUntraced(function*(
     + "names its own conversation and its parent, and the source got no further prompt"
 })
 
+/**
+ * A thread of a project that tracks a second folder: T3 sends the folder as an
+ * additional directory, and lacp tells the model. The scripted model answers
+ * `QUOTE_CONTEXT` with the lines it was told that hold the needle, and only
+ * lacp's reminder lists the folder as `- <path>` (T3's own `<workspace_folders>`
+ * block writes `- name (folder): <path>`).
+ */
+const rootsCheck = Effect.fnUntraced(function*(
+  page: Page,
+  base: string,
+  out: string,
+  logFile: string,
+  second: string
+) {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const step = "T3 sends the project's second folder, and the model is told it"
+  yield* startThread(page, base, `QUOTE_CONTEXT - ${second}`)
+  // The prompt shows the path once; the answer, the reminder's line, shows it again.
+  const text = yield* waitForThread(
+    page,
+    step,
+    (text) => Str.includes(text, "NOT_IN_CONTEXT") || occurrences(text, second) >= 2,
+    "3 minutes"
+  )
+  yield* screenshot(page, path.join(out, "11-second-folder.png"))
+  if (Str.includes(text, "NOT_IN_CONTEXT")) {
+    return yield* new SmokeFailed({ step, message: "the model was not told the second folder" })
+  }
+  if (Str.includes(text, "Unsupported ACP update")) {
+    return yield* new SmokeFailed({ step, message: "T3 shows an \"Unsupported ACP update\" row" })
+  }
+  const lines = Str.split(yield* fs.readFileString(logFile).pipe(Effect.mapError(fail("read lacp.log"))), "\n")
+  const opened = Arr.filter(lines, (line) => Str.includes(line, String.raw`\"method\":\"session/new\"`))
+  const withRoots = Arr.filter(opened, (line) => Str.includes(line, String.raw`\"additionalDirectories\":[`))
+  if (!Arr.some(withRoots, (line) => Str.includes(line, second))) {
+    return yield* new SmokeFailed({
+      step,
+      message: `none of T3's ${opened.length} session/new requests names ${second} in additionalDirectories`
+    })
+  }
+  const toldLine = Arr.findFirst(
+    lines,
+    (line) => Str.includes(line, "Told the agent the session's additional directories") && Str.includes(line, second)
+  )
+  if (Option.isNone(toldLine)) {
+    return yield* new SmokeFailed({ step, message: "lacp did not log that it told the agent the folder" })
+  }
+  return `T3 sent the tracked folder as additionalDirectories on ${withRoots.length} of ${opened.length} `
+    + "session/new requests (the threads'; its provider checks send none), and the model quoted lacp's reminder line "
+    + "for it back into the thread"
+})
+
 /** Counts, in lacp's log, the sessions T3 opened and the Letta conversations they created, which only a prompt may do. */
 const conversationCheck = Effect.fnUntraced(function*(logFile: string, prompted: number) {
   const fs = yield* FileSystem.FileSystem
@@ -1080,7 +1139,9 @@ const smoke = Effect.gen(function*() {
   const t3Home = path.join(out, "t3-home")
   const lettaHome = path.join(out, "letta-home")
   const project = path.join(out, "project")
-  for (const dir of [path.join(t3Home, "userdata"), lettaHome, project]) {
+  // A folder outside the project that the project also works in: T3 sends it as an additional directory.
+  const second = path.join(out, "second-folder")
+  for (const dir of [path.join(t3Home, "userdata"), lettaHome, project, second]) {
     yield* fs.makeDirectory(dir, { recursive: true })
   }
   yield* fs.writeFileString(path.join(project, "README.md"), "A project for the lacp smoke test.\n")
@@ -1135,7 +1196,12 @@ const smoke = Effect.gen(function*() {
     ready: /Pairing URL: (\S+)/,
     out
   })
-  yield* run("add the project to T3 Code", t3.binary, ["project", "add", "--title", "lacp-smoke", project], t3Env)
+  yield* run(
+    "add the project to T3 Code",
+    t3.binary,
+    ["project", "add", "--title", "lacp-smoke", "--track", second, project],
+    t3Env
+  )
 
   const browser = yield* launchBrowser(config.browser)
   const page = yield* ui("open a page", () => browser.newPage({ viewport: { width: 1400, height: 900 } }))
@@ -1151,6 +1217,7 @@ const smoke = Effect.gen(function*() {
     const asked = yield* questionCheck(page, base, out, logFile)
     // Before the context window shrinks: a fork keeps its source's model settings.
     const forked = yield* forkCheck(page, base, out, logFile, lettaHome)
+    const rooted = yield* rootsCheck(page, base, out, logFile, second)
     // Last, so that only this thread's conversation gets the small window (the agent's default for new ones).
     const windowSettings = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
       context_window_limit: COMPACTION_WINDOW
@@ -1169,7 +1236,7 @@ const smoke = Effect.gen(function*() {
     )
     // In the thread the compaction check left open.
     const resumedCompacted = yield* resumeCompactedCheck(page, out, logFile, compacted.prompts)
-    // Six threads got a conversation with their first prompt; the resumed ones keep theirs. The fork's
+    // Seven threads got a conversation with their first prompt; the resumed ones keep theirs. The fork's
     // conversation is a copy Letta made, not one a first prompt created.
     return [
       reported,
@@ -1179,9 +1246,10 @@ const smoke = Effect.gen(function*() {
       asked,
       compacted.result,
       resumedCompacted,
-      yield* conversationCheck(logFile, 6),
+      yield* conversationCheck(logFile, 7),
       yield* deleteCheck(logFile, lettaHome),
-      forked
+      forked,
+      rooted
     ]
   }).pipe(Effect.tapError(() => screenshot(page, path.join(out, "failure.png")).pipe(Effect.ignore)))
   for (const result of results) yield* Console.log(`✓ ${result}`)

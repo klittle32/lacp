@@ -11,7 +11,7 @@
  * one. A client that asks for v2 but sends a v1-shaped request is answered as
  * v1, which keeps hybrid clients working.
  */
-import { Array as Arr, Context, Effect, Layer, Match, Option, Ref, Schema } from "effect"
+import { Array as Arr, Context, Effect, Layer, Match, Option, Path, Ref, Result, Schema } from "effect"
 import * as Mcp from "../acp/Mcp.ts"
 import * as ProjectV1 from "../acp/ProjectV1.ts"
 import * as ProjectV2 from "../acp/ProjectV2.ts"
@@ -29,6 +29,7 @@ import { AcpClient } from "./Client.ts"
 import type { AgentError } from "./Errors.ts"
 import * as Features from "./Features.ts"
 import { MODE_CONFIG_ID, MODEL_CONFIG_ID } from "./Settings.ts"
+import * as Workspace from "./Workspace.ts"
 
 /** The terminal-auth method: the client re-runs `lacp setup`, which runs the host's `letta setup`. */
 const SETUP_METHOD_ID = "letta-setup"
@@ -89,6 +90,7 @@ export class AcpServer extends Context.Service<AcpServer, {
       const client = yield* AcpClient
       const agent = yield* Agent
       const config = yield* LacpConfig
+      const path = yield* Path.Path
       const surface = yield* Ref.make(Option.none<Method.Dispatcher>())
 
       /** Terminal auth is only offered where it can work: a terminal-capable client and an interactive login. */
@@ -100,25 +102,44 @@ export class AcpServer extends Context.Service<AcpServer, {
       const authenticate = ({ methodId }: { readonly methodId: string }) =>
         methodId === SETUP_METHOD_ID ? Effect.succeed({}) : Effect.fail(RpcError.invalidParams({ methodId }))
 
-      const listSessions = (
-        params: { readonly cwd?: string | null | undefined; readonly cursor?: string | null | undefined }
-      ) =>
-        rpc(agent.listSessions({ cwd: Option.fromNullishOr(params.cwd), cursor: Option.fromNullishOr(params.cursor) }))
-          .pipe(Effect.map((r) => ({
-            sessions: Arr.map(r.sessions, summary),
-            nextCursor: Option.getOrUndefined(r.nextCursor)
-          })))
+      /** `additionalDirectories` says whether a session's roots are reported: v2 advertises them, v1 does not. */
+      const listSessions =
+        (additionalDirectories: boolean) =>
+        (
+          params: { readonly cwd?: string | null | undefined; readonly cursor?: string | null | undefined }
+        ) =>
+          rpc(
+            agent.listSessions({ cwd: Option.fromNullishOr(params.cwd), cursor: Option.fromNullishOr(params.cursor) })
+          )
+            .pipe(Effect.map((r) => ({
+              sessions: Arr.map(r.sessions, (s) => ({
+                ...summary(s),
+                ...(additionalDirectories && s.additionalDirectories.length > 0
+                  ? { additionalDirectories: s.additionalDirectories }
+                  : {})
+              })),
+              nextCursor: Option.getOrUndefined(r.nextCursor)
+            })))
 
       const closeSession = ({ sessionId }: { readonly sessionId: string }) =>
         agent.closeSession(sessionId).pipe(Effect.as({}))
 
       // --- v1 ---------------------------------------------------------------
 
+      /** v1 does not advertise `additionalDirectories`, so a v1 session has its directory and nothing else. */
+      const NO_ROOTS: ReadonlyArray<string> = []
+
       /** `session/load` (with the history replayed first) and `session/resume`. */
       const loadV1 = (replay: boolean) => (params: typeof V1.LoadSessionRequest.Type) =>
         Mcp.fromWire(1, params.mcpServers).pipe(
           Effect.flatMap((mcpServers) =>
-            rpc(agent.loadSession({ sessionId: params.sessionId, cwd: params.cwd, replay, mcpServers }))
+            rpc(agent.loadSession({
+              sessionId: params.sessionId,
+              cwd: params.cwd,
+              roots: NO_ROOTS,
+              replay,
+              mcpServers
+            }))
           ),
           Effect.map((setup) => v1Options(setup.configOptions))
         )
@@ -154,7 +175,7 @@ export class AcpServer extends Context.Service<AcpServer, {
         Features.advertised((c) => ({ ...c, mcpCapabilities: { http: true, sse: false } }), [
           Method.handle(V1.NewSession, (params) =>
             Mcp.fromWire(1, params.mcpServers).pipe(
-              Effect.flatMap((mcpServers) => rpc(agent.newSession({ cwd: params.cwd, mcpServers }))),
+              Effect.flatMap((mcpServers) => rpc(agent.newSession({ cwd: params.cwd, roots: NO_ROOTS, mcpServers }))),
               Effect.map((setup) => ({
                 sessionId: setup.sessionId,
                 ...v1Options(setup.configOptions)
@@ -162,7 +183,7 @@ export class AcpServer extends Context.Service<AcpServer, {
             ))
         ]),
         Features.advertised((c) => ({ ...c, sessionCapabilities: { ...c.sessionCapabilities, list: {} } }), [
-          Method.handle(V1.ListSessions, listSessions)
+          Method.handle(V1.ListSessions, listSessions(false))
         ]),
         Features.advertised((c) => ({ ...c, sessionCapabilities: { ...c.sessionCapabilities, resume: {} } }), [
           Method.handle(V1.ResumeSession, loadV1(false))
@@ -200,6 +221,18 @@ export class AcpServer extends Context.Service<AcpServer, {
           Effect.flatMap((state) => client.emit(sessionId, { _tag: "State", state }))
         )
 
+      /**
+       * A v2 request's `additionalDirectories` as the session's roots. A path
+       * that is not absolute is `-32602`, and nothing is opened: the spec says
+       * each MUST be absolute, and a relative one names no directory.
+       */
+      const rootsOf = (directories: ReadonlyArray<string> | null | undefined) =>
+        Result.match(Workspace.fromWire(path, directories), {
+          onFailure: (invalid) =>
+            Effect.fail(RpcError.invalidParams({ additionalDirectories: invalid.path, reason: invalid.reason })),
+          onSuccess: (roots) => Effect.succeed(roots)
+        })
+
       /** The v2 surface for one client: its profile says whether it shows one session's options for all models. */
       const v2 = (profile: ClientProfile) => {
         const everyModel = profile.quirks.everyModelOptions
@@ -222,26 +255,38 @@ export class AcpServer extends Context.Service<AcpServer, {
               Method.handleNotification(V2.Cancel, ({ sessionId }) => agent.cancel(sessionId, "reject"))
             ]
           ),
-          Features.advertised((c) => ({ ...c, session: { ...c.session, mcp: { stdio: {}, http: {} } } }), [
-            Method.handle(V2.NewSession, (params) =>
-              Mcp.fromWire(2, params.mcpServers).pipe(
-                Effect.flatMap((mcpServers) => rpc(agent.newSession({ cwd: params.cwd, mcpServers }))),
-                Effect.map((setup) => ({
-                  sessionId: setup.sessionId,
-                  configOptions: ProjectV2.configOptions(setup.configOptions, everyModel),
-                  availableCommands: ProjectV2.commands(setup.commands)
-                }))
-              )),
+          // Session setup carries two capabilities: the client's MCP servers, and its additional
+          // directories, which lacp tells the agent and those servers about and grants nothing for
+          // (see Workspace.ts).
+          Features.advertised((c) => ({
+            ...c,
+            session: { ...c.session, mcp: { stdio: {}, http: {} }, additionalDirectories: {} }
+          }), [
+            Method.handle(
+              V2.NewSession,
+              (params) =>
+                Effect.all([Mcp.fromWire(2, params.mcpServers), rootsOf(params.additionalDirectories)]).pipe(
+                  Effect.flatMap(([mcpServers, roots]) =>
+                    rpc(agent.newSession({ cwd: params.cwd, roots, mcpServers }))
+                  ),
+                  Effect.map((setup) => ({
+                    sessionId: setup.sessionId,
+                    configOptions: ProjectV2.configOptions(setup.configOptions, everyModel),
+                    availableCommands: ProjectV2.commands(setup.commands)
+                  }))
+                )
+            ),
             Method.handle(V2.ResumeSession, (params) => {
               const replayFrom = params.replayFrom
               if (replayFrom !== undefined && replayFrom !== null && replayFrom.type !== "start") {
                 return Effect.fail(RpcError.invalidParams({ replayFrom }))
               }
-              return Mcp.fromWire(2, params.mcpServers).pipe(
-                Effect.flatMap((mcpServers) =>
+              return Effect.all([Mcp.fromWire(2, params.mcpServers), rootsOf(params.additionalDirectories)]).pipe(
+                Effect.flatMap(([mcpServers, roots]) =>
                   rpc(agent.loadSession({
                     sessionId: params.sessionId,
                     cwd: params.cwd,
+                    roots,
                     replay: replayFrom?.type === "start",
                     mcpServers
                   }))
@@ -270,9 +315,12 @@ export class AcpServer extends Context.Service<AcpServer, {
                   reason: "lacp forks a session at its latest position only and announces no cursors to fork at"
                 }))
               }
-              return Mcp.fromWire(2, params.mcpServers ?? undefined).pipe(
-                Effect.flatMap((mcpServers) =>
-                  rpc(agent.forkSession({ sessionId: params.sessionId, cwd: params.cwd, mcpServers }))
+              return Effect.all([
+                Mcp.fromWire(2, params.mcpServers ?? undefined),
+                rootsOf(params.additionalDirectories)
+              ]).pipe(
+                Effect.flatMap(([mcpServers, roots]) =>
+                  rpc(agent.forkSession({ sessionId: params.sessionId, cwd: params.cwd, roots, mcpServers }))
                 ),
                 Effect.map((setup) => ({
                   sessionId: setup.sessionId,
@@ -291,7 +339,7 @@ export class AcpServer extends Context.Service<AcpServer, {
                   Effect.as({})
                 )
             ),
-            Method.handle(V2.ListSessions, listSessions),
+            Method.handle(V2.ListSessions, listSessions(true)),
             Method.handle(V2.CloseSession, closeSession),
             Method.handle(
               V2.SetSessionConfigOption,

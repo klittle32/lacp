@@ -582,6 +582,35 @@ the installed package's source (`letta.js`).
 - **Not run:** Letta Cloud. By the source the compaction runs on the server there, and the command's answer is
   built from the same three fields.
 
+Done on 2026-12-14 for #21 (the tables above describe lacp before it), against Letta Code 0.34.98 on its local
+backend with the scripted model, on throwaway homes. See "Additional directories" in `docs/architecture.md`.
+
+- **Letta Code has no extra root for one session.** `runtime_start` carries `cwd`, `mode` and
+  `workspace_sandbox`, which confines and adds nothing. `input` has no field for client context. The one list of
+  extra directories is `permissions.additionalDirectories` in a settings file, which every session of that
+  directory or that user shares (read in `letta.js`).
+- **Letta's tools are not confined to the cwd in any mode (run).** In `unrestricted` a read, a write and a
+  shell command in an unrelated directory ran unasked. In `acceptEdits` `Read` and `Write` there ran unasked and
+  the shell was asked. In `standard` `Read` ran unasked anywhere, `Write` was asked in the cwd and outside it
+  alike, `cat` was unasked in the cwd and asked outside it. The permission request has the same shape in both
+  places. Only the title differs (a relative path or an absolute one).
+- **Letta's own setting changes one thing (run).** With the directory in `permissions.additionalDirectories` of
+  `<cwd>/.letta/settings.local.json`, `cat` there was no longer asked. The agent is told nothing more: its
+  environment reminder names the current working directory only.
+- **Decision: the roots are context, not a grant.** lacp advertises `session.additionalDirectories` on v2 and
+  tells the agent the roots in a `<system-reminder>` text part ahead of the next prompt, once per change. That
+  is the channel Letta's own listener uses for its reminders (`prependReminderPartsToContent`), and the text
+  says the application sent it and the user did not type it. The roots also answer an MCP server's `roots/list`
+  and `session/list`, and are kept in the session record. lacp does not write Letta's settings and answers no
+  permission request itself, so no access changes. v1 does not advertise the field and ignores it.
+- **Run:** `test/additional-directories.test.ts` (fake Letta), one test in `test/e2e.test.ts` (real Letta: the
+  model quotes the root once, a `Write` there asks exactly as without the root, a resume without roots
+  withdraws it), and step 11 of `npm run smoke:t3` with T3 Code 0.1.17-nightly.20261214.6214, which sends a
+  project's tracked folder (`t3 project add --track`) on `session/new`, `session/resume` and `session/fork`
+  once the capability is advertised.
+- **Not run:** Zed (read in source: it sends its other worktrees once the capability is advertised and reads
+  them back from `session/list`) and Letta Cloud.
+
 ## Not determined
 
 - Whether Letta's cloud backend returns `otid` on stored rows, and what its assistant ids look like.

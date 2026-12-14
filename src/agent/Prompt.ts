@@ -46,6 +46,19 @@ export const toLettaContent = (blocks: ReadonlyArray<ContentBlock>): string | Re
   return parts
 }
 
+/**
+ * Puts a `<system-reminder>` of lacp's before a prompt, as its own text part.
+ * Letta Code puts its own reminders before a user message the same way, and
+ * every reader of the stored message drops them (`Translator.stripInjected`).
+ */
+export const withReminder = (
+  reminder: string,
+  content: string | ReadonlyArray<MessageContentPart>
+): ReadonlyArray<MessageContentPart> => [
+  { type: "text", text: reminder },
+  ...(typeof content === "string" ? [{ type: "text" as const, text: content }] : content)
+]
+
 /** The prompt as plain text (for slash-command detection). */
 export const plainText = (blocks: ReadonlyArray<ContentBlock>) =>
   pipe(

@@ -37,6 +37,7 @@ src/
 │   ├── AgentResolver.ts  which Letta agent a session uses: configured, the host's last one, or a new one
 │   ├── Settings.ts       a session's model, effort and mode: config options and applying changes (a service)
 │   ├── SessionIds.ts     lacp's own ids for sessions created before their conversation, and each session's stored record
+│   ├── Workspace.ts      a session's additional workspace roots: validation, what the agent is told of them, and when
 │   ├── Errors.ts         the core's errors, mapped onto JSON-RPC errors by AcpServer
 │   ├── Client.ts         the client port: the client's profile; emit events / request permission / ask questions on its surface
 │   ├── Prompt.ts         ACP prompt content → Letta message content; slash-command detection
@@ -100,9 +101,9 @@ session again. Sessions opened on a stored conversation (`session/load`, `sessio
 id) start their runtime at once.
 
 A record is one JSON file, `session-<sessionId>.json`:
-`{ "version": 1, "sessionId", "conversationId"?, "promptIds"?, "parentSessionId"?, "deletedAt"? }`
-(`promptIds`: see "Idempotency keys" below; `parentSessionId`: see "Forking a session"; `deletedAt`: see
-"Deleting a session"), read,
+`{ "version": 1, "sessionId", "conversationId"?, "promptIds"?, "parentSessionId"?, "additionalDirectories"?, "toldDirectories"?, "deletedAt"? }`
+(`promptIds`: see "Idempotency keys" below; `parentSessionId`: see "Forking a session"; `additionalDirectories`
+and `toldDirectories`: see "Additional directories"; `deletedAt`: see "Deleting a session"), read,
 upserted and removed through `SessionIds`, and written whole (a temporary file, then a rename). A session opened
 on a conversation id can have a record too, under that id. `conversation-<conversationId>.json` is an index
 entry, `{ sessionId, conversationId }`, from a conversation to the `lacp-` session whose record names it. It
@@ -220,8 +221,8 @@ method and its capabilities are unchanged.
 - **The request** is read leniently (`V2.ForkSessionRequest`): `sessionId` and `cwd` are required, as in both
   shapes. T3 Code's alpha.3 request adds `mcpServers` and `additionalDirectories`; beta.7 adds `cursorId`,
   `systemPrompt` and `configOptions`. Omitted and `null` are the same. `systemPrompt` and `configOptions` are
-  for capabilities lacp does not advertise and are not read. `additionalDirectories` is ignored, as on
-  `session/new`.
+  for capabilities lacp does not advertise and are not read. `additionalDirectories` are the child's roots (see
+  "Additional directories").
 - **Cut points are refused.** lacp announces no `cursor_update`, so no `cursorId` can be valid: any non-null
   `cursorId` is `-32602`, and nothing is forked. The same goes for the fields another draft might put a cut
   point in (`cursor`, `messageId`, `position`), so a request for an earlier point is never served as a head
@@ -276,6 +277,105 @@ method and its capabilities are unchanged.
   not ACP child sessions (`subagent_update`), so the rule that those cannot be deleted does not apply.
 - **Not exposed.** `parentSessionId` is in the record only. Nothing on the wire names a session's parent, and
   `session/list` does not report it.
+
+## Additional directories
+
+ACP v2 `additionalDirectories` (capability `session.additionalDirectories`) are a session's workspace roots
+besides its `cwd`, on `session/new`, `session/resume` and `session/fork`. lacp honors them as **workspace
+context and nothing else**: it tells the agent and the client's MCP servers that the directories belong to the
+workspace, and it reports them in `session/list`. It grants no access, because Letta Code has none to grant per
+session and does not need one. v1 is unchanged: its capabilities do not name the field and a v1 request's
+`additionalDirectories` is not read.
+
+**What Letta Code has** (0.34.98; the first three read in its source, the rest run on its local backend with
+the scripted model):
+
+- No field of `runtime_start`, `input` or `change_device_state` names a second directory. A runtime has one
+  `cwd`. `get_cwd_map` and `set_boot_working_directory` are about that one directory.
+- Its only list of further directories is `permissions.additionalDirectories` in the settings files:
+  `~/.letta/settings.json`, `<cwd>/.letta/settings.json` and `<cwd>/.letta/settings.local.json`. It is read per
+  working directory, so it is shared by every session and every Letta client in that directory, and it is the
+  user's file.
+- `runtime_start` also takes a `workspace_sandbox` (a root and an isolation root). It confines a runtime to one
+  root, the opposite of adding one, and lacp does not request it.
+- **Letta's tools are not confined to the working directory.** With the session in directory A, the agent read,
+  wrote and ran shell commands on files in an unrelated directory B in every mode tried:
+
+  | Mode           | Read tool in B | Write tool in B                | `cat` of a file in B                        | Shell write in B |
+  | -------------- | -------------- | ------------------------------ | ------------------------------------------- | ---------------- |
+  | `unrestricted` | no question    | no question                    | no question                                 | no question      |
+  | `acceptEdits`  | no question    | no question                    | asked                                       | asked            |
+  | `standard`     | no question    | asked (as for a file in A too) | asked (in A it is not: a read-only command) | asked            |
+
+- The one thing a directory in `permissions.additionalDirectories` changes: a read-only shell command on a path
+  inside it is no longer asked about (`cat` of the file in B ran without a question once B was in the project's
+  `settings.local.json`). File reads are never asked about, and writes are asked about inside `cwd` too.
+- The approval request for a path outside `cwd` has the same shape as for one inside it. Only the title differs:
+  a path inside is shown relative to `cwd`, one outside as given.
+- The agent is told its working directory in a `<system-reminder>` that Letta Code puts before the user's
+  message as a text part of its own ("Current working directory"). Nothing tells it of any other directory,
+  also when the settings name one.
+
+**What lacp does**, given that:
+
+- **It tells the agent** (`Workspace.ts`). The first prompt of a session with roots is sent to Letta as content
+  parts: a text part with lacp's `<system-reminder>` (it lists the roots, says relative paths still resolve
+  against the working directory, and says that the list grants no permission), then the user's prompt. This is
+  how Letta Code adds its own context (`prependReminderPartsToContent` in its listener), and every reader drops
+  such parts again: lacp's replay (`Translator.stripInjected`) shows the user's text only, and the client's echo
+  (`user_message`) is built from the ACP prompt, not from what Letta was sent. The user's own text is never
+  rewritten. A slash command carries no reminder: it is not a message.
+- **Once per change.** A session keeps what its conversation was last told (`Session.toldRoots`, in the record
+  as `toldDirectories`). A prompt carries the reminder only when the list to tell differs from that, so a
+  session without roots sends exactly what it sent before, and a later lacp does not repeat what an earlier one
+  said. It is recorded once Letta accepted the prompt. After a compaction that lacp saw finish, the list is told
+  again with the next prompt, since the summary may not name it (in the same lacp only).
+- **What is told** is read against the disk at that moment (`Workspace.listing`): roots equal to `cwd` or inside
+  it are left out, and two roots that are the same directory (a symlink and its target; T3 Code sends each
+  folder under its stored path and its real one) are listed once, under the first spelling. A root that does
+  not exist is listed and marked: the client named it, and it may be created later. At most 32 are listed and
+  the rest counted. A path containing `<` or `>` is counted and not written into the reminder, which it could
+  close.
+- **A resume states the whole list** (the spec: "the complete resulting additional-root list"; omitted, `null`
+  and `[]` are none). If it differs from what the conversation was told, the next prompt says so: a new list
+  replaces the old one, and an empty one tells the agent the earlier directories are no longer part of the
+  workspace. A v1 resume has no roots, so a conversation a v2 client gave roots is told the same.
+- **The client's MCP servers** get the roots from `roots/list`, after the working directory. MCP roots are fixed
+  when a server connects, so an open session resumed with other roots is closed and reopened on its
+  conversation (`Agent.loadSession`), as for another `cwd` or other MCP servers: the runtime is not reused. With
+  the same roots it is.
+- **Validation** (`Workspace.fromWire`, in `AcpServer.ts` before anything is opened). Each path must be absolute;
+  a relative or empty one, or one with a control character, is `-32602` with the path in `data`, and no session
+  is created, resumed or forked. Paths are normalized by their text (`..`, repeated and trailing separators) and
+  duplicates dropped, in the client's order. Nothing is read from disk at that point, so a root need not exist.
+- **The record** holds `additionalDirectories` (the roots the session was last opened with, as normalized) and
+  `toldDirectories`. Nothing opens from the first: it is what `session/list` reports for a session that is not
+  open (`SessionInfo.additionalDirectories`, v2 only; an open session reports the roots it has). A session
+  without roots gets neither field, and a session that never had a prompt still has no file.
+- **A fork** has the roots of its request, not its source's. The copied conversation holds what the source was
+  told, so the child starts from the source's `toldDirectories` and is told only where its own list differs.
+- **Sessions are separate**: roots live in the session and its record. Two sessions in one directory with
+  different roots each tell their own conversation their own list.
+
+**What it does not do**, on purpose:
+
+- **No access is granted or widened.** lacp answers no approval on its own, sends Letta no mode or rule because
+  of a root, and never writes `permissions.additionalDirectories`: that file is the user's, applies to every
+  session in the directory and outlives the session, so it cannot hold one session's roots. In `standard` and
+  `acceptEdits` mode the user is therefore still asked about a read-only shell command in an additional
+  directory, where Letta would not ask inside `cwd`. That is the whole difference between a root and `cwd` in
+  Letta.
+- **No confinement either.** Without roots, and with them, the agent can reach any path the permission mode
+  lets it. `additionalDirectories` is not a sandbox in lacp, and removing a root removes it from what the agent
+  is told, not from what its tools can reach.
+- **Telling is advice.** The reminder is context for the model. Nothing forces a model to use or to respect it.
+
+**Clients** (read in their source, see `docs/decisions/0002-evidence/`): Zed sends only the first work
+directory of a project until the capability is advertised, and all of them after. T3 Code sends a thread's
+folders outside its `cwd` (a project's tracked folders, `t3 project add --track`), each under two spellings,
+once the capability is advertised, and never for the sessions of its provider checks. T3 Code also lists the
+folders itself, in a `<workspace_folders>` block it adds to the prompt, so with T3 Code the agent is told twice.
+Run with T3 Code in `npm run smoke:t3` (step 11).
 
 ## History replay
 

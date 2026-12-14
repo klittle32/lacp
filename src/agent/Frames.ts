@@ -126,12 +126,22 @@ export const openCompaction = Effect.fnUntraced(function*(deps: Deps, session: S
   yield* emit(deps, session, { _tag: "Compaction", compactionId, status: "in_progress" })
 })
 
+/**
+ * A finished compaction replaced the messages that told the agent the
+ * session's additional directories with a summary, which may not name them:
+ * the next prompt tells it again (see `Workspace.notice`).
+ */
+const forgetToldRoots = (session: Session) => {
+  session.toldRoots = Option.none()
+}
+
 /** Reports how the compaction in progress ended. With none in progress there is nothing to report. */
 export const closeCompaction = (deps: Deps, session: Session, end: CompactionEnd) =>
   Effect.suspend(() => {
     const open = session.compaction
     if (Option.isNone(open)) return Effect.void
     session.compaction = Option.none()
+    if (end.status === "completed") forgetToldRoots(session)
     return emit(deps, session, compactionEnded(open.value, end))
   })
 
@@ -143,6 +153,7 @@ const completeCompaction = Effect.fnUntraced(function*(deps: Deps, session: Sess
   const fresh = yield* newCompactionId(deps)
   const compactionId = Option.getOrElse(session.compaction, () => fresh)
   session.compaction = Option.none()
+  forgetToldRoots(session)
   yield* emit(
     deps,
     session,

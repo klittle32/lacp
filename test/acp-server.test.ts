@@ -25,7 +25,13 @@ describe("initialize", () => {
       assert.strictEqual(reply.result.protocolVersion, 2)
       assert.strictEqual(reply.result.info.name, "lacp")
       assert.deepStrictEqual(reply.result.capabilities, {
-        session: { prompt: { image: {}, embeddedContext: {} }, mcp: { stdio: {}, http: {} }, delete: {}, fork: {} }
+        session: {
+          prompt: { image: {}, embeddedContext: {} },
+          mcp: { stdio: {}, http: {} },
+          additionalDirectories: {},
+          delete: {},
+          fork: {}
+        }
       })
       assert.isUndefined(reply.result.agentInfo)
     }))

@@ -92,8 +92,8 @@ const interruptOnLog = (text: string) =>
     ])
   )
 
-const NEW = { cwd: "/work", mcpServers: [] }
-const LOAD = { sessionId: "conv-old", cwd: "/work", replay: false, mcpServers: [] }
+const NEW = { cwd: "/work", roots: [], mcpServers: [] }
+const LOAD = { sessionId: "conv-old", cwd: "/work", roots: [], replay: false, mcpServers: [] }
 
 describe("interrupting a new session", () => {
   it.live("closes it when interrupted before it was handed over", () =>

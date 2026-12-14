@@ -61,6 +61,17 @@ const Fields = Schema.Struct({
    */
   parentSessionId: Schema.optionalKey(Schema.String),
   /**
+   * The additional workspace roots the session was last opened with (ACP
+   * `additionalDirectories`, see Workspace.ts), which `session/list` reports.
+   * A resume states its own roots, so these open nothing.
+   */
+  additionalDirectories: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * The roots the conversation was last told, so that a later lacp tells it
+   * only of a change. Absent when it was told nothing.
+   */
+  toldDirectories: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
    * When `session/delete` forgot the conversation this record is filed under
    * (an ISO time). Only its presence counts: the conversation is then not
    * listed, and no session id of it opens.

@@ -1352,4 +1352,147 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
       300_000
     )
   })
+
+  // #21: what `additionalDirectories` does on a real Letta Code. The scripted model reports what it was
+  // told (`QUOTE_CONTEXT`) and uses Letta's own tools on a file in the second root (`CALL_TOOL`).
+  describe("additional directories", () => {
+    /** One prompt and its whole turn. Returns what the agent said, and the permission requests of the turn. */
+    const turn = (client: TestClient, sessionId: string, text: string) =>
+      Effect.gen(function*() {
+        const from = (yield* client.updates).length
+        const asked = (yield* client.agentRequests).length
+        const receipt = yield* client.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] })
+        assert.isUndefined(receipt.error)
+        const messageId = receipt.result.messageId as string
+        yield* client.update((u) => u.sessionUpdate === "user_message" && u.messageId === messageId, from)
+        // Letta may still report the end of earlier work: the turn's updates begin at its own prompt.
+        const began = pipe(
+          yield* client.updates,
+          Arr.findFirstIndex((u) => u.sessionUpdate === "user_message" && u.messageId === messageId),
+          Option.getOrThrow
+        )
+        yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "idle", began)
+        return {
+          said: pipe(
+            (yield* client.updates).slice(began),
+            Arr.filter((u) => u.sessionUpdate === "agent_message_chunk"),
+            Arr.map((u): string => u.content.text),
+            Arr.join("")
+          ),
+          permissions: Arr.map((yield* client.agentRequests).slice(asked), (request) => request.params.title as string)
+        }
+      })
+
+    const callTool = (name: string, args: Record<string, unknown>) =>
+      Effect.map(encodeJson({ name, args }), (call) => `CALL_TOOL ${call}`)
+
+    it.live(
+      "ACP v2: the agent is told a session's second root once, works in it, and is asked exactly as without it",
+      () =>
+        Effect.gen(function*() {
+          const fs = yield* FileSystem.FileSystem
+          const lmStudioUrl = yield* serveScriptedModel(scriptedModel)
+          const host = yield* makeHost({ _tag: "Model", lmStudioUrl })
+          const other = yield* fs.realPath(yield* tempDirectory("lacp-e2e-other-"))
+          const listedLine = `- ${other}`
+          const inOther = (name: string) => host.path.join(other, name)
+          yield* fs.writeFileString(inOther("notes.txt"), "SECOND-ROOT-NOTES")
+
+          const sessionId = yield* Effect.gen(function*() {
+            const client = yield* serveOn(host)
+            const init = yield* client.request("initialize", initializeHybrid)
+            assert.deepStrictEqual(init.result.capabilities.session.additionalDirectories, {})
+
+            // Without the root, nothing tells the agent the directory exists: Letta names the working directory only.
+            const bare = (yield* client.request("session/new", { cwd: host.cwd })).result.sessionId as string
+            assert.strictEqual((yield* turn(client, bare, `QUOTE_CONTEXT ${other}`)).said, "NOT_IN_CONTEXT")
+            assert.include((yield* turn(client, bare, "QUOTE_CONTEXT Current working directory")).said, host.cwd)
+            // Letta's tools reach it all the same, asking as they ask anywhere (standard mode): the
+            // root grants nothing that was missing.
+            const before = yield* turn(
+              client,
+              bare,
+              yield* callTool("Write", { file_path: inOther("bare.txt"), content: "from the bare session" })
+            )
+            assert.strictEqual(before.permissions.length, 1)
+            assert.strictEqual(yield* fs.readFileString(inOther("bare.txt")), "from the bare session")
+
+            // With it: the agent's first request names the root, in lacp's reminder.
+            const rooted = (yield* client.request("session/new", { cwd: host.cwd, additionalDirectories: [other] }))
+              .result.sessionId as string
+            const told = yield* turn(client, rooted, `QUOTE_CONTEXT ${listedLine}`)
+            assert.deepStrictEqual(Str.split(told.said, "\n"), [listedLine])
+            assert.include(
+              (yield* turn(client, rooted, "QUOTE_CONTEXT grants no permission")).said,
+              "every tool call is approved as it was before"
+            )
+            // It reads and writes there with Letta's own tools. A read is not asked about, a write is:
+            // the same as in the session without the root.
+            const read = yield* turn(client, rooted, yield* callTool("Read", { file_path: inOther("notes.txt") }))
+            assert.include(read.said, "SECOND-ROOT-NOTES")
+            assert.deepStrictEqual(read.permissions, [])
+            const written = yield* turn(
+              client,
+              rooted,
+              yield* callTool("Write", { file_path: inOther("rooted.txt"), content: "from the rooted session" })
+            )
+            assert.strictEqual(written.permissions.length, 1)
+            assert.strictEqual(yield* fs.readFileString(inOther("rooted.txt")), "from the rooted session")
+            // Told once: after four more prompts the conversation still names the root in one line.
+            assert.deepStrictEqual(Str.split((yield* turn(client, rooted, `QUOTE_CONTEXT ${listedLine}`)).said, "\n"), [
+              listedLine
+            ])
+            // The bare session's conversation was told nothing meanwhile.
+            assert.strictEqual((yield* turn(client, bare, `QUOTE_CONTEXT ${listedLine}`)).said, "NOT_IN_CONTEXT")
+
+            // Listed with its roots; a replay shows the user's prompts and none of the reminder.
+            const sessions = (yield* client.request("session/list", {})).result.sessions as Array<any>
+            const rootsOf = (id: string) =>
+              Arr.findFirst(sessions, (s) => s.sessionId === id).pipe(Option.getOrThrow).additionalDirectories
+            assert.deepStrictEqual(rootsOf(rooted), [other])
+            assert.isUndefined(rootsOf(bare))
+            yield* client.request("session/close", { sessionId: rooted })
+            const from = (yield* client.updates).length
+            const resumed = yield* client.request("session/resume", {
+              sessionId: rooted,
+              cwd: host.cwd,
+              additionalDirectories: [other],
+              replayFrom: { type: "start" }
+            })
+            assert.isUndefined(resumed.error)
+            const replayed = pipe(
+              (yield* client.updates).slice(from),
+              Arr.filter((u) => u.sessionUpdate === "user_message_chunk"),
+              Arr.map((u): string => u.content.text)
+            )
+            assert.strictEqual(replayed[0], `QUOTE_CONTEXT ${listedLine}`)
+            assert.isFalse(Arr.some(replayed, Str.includes("system-reminder")))
+            return rooted
+          }).pipe(Effect.scoped)
+
+          // A later lacp and App Server: the conversation was told already, so the same root is not told again,
+          // and a resume without it withdraws it.
+          const client = yield* serveOn(host)
+          yield* client.request("initialize", initializeHybrid)
+          yield* client.request("session/resume", { sessionId, cwd: host.cwd, additionalDirectories: [other] })
+          assert.deepStrictEqual(
+            Str.split((yield* turn(client, sessionId, `QUOTE_CONTEXT ${listedLine}`)).said, "\n"),
+            [
+              listedLine
+            ]
+          )
+          yield* client.request("session/close", { sessionId })
+          yield* client.request("session/resume", { sessionId, cwd: host.cwd })
+          assert.include(
+            (yield* turn(client, sessionId, "QUOTE_CONTEXT now only the current working directory")).said,
+            "no longer part of it"
+          )
+          const listedAfter = (yield* client.request("session/list", {})).result.sessions as Array<any>
+          assert.isUndefined(
+            Arr.findFirst(listedAfter, (s) => s.sessionId === sessionId).pipe(Option.getOrThrow).additionalDirectories
+          )
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      300_000
+    )
+  })
 })

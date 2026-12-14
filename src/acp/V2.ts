@@ -183,7 +183,8 @@ export const AvailableCommand = Schema.Struct({
 
 export const NewSessionRequest = Schema.Struct({
   cwd: Schema.String,
-  additionalDirectories: opt(Schema.Array(Schema.String)),
+  /** `null` reads as omitted (`x-deserialize-default-on-null` in the schema): no additional roots. */
+  additionalDirectories: optNull(Schema.Array(Schema.String)),
   mcpServers: opt(McpServers),
   _meta: Meta
 })
@@ -202,7 +203,8 @@ export const ReplayFrom = Schema.Struct({ type: Schema.String, _meta: Meta })
 export const ResumeSessionRequest = Schema.Struct({
   sessionId: Schema.String,
   cwd: Schema.String,
-  additionalDirectories: opt(Schema.Array(Schema.String)),
+  /** `null` reads as omitted (`x-deserialize-default-on-null` in the schema): no additional roots. */
+  additionalDirectories: optNull(Schema.Array(Schema.String)),
   mcpServers: opt(McpServers),
   replayFrom: optNull(ReplayFrom),
   _meta: Meta

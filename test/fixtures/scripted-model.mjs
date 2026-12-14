@@ -13,6 +13,12 @@
 //   it ("No question tool was offered." otherwise). After the tool's receipt the agent says it is waiting.
 // - The turn Letta runs for the answer (a <task-notification> with an <ask-user-question-response>)
 //   reports it: "ANSWER answered: {...}" with the answers by question, or "ANSWER dismissed".
+// - "CALL_TOOL {"name": …, "args": {…}}" (the JSON runs to the end of its line) makes the agent call that
+//   tool once, and then report what it returned: "TOOL_RETURNED: …" (its first 400 characters).
+//   "No such tool was offered: NAME (offered: …)" when Letta does not offer it.
+// - "QUOTE_CONTEXT needle" answers with every line of the request's system prompt and user messages that
+//   contains the needle, or "NOT_IN_CONTEXT". It is how a test reads what the model was told; what the
+//   model said itself and what its tools returned are left out.
 // - Anything else (titles, reflection) gets "ok".
 import http from "node:http"
 
@@ -78,6 +84,30 @@ const reply = async (body) => {
         function: { name: "AskUserQuestion", arguments: JSON.stringify({ questions: QUESTIONS }) }
       }]
     }]
+  }
+  if (user.includes("CALL_TOOL ")) {
+    if (last?.role === "tool") return [{ content: `TOOL_RETURNED: ${textOf(last).slice(0, 400)}` }]
+    const call = JSON.parse(user.split("CALL_TOOL ")[1].split("\n")[0])
+    const offered = (body.tools ?? []).map((t) => t.function?.name)
+    if (!offered.includes(call.name)) {
+      return [{ content: `No such tool was offered: ${call.name} (offered: ${offered.join(", ")})` }]
+    }
+    return [{
+      tool_calls: [{
+        index: 0,
+        id: `call_tool_${Date.now()}`,
+        type: "function",
+        function: { name: call.name, arguments: JSON.stringify(call.args ?? {}) }
+      }]
+    }]
+  }
+  if (user.includes("QUOTE_CONTEXT ")) {
+    const needle = user.split("QUOTE_CONTEXT ")[1].split("\n")[0].trim()
+    const lines = messages
+      .filter((m) => m.role !== "assistant" && m.role !== "tool")
+      .flatMap((m) => textOf(m).split("\n"))
+      .filter((line) => line.includes(needle) && !line.includes("QUOTE_CONTEXT"))
+    return [{ content: lines.length > 0 ? lines.join("\n") : "NOT_IN_CONTEXT" }]
   }
   if (last?.role === "tool") return [{ content: "Started a worker; it will report back." }]
   if (user.includes("<task-notification>")) {

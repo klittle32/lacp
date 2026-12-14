@@ -61,6 +61,20 @@ export interface Session {
   /** The Letta agent; a session opened without one gets it with its conversation (request fiber). */
   readonly agentId: string
   readonly cwd: string
+  /**
+   * The session's additional workspace roots (`Workspace.fromWire`). They are
+   * fixed for the session: one reopened with other roots is a new session
+   * object, as for another directory.
+   */
+  readonly roots: ReadonlyArray<string>
+  /**
+   * The roots the conversation was last told (see `Workspace.notice`); none
+   * when it was told nothing, or when a compaction may have dropped what it
+   * was told. Set by the request fiber once Letta took the prompt that says
+   * so, under the turn lock; reset by the fiber that reports a finished
+   * compaction.
+   */
+  toldRoots: Option.Option<ReadonlyArray<string>>
   readonly scope: Scope.Closeable
   readonly translator: Translator.Translator
   readonly turnLock: Semaphore.Semaphore
@@ -232,6 +246,9 @@ export interface SessionInput {
   readonly id: string
   readonly agentId: string
   readonly cwd: string
+  readonly roots: ReadonlyArray<string>
+  /** What the session's conversation was told of its roots so far. */
+  readonly toldRoots: Option.Option<ReadonlyArray<string>>
   readonly scope: Scope.Closeable
   readonly mcp: Bridge.McpBridge
   readonly mcpServers: ReadonlyArray<McpServerConfig>
@@ -250,6 +267,8 @@ export const makeSession = Effect.fnUntraced(function*(input: SessionInput) {
     id: input.id,
     agentId: input.agentId,
     cwd: input.cwd,
+    roots: input.roots,
+    toldRoots: input.toldRoots,
     scope: input.scope,
     translator: Translator.make(translatorContext(input.path, input.cwd, input.settings, input.mcp)),
     turnLock: yield* Semaphore.make(1),
