@@ -88,7 +88,7 @@ export const emitAll = (deps: Deps, session: Session, events: ReadonlyArray<Sess
 
 export const setForeground = (deps: Deps, session: Session, state: "running" | "requires_action") =>
   Effect.suspend(() => {
-    if (session.foreground === state) return Effect.void
+    if (Option.isSome(session.finishing) || session.foreground === state) return Effect.void
     session.foreground = state
     return emit(deps, session, { _tag: "State", state })
   })
@@ -313,7 +313,38 @@ const startTurn = (session: Session, turn: Turn.Turn) =>
  * it took, when Letta acknowledged it and first answered, and what it waited
  * for (`TurnTrace.annotations`).
  */
-export const completeTurn = Effect.fnUntraced(function*(
+export const completeTurn = (
+  deps: Deps,
+  session: Session,
+  result: TurnResult,
+  by: TurnTrace.EndedBy,
+  expected = session.turn
+) => Effect.uninterruptibleMask((restore) => Effect.suspend(() => {
+  // Claim synchronously, before tracing or waiting for replay. A late cancel
+  // callback can still hold the previous turn after its successor has begun.
+  if (session.turn !== expected || Option.isSome(session.finishing)) return Effect.void
+  const finished = Deferred.makeUnsafe<void>()
+  session.finishing = Option.some(finished)
+  return restore(reportEnd(deps, session, result, by)).pipe(
+    Effect.ensuring(
+      cleanUpTurn(session).pipe(
+        Effect.ensuring(Effect.sync(() => {
+          session.foreground = "idle"
+          session.localCommand = false
+          session.turn = Option.none()
+          session.finishing = Option.none()
+          if (Option.isSome(expected)) {
+            session.ownMessages.delete(expected.value.clientMessageId)
+            Deferred.doneUnsafe(expected.value.done, Effect.succeed(result))
+          }
+          Deferred.doneUnsafe(finished, Effect.void)
+        }))
+      )
+    )
+  )
+}))
+
+const reportEnd = Effect.fnUntraced(function*(
   deps: Deps,
   session: Session,
   result: TurnResult,
@@ -350,13 +381,9 @@ export const completeTurn = Effect.fnUntraced(function*(
     stopReason: result.stopReason,
     error: Option.getOrUndefined(result.error)
   })
-  const turn = session.turn
-  session.turn = Option.none()
-  session.localCommand = false
-  if (Option.isSome(turn)) {
-    session.ownMessages.delete(turn.value.clientMessageId)
-    yield* Deferred.succeed(turn.value.done, result)
-  }
+})
+
+const cleanUpTurn = Effect.fnUntraced(function*(session: Session) {
   // Letta is told nothing about the approvals the turn leaves unanswered: its turn is over.
   yield* Operations.clear(session.permissions)
   session.approvals = 0
@@ -428,6 +455,7 @@ export const onTurnFinished = Effect.fnUntraced(function*(deps: Deps, session: S
   // The late end of a turn lacp ended itself must not end the next one.
   if (frame.run_id != null && session.abandonedRuns.has(frame.run_id)) return
   const turn = session.turn
+  if (Option.isSome(session.finishing)) return
   // Nothing is running, so this is the late end of a turn lacp ended before seeing any of its runs.
   if (Option.isNone(turn) && session.foreground === "idle") return
   if (Option.isSome(turn) && turn.value.phase._tag === "Submitted") {
@@ -477,7 +505,7 @@ export const onTurnFinished = Effect.fnUntraced(function*(deps: Deps, session: S
     if (session.openQuestions > 0) yield* setForeground(deps, session, "requires_action")
     return
   }
-  yield* completeTurn(deps, session, result, "letta")
+  yield* completeTurn(deps, session, result, "letta", turn)
 })
 
 /**

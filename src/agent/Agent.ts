@@ -1028,6 +1028,9 @@ export class Agent extends Context.Service<Agent, {
           turn.clientMessageId,
           Option.map(session.attachment, (attachment) => attachment.runtime.conversation_id)
         )
+        // An autonomous Letta turn owns no prompt lock. Its cleanup must
+        // finish before this prompt installs its own state.
+        if (Option.isSome(session.finishing)) yield* Deferred.await(session.finishing.value)
         session.turn = Option.some(turn)
         return turn
       })
@@ -1085,6 +1088,7 @@ export class Agent extends Context.Service<Agent, {
             ExecuteCommandResponse,
             { timeout: "10 minutes" }
           ).pipe(Effect.result)
+          const expected = session.turn
           // A command that outlived its (cancelled) turn has nothing left to report.
           if (!Option.exists(session.turn, (current) => current === turn)) return
           const output = result._tag === "Success" ? result.success.output ?? "" : result.failure.message
@@ -1104,7 +1108,8 @@ export class Agent extends Context.Service<Agent, {
             result._tag === "Success"
               ? { stopReason: "end_turn", error: Option.none() }
               : { stopReason: "error", error: Option.some({ code: -32603, message: output }) },
-            "command"
+            "command",
+            expected
           )
         }).pipe(Effect.forkIn(session.scope))
         return handle
@@ -1201,7 +1206,7 @@ export class Agent extends Context.Service<Agent, {
            */
           const withdraw = Effect.suspend(() => {
             const early = turn.phase._tag === "Submitted" ? turn.phase.early : Option.none()
-            if (owns(session, turn)) session.turn = Option.none()
+            if (owns(session, turn) && Option.isNone(session.finishing)) session.turn = Option.none()
             session.ownMessages.delete(clientMessageId)
             return Option.isSome(early) ? onTurnFinished(deps, session, early.value) : Effect.void
           })
@@ -1398,8 +1403,11 @@ export class Agent extends Context.Service<Agent, {
         if (session === undefined) return
         // Also with no turn running: a prompt may hold the turn lock while its conversation is created.
         if (held === "reject") session.heldCancellations++
+        if (Option.isSome(session.finishing)) return
         // The user stopped the work: the questions it asked are no longer waited for.
+        const current = session.turn
         yield* withdrawQuestions(session)
+        if (session.turn !== current || Option.isSome(session.finishing)) return
         if (Option.isNone(session.turn)) {
           // Work of Letta's own that was only kept open for its questions ends with them.
           if (Option.isSome(session.heldWork)) {
