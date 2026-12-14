@@ -6,9 +6,12 @@
  * 1. A prompt that starts a background subagent: its report must appear and
  *    the turn must end on its own.
  * 2. The same prompt, stopped while the subagent runs: the turn must end at once.
- * 3. A model request that fails once: Letta's retry must show as a readable row,
+ * 3. A second prompt in the stopped thread, whose session T3 closed: T3 must
+ *    resume it with a replay, take lacp's replayed history and `replay_complete`
+ *    without an "Unsupported ACP update" row or a doubled prompt, and answer.
+ * 4. A model request that fails once: Letta's retry must show as a readable row,
  *    not as T3's "Unsupported ACP update".
- * 4. Only the threads the smoke test prompted may have Letta conversations: the
+ * 5. Only the threads the smoke test prompted may have Letta conversations: the
  *    sessions T3 opens to check its providers must leave nothing in Letta.
  *
  * Letta Code runs on its local backend against the scripted model in
@@ -63,6 +66,7 @@ const fail = (step: string) => (cause: unknown) => new SmokeFailed({ step, messa
 const PROVIDER = "lacp smoke"
 const SPAWN_WORKER = "SPAWN_WORKER and list the directory"
 const FAIL_ONCE = "FAIL_ONCE and say hello"
+const THINK_ALOUD = "THINK_ALOUD and carry on"
 /** How long the scripted subagent works: long enough to stop it, like a real worker. */
 const WORKER_MS = 8000
 
@@ -371,6 +375,54 @@ const stopCheck = Effect.fnUntraced(function*(page: Page, base: string, out: str
   return `Stop ended the waiting turn after ${took.toFixed(1)} s`
 })
 
+const occurrences = (text: string, part: string) => Str.split(text, part).length - 1
+
+/**
+ * A prompt in the thread that was just stopped. T3 closed its session, so it
+ * resumes it with a replay: lacp sends the history, each message emptied
+ * first, and `replay_complete`, none of which T3 Code's ACP version knows.
+ */
+const resumeCheck = Effect.fnUntraced(function*(page: Page, out: string, logFile: string) {
+  const path = yield* Path.Path
+  const fs = yield* FileSystem.FileSystem
+  const step = "a resumed thread answers"
+  yield* ui(step, () => page.locator("[data-testid=\"composer-editor\"]").first().click())
+  yield* ui(step, () => page.keyboard.type(THINK_ALOUD))
+  yield* ui(step, () => page.keyboard.press("Enter"))
+  yield* waitForThread(
+    page,
+    step,
+    (text) => /Worked for/.test(text) && Str.includes(text, "Thought about it."),
+    "3 minutes"
+  )
+  yield* ui("open the work log", () => page.getByText(/^Worked for/).last().click())
+  yield* Effect.sleep("1 second")
+  const text = yield* threadText(page)
+  yield* screenshot(page, path.join(out, "3-resume.png"))
+  const log = yield* fs.readFileString(logFile).pipe(Effect.mapError(fail("read lacp.log")))
+  // The messages as lacp's trace log quotes them.
+  const resumes = occurrences(log, String.raw`\"method\":\"session/resume\"`)
+  const markers = occurrences(log, String.raw`\"sessionUpdate\":\"replay_complete\"`)
+  if (resumes === 0 || markers !== resumes) {
+    return yield* new SmokeFailed({
+      step: "T3 resumes the thread with a replay",
+      message: `${resumes} session/resume requests and ${markers} replay_complete updates in lacp.log`
+    })
+  }
+  if (Str.includes(text, "Unsupported ACP update")) {
+    return yield* new SmokeFailed({ step, message: "T3 shows an \"Unsupported ACP update\" row" })
+  }
+  const shown = { first: occurrences(text, SPAWN_WORKER), second: occurrences(text, THINK_ALOUD) }
+  if (shown.first !== 1 || shown.second !== 1) {
+    return yield* new SmokeFailed({
+      step,
+      message: `the thread shows the first prompt ${shown.first} times and the second ${shown.second} times`
+    })
+  }
+  return `T3 resumed the stopped thread with a replay (${markers} replay_complete), showed each prompt once and `
+    + "no unsupported row, and answered"
+})
+
 /** A retried model request shows as a row with its own text in the turn's work log. */
 const retryCheck = Effect.fnUntraced(function*(page: Page, base: string, out: string) {
   const path = yield* Path.Path
@@ -388,7 +440,7 @@ const retryCheck = Effect.fnUntraced(function*(page: Page, base: string, out: st
     (text) => /Retrying/.test(text),
     "5 seconds"
   )
-  yield* screenshot(page, path.join(out, "3-retry.png"))
+  yield* screenshot(page, path.join(out, "4-retry.png"))
   if (Str.includes(text, "Unsupported ACP update")) {
     return yield* new SmokeFailed({ step: "the retry shows", message: "T3 shows an \"Unsupported ACP update\" row" })
   }
@@ -492,9 +544,13 @@ const smoke = Effect.gen(function*() {
   const results = yield* Effect.gen(function*() {
     yield* pair(page, pairingUrl)
     yield* finishSetup(page)
-    const checks = [reportCheck, stopCheck, retryCheck]
-    const results = yield* Effect.forEach(checks, (check) => check(page, base, out))
-    return [...results, yield* conversationCheck(logFile, checks.length)]
+    const reported = yield* reportCheck(page, base, out)
+    const stopped = yield* stopCheck(page, base, out)
+    // In the thread the stop check left open.
+    const resumed = yield* resumeCheck(page, out, logFile)
+    const retried = yield* retryCheck(page, base, out)
+    // Three threads were prompted; the resumed one keeps its conversation.
+    return [reported, stopped, resumed, retried, yield* conversationCheck(logFile, 3)]
   }).pipe(Effect.tapError(() => screenshot(page, path.join(out, "failure.png")).pipe(Effect.ignore)))
   for (const result of results) yield* Console.log(`✓ ${result}`)
   yield* Console.log(`Screenshots, lacp.log, t3.log and model.log are in ${out}`)

@@ -115,6 +115,17 @@ export const SessionEvent = Schema.TaggedUnion({
   UserMessageChunk: { messageId: Schema.String, content: ContentBlock },
   AgentMessageChunk: { messageId: Schema.String, content: ContentBlock },
   AgentThoughtChunk: { messageId: Schema.String, content: ContentBlock },
+  /**
+   * A replayed message or thought starts over: whatever the client holds
+   * under this id is emptied, and the chunks that follow rebuild it.
+   */
+  MessageReset: { kind: Schema.Literals(["user", "agent", "thought"]), messageId: Schema.String },
+  /**
+   * The end of a history replay: everything since the request was history,
+   * and what follows is live. `gap` says what the replay is known to have
+   * left out; the client is told right after the marker.
+   */
+  ReplayComplete: { gap: opt(Schema.Struct({ title: Schema.String, description: opt(Schema.String) })) },
   ToolCall: { patch: ToolCallPatch },
   Plan: { planId: Schema.String, entries: Schema.Array(PlanEntry) },
   /** Foreground state. `idle` ends a turn (or agent-initiated work). */

@@ -103,6 +103,31 @@ export const toolCall = (patch: ToolCallPatch): V2.ToolCallUpdate => ({
   rawOutput: patch.rawOutput
 })
 
+type Notice = Extract<SessionEvent, { readonly _tag: "Notice" }>
+type ReplayGap = NonNullable<Extract<SessionEvent, { readonly _tag: "ReplayComplete" }>["gap"]>
+
+const notice = (e: Notice): V2.SessionUpdate => ({
+  sessionUpdate: "notice",
+  severity: e.severity,
+  title: e.title,
+  description: e.description
+})
+
+/** The upsert that empties a replayed message, by what it is. */
+const RESET = { user: "user_message", agent: "agent_message", thought: "agent_thought" } as const
+
+/**
+ * A replay's known gap as a notice. ACP v2 says `replay_complete` does not
+ * claim that all history was kept, and that a known gap should be reported
+ * after it.
+ */
+const gapNotice = (gap: ReplayGap): Notice => ({
+  _tag: "Notice",
+  severity: "warning",
+  title: gap.title,
+  description: gap.description
+})
+
 export const project = SessionEvent.match({
   UserMessage: (e): Updates => [{ sessionUpdate: "user_message", messageId: e.messageId, content: e.content }],
   UserMessageChunk: (
@@ -114,6 +139,12 @@ export const project = SessionEvent.match({
   AgentThoughtChunk: (
     e
   ): Updates => [{ sessionUpdate: "agent_thought_chunk", messageId: e.messageId, content: e.content }],
+  // The entity's own upsert with its chunked field emptied, as ACP v2 asks before a replay's chunks.
+  MessageReset: (e): Updates => [{ sessionUpdate: RESET[e.kind], messageId: e.messageId, content: [] }],
+  ReplayComplete: (e): Updates => [
+    { sessionUpdate: "replay_complete" },
+    ...(e.gap === undefined ? [] : [notice(gapNotice(e.gap))])
+  ],
   ToolCall: (e): Updates => [{ sessionUpdate: "tool_call_update", ...toolCall(e.patch) }],
   State: (e): Updates =>
     e.state === "idle"
@@ -139,9 +170,7 @@ export const project = SessionEvent.match({
   ): Updates => [{ sessionUpdate: "config_option_update", configOptions: configOptions(e.options, false) }],
   SessionInfo: (e): Updates => [{ sessionUpdate: "session_info_update", title: e.title, updatedAt: e.updatedAt }],
   Usage: (e): Updates => [{ sessionUpdate: "usage_update", used: e.used, size: e.size }],
-  Notice: (
-    e
-  ): Updates => [{ sessionUpdate: "notice", severity: e.severity, title: e.title, description: e.description }]
+  Notice: (e): Updates => [notice(e)]
 })
 
 export interface ProjectorV2 {
@@ -174,7 +203,7 @@ export const features = (
 })
 
 /** A notice as a finished tool call, which every client shows. */
-const noticeToolCall = (toolCallId: string, notice: Extract<SessionEvent, { readonly _tag: "Notice" }>): Updates => [{
+const noticeToolCall = (toolCallId: string, notice: Notice): Updates => [{
   sessionUpdate: "tool_call_update",
   toolCallId,
   title: notice.title,
@@ -188,6 +217,10 @@ const noticeToolCall = (toolCallId: string, notice: Extract<SessionEvent, { read
 /** Projects events for one connection. */
 export const makeProjector = (features: ProjectorFeatures): ProjectorV2 => {
   let notices = 0
+  const asToolCall = (event: Notice) => {
+    notices += 1
+    return noticeToolCall(`${features.noticeIdPrefix}-${notices}`, event)
+  }
   return {
     project: (event) => {
       if (event._tag === "UserMessage" && !features.echoPrompts) return []
@@ -197,9 +230,10 @@ export const makeProjector = (features: ProjectorFeatures): ProjectorV2 => {
           configOptions: configOptions(event.options, features.everyModelOptions)
         }]
       }
-      if (event._tag === "Notice" && !features.notices) {
-        notices += 1
-        return noticeToolCall(`${features.noticeIdPrefix}-${notices}`, event)
+      if (event._tag === "Notice" && !features.notices) return asToolCall(event)
+      // The marker itself goes to every client; only the gap's notice follows the client's quirk.
+      if (event._tag === "ReplayComplete" && event.gap !== undefined && !features.notices) {
+        return [{ sessionUpdate: "replay_complete" }, ...asToolCall(gapNotice(event.gap))]
       }
       return project(event)
     }

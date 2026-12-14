@@ -59,6 +59,9 @@ const isChunk = (u: any) => u.sessionUpdate === "agent_message_chunk"
 const chunkTexts = (updates: ReadonlyArray<any>) =>
   pipe(updates, Arr.filter(isChunk), Arr.map((u) => u.content.text as string))
 const saying = (content: string) => (u: any) => isChunk(u) && u.content.text === content
+const isMarker = (u: any) => u.sessionUpdate === "replay_complete"
+/** A chunk by its text, anything else by its kind. */
+const label = (u: any): string => isChunk(u) ? u.content.text : u.sessionUpdate
 
 /**
  * The updates so far, once the test client has recorded everything the server
@@ -116,6 +119,11 @@ describe("replay holds the session's live events", () => {
       yield* client.request("initialize", initializeV1)
       yield* client.request("session/load", { ...resume, mcpServers: [] })
       const updates = yield* settled(client)
+      // Nothing of the v2 replay reaches a v1 client: no emptied message, no marker.
+      assert.deepStrictEqual(
+        Arr.filter(updates, (u) => isMarker(u) || Str.endsWith(u.sessionUpdate, "_message")),
+        []
+      )
       assert.deepStrictEqual(updates.slice(0, 3), [
         { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "History h1" }, messageId: "h1" },
         { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "History h2" }, messageId: "h2" },
@@ -149,6 +157,11 @@ describe("replay holds the session's live events", () => {
       assert.isDefined((yield* resumed.response).result)
       yield* client.update(saying("Live"))
       assert.deepStrictEqual(chunkTexts(yield* settled(client)), ["History h1", "History h2", "Live"])
+      // Nothing live before the marker: it sits between the last of the history and the first live event.
+      assert.deepStrictEqual(
+        pipe(yield* settled(client), Arr.filter((u) => isChunk(u) || isMarker(u)), Arr.map(label)),
+        ["History h1", "History h2", "replay_complete", "Live"]
+      )
     }))
 
   it.live("holds a running turn's events, whichever fiber sends them, while an open session is replayed", () =>
@@ -171,11 +184,15 @@ describe("replay holds the session's live events", () => {
       yield* replaying.open
       assert.isDefined((yield* resumed.response).result)
       const after = yield* since(client, from)
-      // History first and whole, then the held events in the order they were sent, then the
-      // resume's own snapshot of the state, which by then is the state the client was told.
+      // History first and whole, each message emptied before its chunk, then the marker, then the
+      // held events in the order they were sent, then the resume's own snapshot of the state,
+      // which by then is the state the client was told.
       assert.deepStrictEqual(after, [
+        { sessionUpdate: "agent_message", messageId: "h1", content: [] },
         { sessionUpdate: "agent_message_chunk", messageId: "h1", content: { type: "text", text: "History h1" } },
+        { sessionUpdate: "agent_message", messageId: "h2", content: [] },
         { sessionUpdate: "agent_message_chunk", messageId: "h2", content: { type: "text", text: "History h2" } },
+        { sessionUpdate: "replay_complete" },
         { sessionUpdate: "agent_message_chunk", messageId: "o-a2", content: { type: "text", text: "During" } },
         { sessionUpdate: "state_update", state: "idle", stopReason: "cancelled" },
         { sessionUpdate: "state_update", state: "idle" }
@@ -235,6 +252,8 @@ describe("replay holds the session's live events", () => {
       const ended = yield* client.update(idle, from)
       assert.strictEqual(ended.stopReason, "end_turn")
       assert.deepStrictEqual(chunkTexts(yield* since(client, from)), ["During", "After"])
+      // A replay that failed is never marked as complete.
+      assert.deepStrictEqual(Arr.filter(yield* settled(client), isMarker), [])
       assert.strictEqual(yield* fake.runtimes, 1)
 
       assert.isDefined(
@@ -257,6 +276,7 @@ describe("replay holds the session's live events", () => {
       yield* client.update(saying("During"), from)
       yield* fake.emit(Fake.turnFinished(CONVERSATION))
       yield* client.update(idle, from)
+      assert.deepStrictEqual(Arr.filter(yield* settled(client), isMarker), [])
     }))
 })
 
@@ -355,5 +375,342 @@ describe("replay reports whether it reached the start of the conversation", () =
       assert.strictEqual(failed._tag, "Failure")
       assert.deepStrictEqual(yield* settled(client), [])
       assert.strictEqual((yield* Ref.get(fake.commands)).length > 0, true)
+    }))
+})
+
+/** A v2 client that presents notices, as Zed does: no quirk applies to its name. */
+const initializeV2 = { protocolVersion: 2, info: { name: "some-editor", version: "1.0.0" }, capabilities: {} }
+
+/**
+ * A v2 `session/resume`: its response, and the updates the client had been
+ * sent when the response arrived (without the session's commands, which
+ * follow a setup a moment later).
+ */
+const resumed = (client: TestClient, params: unknown) =>
+  Effect.gen(function*() {
+    const from = (yield* settled(client)).length
+    const response = yield* client.request("session/resume", params)
+    const before = Arr.filter(
+      (yield* client.updates).slice(from),
+      (u) => u.sessionUpdate !== "available_commands_update"
+    )
+    return { response, before }
+  })
+
+const kinds = (updates: ReadonlyArray<any>) => Arr.map(updates, (u) => u.sessionUpdate as string)
+
+describe("an ACP v2 replay ends with replay_complete", () => {
+  it.live("marks an empty history: the marker, then what is not history, then the state, then the response", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const client = yield* start(fake)
+      yield* client.request("initialize", initializeV2)
+      const { before, response } = yield* resumed(client, resumeWithReplay)
+      assert.isDefined(response.result)
+      assert.deepStrictEqual(before, [
+        { sessionUpdate: "replay_complete" },
+        { sessionUpdate: "session_info_update", title: "Earlier work" },
+        { sessionUpdate: "state_update", state: "idle" }
+      ])
+    }))
+
+  it.live("sends the state and no marker when no replay was asked for", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      yield* fake.on("conversation_messages_list", () => history(["h1"]))
+      const client = yield* start(fake)
+      yield* client.request("initialize", initializeV2)
+      const first = yield* resumed(client, resume)
+      assert.deepStrictEqual(first.before, [
+        { sessionUpdate: "session_info_update", title: "Earlier work" },
+        { sessionUpdate: "state_update", state: "idle" }
+      ])
+      // The same for a session that is open, and for an explicit null.
+      const again = yield* resumed(client, { ...resume, replayFrom: null })
+      assert.deepStrictEqual(again.before, [{ sessionUpdate: "state_update", state: "idle" }])
+      assert.deepStrictEqual(Arr.filter(yield* settled(client), isMarker), [])
+      assert.deepStrictEqual(yield* pageRequests(fake), [])
+    }))
+
+  it.live("marks the replay of a session that has no conversation yet", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const client = yield* start(fake)
+      yield* client.request("initialize", initializeV2)
+      const sessionId = (yield* client.request("session/new", { cwd: "/work" })).result.sessionId
+      const replay = { sessionId, cwd: "/work", replayFrom: { type: "start" } }
+      // Open on this connection, then opened anew: one marker each time.
+      const open = yield* resumed(client, replay)
+      assert.deepStrictEqual(open.before, [
+        { sessionUpdate: "replay_complete" },
+        { sessionUpdate: "state_update", state: "idle" }
+      ])
+      yield* client.request("session/close", { sessionId })
+      const reopened = yield* resumed(client, replay)
+      assert.deepStrictEqual(reopened.before, [
+        { sessionUpdate: "replay_complete" },
+        { sessionUpdate: "state_update", state: "idle" }
+      ])
+    }))
+
+  it.live("sends one marker per resume, after the last message of a long history", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      yield* fake.on("conversation_messages_list", paged(250))
+      const client = yield* start(fake)
+      yield* client.request("initialize", initializeV2)
+      const { before } = yield* resumed(client, resumeWithReplay)
+      // 250 messages, each emptied and then sent, and nothing else before the marker.
+      assert.deepStrictEqual(kinds(before.slice(500)), ["replay_complete", "session_info_update", "state_update"])
+      assert.deepStrictEqual(
+        Arr.dedupe(kinds(before.slice(0, 500))),
+        ["agent_message", "agent_message_chunk"]
+      )
+      assert.deepStrictEqual(before[498], { sessionUpdate: "agent_message", messageId: "m250", content: [] })
+      assert.strictEqual(label(before[499]), "History m250")
+    }))
+
+  it.live("tells the client after the marker that a history past the cap was cut", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const cap = REPLAY_PAGE_CAP * PAGE_SIZE
+      yield* fake.on("conversation_messages_list", paged(cap + 250))
+      const client = yield* start(fake)
+      yield* client.request("initialize", initializeV2)
+      const { before, response } = yield* resumed(client, resumeWithReplay)
+      assert.isDefined(response.result)
+      assert.strictEqual(chunkTexts(before).length, cap)
+      assert.strictEqual(label(before[2 * cap - 1]), `History m${cap + 250}`)
+      assert.deepStrictEqual(before.slice(2 * cap), [
+        { sessionUpdate: "replay_complete" },
+        {
+          sessionUpdate: "notice",
+          severity: "warning",
+          title: "Older messages are not shown",
+          description: `This conversation is longer than its replay: only its latest ${cap} messages were sent.`
+        },
+        { sessionUpdate: "session_info_update", title: "Earlier work" },
+        { sessionUpdate: "state_update", state: "idle" }
+      ])
+    }))
+
+  it.live("says nothing after the marker of a history that ends exactly at the cap", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const cap = REPLAY_PAGE_CAP * PAGE_SIZE
+      yield* fake.on("conversation_messages_list", paged(cap))
+      const client = yield* start(fake)
+      yield* client.request("initialize", initializeV2)
+      const { before } = yield* resumed(client, resumeWithReplay)
+      assert.deepStrictEqual(kinds(before.slice(2 * cap)), ["replay_complete", "session_info_update", "state_update"])
+    }))
+
+  it.live("tells T3 Code of a cut history with a finished tool call, after the same marker", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const cap = REPLAY_PAGE_CAP * PAGE_SIZE
+      yield* fake.on("conversation_messages_list", paged(cap + 1))
+      const client = yield* start(fake)
+      yield* client.request("initialize", initializeHybrid)
+      const { before } = yield* resumed(client, resumeWithReplay)
+      const after = before.slice(2 * cap)
+      assert.deepStrictEqual(kinds(after), [
+        "replay_complete",
+        "tool_call_update",
+        "session_info_update",
+        "state_update"
+      ])
+      assert.strictEqual(after[1].title, "Older messages are not shown")
+      assert.strictEqual(after[1].status, "completed")
+    }))
+
+  it.live("sends no marker and no state for a replay that fails part way, and fails the request", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const all = paged(250)
+      yield* fake.on(
+        "conversation_messages_list",
+        (command: any) =>
+          command.query.before === undefined ? all(command) : { success: false, error: "history unavailable" }
+      )
+      const client = yield* start(fake)
+      yield* client.request("initialize", initializeV2)
+      const { before, response } = yield* resumed(client, resumeWithReplay)
+      assert.isDefined(response.error)
+      assert.deepStrictEqual(before, [])
+      assert.deepStrictEqual(yield* settled(client), [])
+    }))
+
+  it.live("marks the replay of a session whose turn is running, and then reports that it is running", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      yield* fake.on("conversation_messages_list", () => history(["h1"]))
+      const client = yield* start(fake)
+      yield* openWithTurn(fake, client)
+      const { before, response } = yield* resumed(client, resumeWithReplay)
+      assert.isDefined(response.result)
+      assert.deepStrictEqual(before, [
+        { sessionUpdate: "agent_message", messageId: "h1", content: [] },
+        { sessionUpdate: "agent_message_chunk", messageId: "h1", content: { type: "text", text: "History h1" } },
+        { sessionUpdate: "replay_complete" },
+        { sessionUpdate: "state_update", state: "running" }
+      ])
+    }))
+})
+
+describe("an ACP v2 replay empties each message before its chunks", () => {
+  /** Stored rows, oldest first, as `conversation_messages_list` returns them (newest first). */
+  const stored = (rows: ReadonlyArray<Record<string, unknown>>) => () => ({
+    success: true,
+    has_more: false,
+    next_before: null,
+    messages: Arr.reverse(Arr.map(rows, (r) => ({ date: "", ...r })))
+  })
+
+  it.live("sends the emptied message, thought or user message with the id of the chunks that follow", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      yield* fake.on(
+        "conversation_messages_list",
+        stored([
+          { message_type: "user_message", id: "row-1", otid: "prompt-1", content: "Question" },
+          // A thought and the answer it led to share Letta's id, and an answer can span rows.
+          { message_type: "reasoning_message", id: "step-1", reasoning: "Thinking" },
+          { message_type: "assistant_message", id: "step-1", content: "Answer, " },
+          { message_type: "assistant_message", id: "step-1", content: "continued" },
+          { message_type: "user_message", id: "row-2", content: "Thanks" }
+        ])
+      )
+      const client = yield* start(fake)
+      yield* client.request("initialize", initializeV2)
+      const { before } = yield* resumed(client, resumeWithReplay)
+      const text = (value: string) => ({ type: "text", text: value })
+      assert.deepStrictEqual(before.slice(0, 10), [
+        { sessionUpdate: "user_message", messageId: "prompt-1", content: [] },
+        { sessionUpdate: "user_message_chunk", messageId: "prompt-1", content: text("Question") },
+        { sessionUpdate: "agent_thought", messageId: "step-1", content: [] },
+        { sessionUpdate: "agent_thought_chunk", messageId: "step-1", content: text("Thinking") },
+        { sessionUpdate: "agent_message", messageId: "step-1", content: [] },
+        { sessionUpdate: "agent_message_chunk", messageId: "step-1", content: text("Answer, ") },
+        // The same message goes on: it is not emptied again.
+        { sessionUpdate: "agent_message_chunk", messageId: "step-1", content: text("continued") },
+        { sessionUpdate: "user_message", messageId: "row-2", content: [] },
+        { sessionUpdate: "user_message_chunk", messageId: "row-2", content: text("Thanks") },
+        { sessionUpdate: "replay_complete" }
+      ])
+    }))
+
+  it.live("empties replayed user messages also when prompts are not echoed", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      yield* fake.on(
+        "conversation_messages_list",
+        stored([{ message_type: "user_message", id: "row-1", otid: "prompt-1", content: "Question" }])
+      )
+      const client = yield* start(fake, { echoPrompts: false })
+      yield* client.request("initialize", initializeV2)
+      const { before } = yield* resumed(client, resumeWithReplay)
+      assert.deepStrictEqual(kinds(before.slice(0, 3)), ["user_message", "user_message_chunk", "replay_complete"])
+    }))
+
+  /**
+   * A client's messages after applying updates as ACP v2 describes: a message
+   * update with `content` replaces what the message holds, a chunk appends to it.
+   */
+  const reduce = (updates: ReadonlyArray<any>) => {
+    const messages = new Map<string, { readonly kind: string; text: string }>()
+    const entry = (kind: string, messageId: string) => {
+      const key = `${kind}:${messageId}`
+      const known = messages.get(key)
+      if (known !== undefined) return known
+      const created = { kind, text: "" }
+      messages.set(key, created)
+      return created
+    }
+    const textOf = (blocks: ReadonlyArray<any>) => Arr.join(Arr.map(blocks, (b) => b.text as string), "")
+    for (const u of updates) {
+      const kind = pipe(u.sessionUpdate as string, Str.replace("_chunk", ""))
+      if (kind !== "user_message" && kind !== "agent_message" && kind !== "agent_thought") continue
+      const message = entry(kind, u.messageId)
+      if (Str.endsWith(u.sessionUpdate, "_chunk")) message.text += textOf([u.content])
+      else if (u.content !== undefined) message.text = textOf(u.content ?? [])
+    }
+    return Arr.fromIterable(messages.values())
+  }
+
+  it.live("leaves each message once on a client that already held it, however often it is replayed", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const client = yield* start(fake)
+      yield* client.request("initialize", initializeV2)
+      yield* client.request("session/resume", resume)
+      // A live turn: the client holds its prompt and the answer, under the ids Letta stores them by.
+      const prompted = yield* client.request("session/prompt", { sessionId: CONVERSATION, prompt: text("hello") })
+      const promptId: string = prompted.result.messageId
+      yield* fake.waitFor(isInput)
+      yield* fake.emit(Fake.delta(CONVERSATION, { message_type: "reasoning_message", id: "a1", reasoning: "Hm" }))
+      yield* fake.emit(Fake.delta(CONVERSATION, { message_type: "assistant_message", id: "a1", content: "Hi " }))
+      yield* fake.emit(Fake.delta(CONVERSATION, { message_type: "assistant_message", id: "a1", content: "there" }))
+      yield* fake.emit(Fake.turnFinished(CONVERSATION))
+      // The end of the turn, not the idle state the resume reported.
+      yield* client.update((u) => idle(u) && u.stopReason === "end_turn")
+      const held = [
+        { kind: "user_message", text: "hello" },
+        { kind: "agent_thought", text: "Hm" },
+        { kind: "agent_message", text: "Hi there" }
+      ]
+      assert.deepStrictEqual(reduce(yield* settled(client)), held)
+
+      yield* fake.on(
+        "conversation_messages_list",
+        stored([
+          { message_type: "user_message", id: "row-1", otid: promptId, content: "hello" },
+          { message_type: "reasoning_message", id: "a1", reasoning: "Hm" },
+          { message_type: "assistant_message", id: "a1", content: "Hi there" }
+        ])
+      )
+      yield* client.request("session/resume", resumeWithReplay)
+      yield* client.request("session/resume", resumeWithReplay)
+      const all = yield* settled(client)
+      assert.strictEqual(Arr.filter(all, isMarker).length, 2)
+      assert.deepStrictEqual(reduce(all), held)
+      // The emptying updates are what keeps it so: without them the same client holds each text three times.
+      const withoutEmptying = Arr.filter(all, (u) => !(Arr.isArray(u.content) && u.content.length === 0))
+      assert.deepStrictEqual(reduce(withoutEmptying), [
+        { kind: "user_message", text: "hellohellohello" },
+        { kind: "agent_thought", text: "HmHmHm" },
+        { kind: "agent_message", text: "Hi thereHi thereHi there" }
+      ])
+    }))
+})
+
+describe("a v1 session/load is what it was", () => {
+  it.live("sends a v1 client that presents notices a cut history as chunks and nothing more", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const cap = REPLAY_PAGE_CAP * PAGE_SIZE
+      yield* fake.on("conversation_messages_list", paged(cap + 1))
+      const client = yield* start(fake)
+      yield* client.request("initialize", {
+        ...initializeV1,
+        clientCapabilities: { ...initializeV1.clientCapabilities, session: { notices: {} } }
+      })
+      const loaded = yield* client.request("session/load", { ...resume, mcpServers: [] })
+      assert.isDefined(loaded.result)
+      const updates = yield* settled(client)
+      assert.deepStrictEqual(Arr.dedupe(kinds(updates.slice(0, cap))), ["agent_message_chunk"])
+      assert.deepStrictEqual(updates[0], {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "History m2" },
+        messageId: "m2"
+      })
+      assert.deepStrictEqual(updates[cap], { sessionUpdate: "session_info_update", title: "Earlier work" })
+      assert.deepStrictEqual(
+        Arr.filter(
+          kinds(updates),
+          (kind) => kind === "replay_complete" || kind === "notice" || Str.endsWith(kind, "_message")
+        ),
+        []
+      )
     }))
 })

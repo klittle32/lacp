@@ -45,6 +45,12 @@ describe("ACP v1 projection", () => {
     const p = ProjectV1.makeProjector({ notices: false })
     assert.deepStrictEqual(p.project("s", { _tag: "State", state: "running" }), [])
     assert.deepStrictEqual(p.project("s", { _tag: "UserMessage", messageId: "m", content: [] }), [])
+    // v1 has no replay marker and no message upserts: a replay is its chunks.
+    for (const notices of [false, true]) {
+      const v1 = ProjectV1.makeProjector({ notices })
+      assert.deepStrictEqual(v1.project("s", { _tag: "MessageReset", kind: "agent", messageId: "m" }), [])
+      assert.deepStrictEqual(v1.project("s", { _tag: "ReplayComplete", gap: { title: "Cut" } }), [])
+    }
     assert.deepStrictEqual(p.project("s", { _tag: "Notice", severity: "info", title: "x" }), [])
     const withNotices = ProjectV1.makeProjector({ notices: true })
     assert.strictEqual(withNotices.project("s", { _tag: "Notice", severity: "info", title: "x" }).length, 1)
@@ -77,6 +83,48 @@ describe("ACP v1 projection", () => {
 })
 
 describe("ACP v2 projection", () => {
+  it("empties a replayed message with its own update, also when prompts are not echoed", () => {
+    const p = ProjectV2.makeProjector({
+      echoPrompts: false,
+      notices: true,
+      noticeIdPrefix: "notice-abc",
+      everyModelOptions: false
+    })
+    expect([
+      ...p.project({ _tag: "MessageReset", kind: "user", messageId: "u" }),
+      ...p.project({ _tag: "MessageReset", kind: "agent", messageId: "a" }),
+      ...p.project({ _tag: "MessageReset", kind: "thought", messageId: "a" })
+    ]).toEqual([
+      { sessionUpdate: "user_message", messageId: "u", content: [] },
+      { sessionUpdate: "agent_message", messageId: "a", content: [] },
+      { sessionUpdate: "agent_thought", messageId: "a", content: [] }
+    ])
+  })
+
+  it("ends a replay with the marker, and reports a known gap after it as the client shows notices", () => {
+    const gap = { title: "Older messages are not shown", description: "Only the latest were sent." }
+    const features = { echoPrompts: true, noticeIdPrefix: "notice-abc", everyModelOptions: false }
+    const presents = ProjectV2.makeProjector({ ...features, notices: true })
+    expect(presents.project({ _tag: "ReplayComplete" })).toEqual([{ sessionUpdate: "replay_complete" }])
+    expect(presents.project({ _tag: "ReplayComplete", gap })).toEqual([
+      { sessionUpdate: "replay_complete" },
+      { sessionUpdate: "notice", severity: "warning", ...gap }
+    ])
+    const t3 = ProjectV2.makeProjector({ ...features, notices: false })
+    expect(t3.project({ _tag: "ReplayComplete" })).toEqual([{ sessionUpdate: "replay_complete" }])
+    expect(t3.project({ _tag: "ReplayComplete", gap })).toEqual([
+      { sessionUpdate: "replay_complete" },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "notice-abc-1",
+        title: gap.title,
+        kind: "other",
+        status: "completed",
+        content: [{ type: "content", content: { type: "text", text: gap.description } }]
+      }
+    ])
+  })
+
   it("sends notices as finished tool calls to clients that do not present notices", () => {
     const retry = { _tag: "Notice", severity: "warning", title: "Retrying (attempt 1/3)", description: "503" } as const
     const failure = { _tag: "Notice", severity: "error", title: "Letta Code failed" } as const

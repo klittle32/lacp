@@ -399,7 +399,8 @@ export const SessionUpdate = Schema.Union([
     title: Schema.String,
     description: optNull(Schema.String),
     _meta: Meta
-  })
+  }),
+  Schema.Struct({ sessionUpdate: Schema.Literal("replay_complete"), _meta: Meta })
 ])
 export type SessionUpdate = typeof SessionUpdate.Type
 

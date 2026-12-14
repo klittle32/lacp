@@ -22,7 +22,8 @@ import {
   PubSub,
   Schedule,
   Schema,
-  Stream
+  Stream,
+  String as Str
 } from "effect"
 import { fileURLToPath } from "node:url"
 import { LacpConfig, type LettaRuntime } from "../src/Config.ts"
@@ -233,6 +234,19 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
       assert.isTrue(
         Arr.some(replayed, (u) => u.sessionUpdate === "user_message_chunk" && u.content.text.includes("hello"))
       )
+      // One marker, after the last of the history; each message is emptied under the id of its first chunk.
+      const kinds = Arr.map(replayed, (u) => u.sessionUpdate as string)
+      assert.strictEqual(Arr.filter(kinds, (kind) => kind === "replay_complete").length, 1)
+      const marker = Option.getOrThrow(Arr.findFirstIndex(kinds, (kind) => kind === "replay_complete"))
+      assert.deepStrictEqual(Arr.filter(Arr.drop(kinds, marker), Str.includes("message")), [])
+      const firstChunk = Option.getOrThrow(
+        Arr.findFirstIndex(replayed, (u) => u.sessionUpdate === "user_message_chunk")
+      )
+      assert.deepStrictEqual(replayed[firstChunk - 1], {
+        sessionUpdate: "user_message",
+        messageId: replayed[firstChunk].messageId,
+        content: []
+      })
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 180_000)
 
   it.live("ACP v2: the client's MCP servers are registered with Letta as external tools", () =>

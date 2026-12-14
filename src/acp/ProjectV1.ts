@@ -126,6 +126,9 @@ const makeTurnProjector = (features: ClientFeatures): TurnProjector => {
   const project = SessionEvent.match({
     UserMessage: (): Updates => [],
     State: (): Updates => [],
+    // v1 has neither: `session/load` replays chunks only, and its response ends the replay.
+    MessageReset: (): Updates => [],
+    ReplayComplete: (): Updates => [],
     UserMessageChunk: (
       e
     ): Updates => [{ sessionUpdate: "user_message_chunk", content: e.content, messageId: e.messageId }],

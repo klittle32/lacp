@@ -626,8 +626,11 @@ describe("ACP v2 sessions", () => {
       assert.isAbove(resumed.result.availableCommands.length, 0)
       assert.isTrue(resumed.result.availableCommands.every((c: any) => c.type === "command"))
       const updates = yield* client.updates
-      assert.deepStrictEqual(updates.slice(0, 2), [
+      // The message emptied, its chunk, the end of the replay, and only then what is not history.
+      assert.deepStrictEqual(updates.slice(0, 4), [
+        { sessionUpdate: "agent_message", messageId: "m1", content: [] },
         { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Earlier answer" } },
+        { sessionUpdate: "replay_complete" },
         { sessionUpdate: "session_info_update", title: "Earlier work" }
       ])
       assert.isTrue(Arr.some(updates, (u) => u.sessionUpdate === "state_update" && u.state === "idle"))

@@ -249,7 +249,8 @@ $env:LACP_E2E_LETTA = (Get-Command letta.cmd).Source; npm test   # Windows
 A smoke test runs this checkout in a real T3 Code. It installs a T3 Code release (the nightly by default, kept in
 `~/.cache/lacp/t3-smoke`), adds `lacp` as a Local ACP command on Letta Code's local backend with a scripted model,
 and drives T3's web UI in your Chrome. It checks that a background subagent's report appears and the turn ends on
-its own, that Stop ends a turn waiting for one, that Letta's retries show as readable rows, and that only the
+its own, that Stop ends a turn waiting for one, that a stopped thread resumes with its history replayed (each
+prompt shown once, no unsupported row), that Letta's retries show as readable rows, and that only the
 threads it prompted (not T3's provider checks) created Letta conversations. Screenshots, `lacp.log` and T3's
 output go to the directory it prints (macOS and Linux):
 

@@ -250,9 +250,24 @@ the limits in the installed package's source.
 - **Read in the source, not run:** the dedup record is kept per agent, conversation and id, on disk, for one hour
   and at most 4096 entries per conversation.
 
-- **R4 is fixed (#30).** A prompt held behind a turn is answered `-32800` on a v2 `session/cancel` and on
-  `session/close`, and never reaches Letta. Before the fix a held prompt was sent to Letta as its session closed.
-  A v1 `session/cancel` still lets a held prompt run. See "Flow of a prompt" in `docs/architecture.md`.
+Done on 2026-12-13 for #30, which closes R4: a prompt held behind a turn is answered `-32800` on a v2 `session/cancel` and on
+`session/close`, and never reaches Letta. Before the fix a held prompt was sent to Letta as its session closed.
+A v1 `session/cancel` still lets a held prompt run. See "Flow of a prompt" in `docs/architecture.md`.
+
+Done on 2026-12-13 for #14 and #31, which closes R2, R5 and R8 (the tables above describe lacp before it):
+
+- **`replay_complete` is sent**, inside `replay` while the gate is held: history, marker, what is not history,
+  state snapshot, response. Not without `replayFrom`, not after a failed replay.
+- **Each replayed message is emptied first**, with its own update and `content: []`. Whole-message upserts were
+  not used; `docs/architecture.md` ("History replay") says why.
+- **A history cut at the cap is reported** with a warning `notice` right after the marker. T3 Code gets it as a
+  finished tool call, like every notice. By the source reading in `0002-evidence/t3.md`, T3 Code drops that row
+  during a resume, since no turn is live, so a T3 Code user still sees no sign of the cut. That was not run: it
+  needs a conversation of more than 1,000 messages. Zed shows the notice, by its source.
+- **T3 Code takes the new updates.** `npm run smoke:t3` now resumes a stopped thread, on T3 Code
+  `0.1.17-nightly.20261213.6171`: T3 Code sent `session/resume` with `replayFrom`, lacp answered with emptied
+  messages, chunks and `replay_complete`, and the thread showed each prompt once, no "Unsupported ACP update"
+  row, and the next answer.
 
 ## Not determined
 

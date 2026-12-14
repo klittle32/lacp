@@ -86,6 +86,46 @@ export interface ReplayResult {
 /** A session with nothing to replay was replayed whole. */
 const NOTHING_TO_REPLAY: ReplayResult = { complete: true }
 
+/** What a client is told, after the end of a replay, when the replay stopped at {@link REPLAY_PAGE_CAP}. */
+const REPLAY_GAP = {
+  title: "Older messages are not shown",
+  description: `This conversation is longer than its replay: only its latest ${
+    REPLAY_PAGE_CAP * History.PAGE_SIZE
+  } messages were sent.`
+}
+
+/** The chunk events that rebuild a message from its beginning, and what each rebuilds. */
+const CHUNK_KIND = { UserMessageChunk: "user", AgentMessageChunk: "agent", AgentThoughtChunk: "thought" } as const
+
+/**
+ * Puts a {@link SessionEvent} `MessageReset` before the first chunk of each
+ * replayed message or thought, so a client that already holds the message
+ * ends with it once.
+ *
+ * ACP v2 asks for exactly this when a replay rebuilds an entity from chunks.
+ * Replaying each message as one whole upsert instead was considered and not
+ * done: a history row is not a whole message (Letta can store one message id
+ * over several rows, with tool calls between them), so an upsert per row would
+ * erase the rows before it, and one upsert per id would mean reading and
+ * regrouping the whole history before sending any of it. The chunks are also
+ * what a v1 `session/load` replays, so both versions keep one translation of
+ * history, and v1 drops the reset.
+ */
+const emptyingFirst = () => {
+  const started = new Set<string>()
+  return (event: SessionEvent): ReadonlyArray<SessionEvent> => {
+    if (
+      event._tag !== "UserMessageChunk" && event._tag !== "AgentMessageChunk" && event._tag !== "AgentThoughtChunk"
+    ) return [event]
+    const kind = CHUNK_KIND[event._tag]
+    // A thought and the message it led to can share Letta's id.
+    const key = `${kind}:${event.messageId}`
+    if (started.has(key)) return [event]
+    started.add(key)
+    return [{ _tag: "MessageReset", kind, messageId: event.messageId }, event]
+  }
+}
+
 export interface SessionSetup {
   readonly sessionId: string
   readonly configOptions: ReadonlyArray<ConfigOption>
@@ -349,16 +389,32 @@ export class Agent extends Context.Service<Agent, {
       })
 
       /**
+       * Ends a replay for the client: the `ReplayComplete` marker and, with
+       * it, what the replay is known to have left out. The caller holds the
+       * session's gate, so nothing live comes between the history and this.
+       */
+      const endReplay = (session: Session, result: ReplayResult) =>
+        client.emit(session.id, { _tag: "ReplayComplete", ...(result.complete ? {} : { gap: REPLAY_GAP }) }).pipe(
+          Effect.as(result)
+        )
+
+      /** The replay of a session that has no conversation: no history, and its end. */
+      const replayNothing = (session: Session) =>
+        Semaphore.withPermits(session.live, 1)(endReplay(session, NOTHING_TO_REPLAY))
+
+      /**
        * Emits the conversation's history, oldest first: its latest
-       * {@link REPLAY_PAGE_CAP} pages, and whether that is all of it.
+       * {@link REPLAY_PAGE_CAP} pages, each message emptied before its chunks
+       * (see {@link emptyingFirst}), then the end of the replay, and whether
+       * that was all of the conversation.
        *
        * The replay holds the session's gate to the client from before it asks
-       * Letta until its last update is out, so the session's live events,
-       * whichever fiber sends them, wait and then follow the history in the
+       * Letta until the marker is out, so the session's live events,
+       * whichever fiber sends them, wait and then follow the marker in the
        * order they were sent. A permission request waits the same way; one the
        * client already has stays open and can be answered meanwhile. The gate
        * opens however the replay ends, so after a failed or interrupted replay
-       * no more history is sent and the held events go out.
+       * no more history and no marker are sent, and the held events go out.
        */
       const replay = (session: Session, conn: LettaConnection, conversationId: string) =>
         Semaphore.withPermits(session.live, 1)(Effect.gen(function*() {
@@ -374,11 +430,12 @@ export class Agent extends Context.Service<Agent, {
           })
           const history = Translator.make(translatorContext(path, session.cwd, session.settings, session.mcp))
           // Straight to the client: this fiber holds the gate.
+          const emptied = emptyingFirst()
           const send = (events: ReadonlyArray<SessionEvent>) =>
-            Effect.forEach(events, (event) => client.emit(session.id, event), { discard: true })
+            Effect.forEach(Arr.flatMap(events, emptied), (event) => client.emit(session.id, event), { discard: true })
           for (const row of Arr.reverse(Arr.take(pages, REPLAY_PAGE_CAP).flat())) yield* send(history.history(row))
           yield* send(history.finishTurn("end_turn"))
-          return { complete } satisfies ReplayResult
+          return yield* endReplay(session, { complete })
         }))
 
       /**
@@ -571,10 +628,11 @@ export class Agent extends Context.Service<Agent, {
           ? open
           : undefined
         if (open !== undefined && existing === undefined) yield* closeOpenSession(open.id)
-        /** What replaying a session without a conversation reports. */
-        const nothing = input.replay ? Option.some(NOTHING_TO_REPLAY) : Option.none()
+        /** Replaying a session without a conversation: nothing but the end of the replay. */
+        const nothing = (session: Session) =>
+          input.replay ? Effect.asSome(replayNothing(session)) : Effect.succeed(Option.none<ReplayResult>())
         if (existing !== undefined) {
-          if (Option.isNone(existing.attachment)) return yield* publish(existing, nothing)
+          if (Option.isNone(existing.attachment)) return yield* publish(existing, yield* nothing(existing))
           const attachment = yield* ensureAttached(existing, existing.attachment.value)
           // The session is live, perhaps mid-turn: the replay holds its events (see `replay`).
           const history = input.replay
@@ -587,7 +645,8 @@ export class Agent extends Context.Service<Agent, {
           : Option.some(input.sessionId)
         if (Option.isNone(conversationId)) {
           // A session that never had a prompt: there is nothing to replay, and still no conversation.
-          return yield* publish(yield* openPending(input), nothing)
+          const pending = yield* openPending(input)
+          return yield* publish(pending, yield* nothing(pending))
         }
         const { conversation, history, session } = yield* openSession({
           ...input,
@@ -598,6 +657,7 @@ export class Agent extends Context.Service<Agent, {
           Str.isNonEmpty
         )
         const updatedAt = Option.filter(Option.fromNullishOr(conversation.last_message_at), Str.isNonEmpty)
+        // Not history: it follows the replay, whose end is already out.
         if (Option.isSome(title)) {
           yield* emit(session, {
             _tag: "SessionInfo",

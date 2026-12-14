@@ -116,17 +116,47 @@ id in a later one.
 ## History replay
 
 `session/load`, and `session/resume` with `replayFrom`, emit the conversation's stored messages before they answer
-(`replay` in `agent/Agent.ts`). `letta/History.ts` reads them newest first in pages of `PAGE_SIZE` (100). A replay
+(`replay` in `agent/Agent.ts`), and then the end of the replay. `letta/History.ts` reads them newest first in pages of `PAGE_SIZE` (100). A replay
 emits at most `REPLAY_PAGE_CAP` (10) pages, so the latest 1,000 messages, oldest first, through a translator of its
 own. It reads one page past the cap, only to tell a history that ends at the cap from one that goes on.
 `loadSession` returns the outcome as the setup's `history`: `complete` is true when the client was sent the
 conversation from its start, false when older messages were left out, and there is none when no replay was asked
-for. A session without a conversation replays as complete. Nothing on the wire reports this yet.
+for. A session without a conversation replays as complete.
+
+The core emits three kinds of event for a replay. `ProjectV2` puts them on the wire and `ProjectV1` drops the
+last two, so a v1 `session/load` is the chunks and nothing else.
+
+- The translator's history events: message and thought chunks, tool calls.
+- `MessageReset`, before the first chunk of each message or thought of the replay. On v2 it is that entity's own
+  update with the same id and `content: []` (`user_message`, `agent_message`, `agent_thought`), which ACP v2
+  requires when a replay rebuilds an entity from chunks. A client that already holds the message, because the
+  session was open on the connection, ends with it once. It is keyed by kind and id: a thought and the answer it
+  led to can share Letta's id, and a message that spans several rows is emptied once.
+- `ReplayComplete`, once, after the last history event, also when there was none. On v2 it is `replay_complete`.
+  When the replay stopped at the cap it carries the gap, which v2 sends as a warning `notice` right after the
+  marker ("Older messages are not shown"), or as a finished tool call to T3 Code (the `noticesAsToolCalls`
+  quirk). The marker does not claim that all history was kept; the notice is how a known gap is reported.
+
+Whole-message upserts instead of an emptying update plus chunks were considered and not used. A history row is
+not a whole message: one message id can span several rows with tool calls between them, so an upsert per row
+would erase the rows before it, and one upsert per id means regrouping the whole history before sending any of
+it. Chunks are also what v1 replays, so both versions share one translation of history.
+
+A v2 `session/resume` with `replayFrom` therefore sends, in this order:
+
+1. the history, each message emptied and then its chunks (nothing for an empty history);
+2. `replay_complete`, and after it the notice of a cut history;
+3. what is not history: the `session_info_update` of a session being opened, then any live events held meanwhile;
+4. the `state_update` snapshot (`AcpServer.ts`);
+5. the response. The session's commands follow it.
+
+Without `replayFrom` there is no history and no marker, only steps 3 to 5. A replay that fails or is cancelled
+sends no marker, no snapshot and an error response.
 
 A session's live events never mix with its history. Each session has a gate to the client (`Session.live`, a
 semaphore of one permit) that `Agent` puts in front of `AcpClient` for the core and the frame handlers: an event
 is sent holding the gate, and a permission request is sent once the gate is free. A replay holds the gate from
-before its first request to Letta until its last update is out. The session's fibers that send meanwhile (the
+before its first request to Letta until its marker (and the notice of a cut history) is out. The session's fibers that send meanwhile (the
 frame fiber, a turn-ending fiber, a slash command) wait at the gate in the order they asked and go on when the
 replay is over, so held events follow the history in order, and a turn cannot be answered before its own events.
 A waiting frame fiber leaves later frames in its subscription. The gate opens however the replay ends: after a
@@ -142,7 +172,8 @@ events go out.
 - The v2 `session/resume` state snapshot reads the state through the gate (`Agent.foreground`), so it comes after
   the held events and matches what the client was told.
 - Anything that must sit between the history and the live events has to be emitted inside `replay`, while the
-  gate is held.
+  gate is held. The marker is: between the resume request's first update and `replay_complete`, every update is
+  replayed history.
 
 ## Flow of a prompt
 
