@@ -256,7 +256,14 @@ export type RuntimeStartResponse = typeof RuntimeStartResponse.Type
 
 export const InputAccepted = response({
   accepted: Schema.Boolean,
-  disposition: opt(Schema.Literals(["started", "queued"]))
+  disposition: opt(Schema.Literals(["started", "queued"])),
+  /**
+   * Present only when Letta already has a message with this `client_message_id`:
+   * nothing was inserted, no turn runs and no frame follows. True while the
+   * turn of the first send is still running. Letta Code keeps these ids for
+   * an hour, 4096 per conversation.
+   */
+  duplicate_owner_live: optNull(Schema.Boolean)
 })
 
 export const ModelEntry = Schema.Struct({

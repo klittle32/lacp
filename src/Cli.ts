@@ -12,6 +12,7 @@
  */
 import { Array as Arr, Config, Console, Duration, Effect, Layer, Option, type Redacted, Schema } from "effect"
 import { Command, Flag } from "effect/cli"
+import * as Digest from "effect/crypto/Digest"
 import * as SecureRandom from "effect/crypto/SecureRandom"
 import { FetchHttpClient } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -179,7 +180,8 @@ const ServerLayer = AcpServer.layer.pipe(
   Layer.provideMerge(AcpClient.layer),
   Layer.provide(JsonRpcPeer.layer),
   Layer.provide(Transport.layerStdio),
-  Layer.provide(SecureRandom.layerWebCrypto)
+  Layer.provide(SecureRandom.layerWebCrypto),
+  Layer.provide(Digest.layerWebCrypto)
 )
 
 /** Configuration for subcommands, from the root command's flags. */

@@ -206,11 +206,13 @@ export class AcpServer extends Context.Service<AcpServer, {
           Features.advertised(
             (c) => ({ ...c, session: { ...c.session, prompt: { image: {}, embeddedContext: {} } } }),
             [
-              Method.handle(V2.Prompt, ({ prompt, sessionId }) =>
+              Method.handle(V2.Prompt, ({ idempotencyKey, prompt, sessionId }) =>
                 // Once inserted, a v2 prompt must not be answered with an error, so the
                 // receipt is produced uninterruptibly. Waiting for the session's previous
                 // turn stays interruptible (see Agent.prompt), so it can be cancelled.
-                rpc(agent.prompt(sessionId, prompt)).pipe(
+                // A retry of a key gets the receipt of the key's first prompt; the key
+                // itself is never sent back.
+                rpc(agent.prompt(sessionId, prompt, Option.fromNullishOr(idempotencyKey))).pipe(
                   Effect.map((handle) => ({ messageId: handle.messageId })),
                   Effect.uninterruptible
                 )),

@@ -5,6 +5,7 @@
 import { NodePath, NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { Context, Effect, Exit, Fiber, Layer, Logger, Option, Scheduler, String as Str } from "effect"
+import * as Digest from "effect/crypto/Digest"
 import * as SecureRandom from "effect/crypto/SecureRandom"
 import { FetchHttpClient } from "effect/http"
 import { Agent } from "../src/agent/Agent.ts"
@@ -73,7 +74,8 @@ const setup = Effect.gen(function*() {
     Layer.provide(Host.layerTest({ home: yield* projectDir, cwd: "/work" })),
     Layer.provide(NodePath.layerPosix),
     Layer.provide(NodeServices.layer),
-    Layer.provide(SecureRandom.layerWebCrypto)
+    Layer.provide(SecureRandom.layerWebCrypto),
+    Layer.provide(Digest.layerWebCrypto)
   ))
   return { agent: Context.get(context, Agent), scopes, interruptOnSessionInfo }
 })

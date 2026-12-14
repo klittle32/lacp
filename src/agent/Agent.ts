@@ -14,6 +14,7 @@
  */
 import {
   Array as Arr,
+  Cause,
   Clock,
   Context,
   Deferred,
@@ -25,12 +26,14 @@ import {
   Option,
   Path,
   pipe,
+  Predicate,
   RcMap,
   Scope,
   Semaphore,
   Stream,
   String as Str
 } from "effect"
+import { Digest } from "effect/crypto/Digest"
 import { SecureRandom } from "effect/crypto/SecureRandom"
 import type { ContentBlock } from "../acp/Content.ts"
 import * as Content from "../acp/Content.ts"
@@ -57,6 +60,7 @@ import { AcpClient } from "./Client.ts"
 import { type AgentError, PromptCancelled, PromptRejected, SessionNotFound, unavailable } from "./Errors.ts"
 import { completeTurn, consume, type Deps, logTurn, onTurnFinished, setForeground, watch } from "./Frames.ts"
 import { plainText, slashCommand, toLettaContent } from "./Prompt.ts"
+import * as PromptKeys from "./PromptKeys.ts"
 import { type StartedRuntime, startRuntime } from "./Runtime.ts"
 import { type Attachment, makeSession, type Session, targetOf, translatorContext } from "./Session.ts"
 import { SessionIds } from "./SessionIds.ts"
@@ -179,8 +183,19 @@ export class Agent extends Context.Service<Agent, {
     { readonly sessions: ReadonlyArray<SessionSummary>; readonly nextCursor: Option.Option<string> },
     AgentError
   >
-  /** Inserts a prompt. Resolves once Letta accepted it; `completion` resolves when the turn ends. */
-  prompt(sessionId: string, prompt: ReadonlyArray<ContentBlock>): Effect.Effect<PromptHandle, AgentError>
+  /**
+   * Inserts a prompt. Resolves once Letta accepted it; `completion` resolves when the turn ends.
+   *
+   * With an idempotency `key`, a prompt is inserted once per session and key:
+   * a later attempt with the same key gets the first one's answer, and no
+   * second turn runs (see `PromptKeys.ts`). An attempt that fails leaves its
+   * key unused.
+   */
+  prompt(
+    sessionId: string,
+    prompt: ReadonlyArray<ContentBlock>,
+    key?: Option.Option<string>
+  ): Effect.Effect<PromptHandle, AgentError>
   /**
    * Cancels the session's turn. `held` says what becomes of the prompts that
    * arrived before the cancel and are not inserted yet (they wait for the
@@ -211,6 +226,7 @@ export class Agent extends Context.Service<Agent, {
       const settings = yield* Settings
       const client = yield* AcpClient
       const crypto = yield* SecureRandom
+      const digest = yield* Digest
       const sessionIds = yield* SessionIds
       const agents = yield* AgentResolver
       const path = yield* Path.Path
@@ -726,9 +742,13 @@ export class Agent extends Context.Service<Agent, {
       })
 
       /** Makes a new turn the session's turn. */
-      const beginTurn = Effect.fnUntraced(function*(session: Session, state: { readonly accepted: boolean }) {
+      const beginTurn = Effect.fnUntraced(function*(
+        session: Session,
+        state: { readonly accepted: boolean; readonly messageId: Option.Option<string> }
+      ) {
         const turn: Turn.Turn = {
-          clientMessageId: yield* uuid,
+          // A prompt with an idempotency key brings its id; any other gets a new one.
+          clientMessageId: Option.isSome(state.messageId) ? state.messageId.value : yield* uuid,
           done: yield* Deferred.make<TurnResult>(),
           runs: new Set(),
           preexisting: new Set(session.backgroundSubagents),
@@ -758,9 +778,10 @@ export class Agent extends Context.Service<Agent, {
         attachment: Attachment,
         prompt: ReadonlyArray<ContentBlock>,
         command: { readonly name: string; readonly args: string },
+        keyed: Option.Option<string>,
         release: Effect.Effect<void>
       ) {
-        const turn = yield* beginTurn(session, { accepted: true })
+        const turn = yield* beginTurn(session, { accepted: true, messageId: keyed })
         const messageId = turn.clientMessageId
         session.localCommand = true
         yield* logTurn(session, `Running the /${command.name} command`)
@@ -796,9 +817,46 @@ export class Agent extends Context.Service<Agent, {
         return handle
       })
 
-      const prompt = Effect.fn("Agent.prompt")(function*(sessionId: string, blocks: ReadonlyArray<ContentBlock>) {
-        const session = yield* getSession(sessionId)
-        const received = session.heldCancellations
+      /** The keyed prompts the session's record lists as inserted. */
+      const recordedPrompts = (session: Session) =>
+        sessionIds.read(session.id).pipe(
+          Effect.map(
+            Option.match({ onNone: (): ReadonlyArray<string> => [], onSome: (record) => record.promptIds ?? [] })
+          )
+        )
+
+      /**
+       * Lists a keyed prompt Letta accepted in the session's record, so its key
+       * is known to a later lacp too. The caller holds the turn lock, so one
+       * prompt at a time reads and rewrites the list.
+       */
+      const recordPrompt = Effect.fnUntraced(function*(session: Session, messageId: string) {
+        const ids = yield* recordedPrompts(session)
+        const next = PromptKeys.remember(ids, messageId)
+        if (next !== ids) yield* sessionIds.upsert(session.id, { promptIds: next })
+      })
+
+      /**
+       * The answer to a prompt that is already in the conversation: its id,
+       * and no turn of its own. Its turn ran, or runs, under the first attempt.
+       */
+      const alreadyInserted = (messageId: string): PromptHandle => ({
+        messageId,
+        completion: Effect.succeed({ stopReason: "end_turn", error: Option.none() })
+      })
+
+      /**
+       * Inserts a prompt as the session's next turn. `keyed` is the message id
+       * of a prompt that came with an idempotency key. `received` is the
+       * session's count of held cancellations when the prompt arrived.
+       */
+      const insert = Effect.fnUntraced(function*(
+        session: Session,
+        blocks: ReadonlyArray<ContentBlock>,
+        keyed: Option.Option<string>,
+        received: number
+      ) {
+        const sessionId = session.id
         /**
          * Fails if a cancel that covers held prompts, or a close, came after
          * this prompt arrived. Checked up to the moment the prompt is sent to
@@ -820,9 +878,12 @@ export class Agent extends Context.Service<Agent, {
           // Creating the conversation takes a while, and no turn is there to cancel meanwhile.
           yield* unlessCancelled
           const command = slashCommand(plainText(blocks), session.commands)
-          if (Option.isSome(command)) return yield* runCommand(session, attachment, blocks, command.value, release)
+          // A command's message lives only in this session, so its key does too: it is not recorded.
+          if (Option.isSome(command)) {
+            return yield* runCommand(session, attachment, blocks, command.value, keyed, release)
+          }
 
-          const turn = yield* beginTurn(session, { accepted: false })
+          const turn = yield* beginTurn(session, { accepted: false, messageId: keyed })
           const clientMessageId = turn.clientMessageId
           session.ownMessages.add(clientMessageId)
           /** Letta did not take the prompt: the turn never began. */
@@ -855,6 +916,16 @@ export class Agent extends Context.Service<Agent, {
             yield* withdraw
             return yield* new PromptRejected({ message })
           }
+          if (Predicate.isBoolean(accepted.duplicate_owner_live)) {
+            // Letta already has a message with this id and inserted nothing: no turn begins and
+            // no frame follows, so the prompt is answered as the retry it is and the lock given back.
+            yield* logTurn(session, "Letta already has the prompt: answering it as a retry", "Info")
+            yield* withdraw
+            if (Option.isSome(keyed)) yield* recordPrompt(session, clientMessageId)
+            yield* release
+            return alreadyInserted(clientMessageId)
+          }
+          if (Option.isSome(keyed)) yield* recordPrompt(session, clientMessageId)
           const early = turn.phase._tag === "Submitted" ? turn.phase.early : Option.none()
           Turn.accept(turn, accepted.disposition === "queued")
           yield* logTurn(
@@ -867,6 +938,47 @@ export class Agent extends Context.Service<Agent, {
           if (Option.isSome(early) && Turn.started(turn)) yield* onTurnFinished(deps, session, early.value)
           return yield* handleOf(session, turn, release)
         }).pipe(Effect.onError(() => release))
+      })
+
+      /** A keyed prompt's first attempt: answered from the record if a lacp before this one inserted it. */
+      const insertKeyed = Effect.fnUntraced(function*(
+        session: Session,
+        blocks: ReadonlyArray<ContentBlock>,
+        key: string,
+        received: number
+      ) {
+        const messageId = yield* PromptKeys.messageId(digest, session.id, key)
+        if (Arr.contains(yield* recordedPrompts(session), messageId)) return alreadyInserted(messageId)
+        return yield* insert(session, blocks, Option.some(messageId), received)
+      })
+
+      const prompt = Effect.fn("Agent.prompt")(function*(
+        sessionId: string,
+        blocks: ReadonlyArray<ContentBlock>,
+        key: Option.Option<string> = Option.none()
+      ) {
+        const session = yield* getSession(sessionId)
+        // Noted on arrival, before anything that takes time: a cancel from here on covers this prompt.
+        const received = session.heldCancellations
+        if (Option.isNone(key)) return yield* insert(session, blocks, key, received)
+        // An attempt with a key this session has seen gets the first attempt's answer, also
+        // while that one is still held. Waiting for it can be cancelled like a held prompt.
+        const first = session.submissions.get(key.value)
+        if (first !== undefined) return yield* Effect.interruptible(Deferred.await(first))
+        // Nothing may run between the lookup above and this, or two attempts would both be the first.
+        const answer = Deferred.makeUnsafe<PromptHandle, AgentError>()
+        session.submissions.set(key.value, answer)
+        return yield* insertKeyed(session, blocks, key.value, received).pipe(
+          Effect.onExit((exit) => {
+            if (Exit.isSuccess(exit)) return Deferred.done(answer, exit)
+            // An error leaves the key unused: the next attempt is a new first one.
+            session.submissions.delete(key.value)
+            // A first attempt its client withdrew while it was held never ran.
+            return Cause.hasInterruptsOnly(exit.cause)
+              ? Deferred.fail(answer, new PromptCancelled({ sessionId }))
+              : Deferred.done(answer, exit)
+          })
+        )
       })
 
       const cancel = Effect.fn("Agent.cancel")(function*(sessionId: string, held: "keep" | "reject") {

@@ -19,6 +19,7 @@ import {
   Ref,
   Schema
 } from "effect"
+import * as Digest from "effect/crypto/Digest"
 import * as SecureRandom from "effect/crypto/SecureRandom"
 import { FetchHttpClient } from "effect/http"
 import { AcpServer } from "../../src/agent/AcpServer.ts"
@@ -126,7 +127,8 @@ export const startWith = <E>(
       // Paths follow the described host (POSIX `/work` by default), whatever platform runs the tests.
       Layer.provide(options.host?.platform === "win32" ? NodePath.layerWin32 : NodePath.layerPosix),
       Layer.provide(NodeServices.layer),
-      Layer.provide(SecureRandom.layerWebCrypto)
+      Layer.provide(SecureRandom.layerWebCrypto),
+      Layer.provide(Digest.layerWebCrypto)
     )
     const context = yield* Layer.build(layer)
     const server = Context.get(context, AcpServer)

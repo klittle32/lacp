@@ -12,6 +12,8 @@ import { RuntimeExternalToolsUpdateResponse, type RuntimeScope } from "../letta/
 import * as Translator from "../letta/Translator.ts"
 import type * as Bridge from "../mcp/Bridge.ts"
 import type { McpServerConfig } from "../mcp/Config.ts"
+import type { PromptHandle } from "./Agent.ts"
+import type { AgentError } from "./Errors.ts"
 import * as Operations from "./Operations.ts"
 import type { SessionSettings, Target } from "./Settings.ts"
 import type * as Turn from "./Turn.ts"
@@ -66,6 +68,13 @@ export interface Session {
    * be sent to Letta, so a prompt that arrives after the cancel is not affected.
    */
   heldCancellations: number
+  /**
+   * The prompts that came with an idempotency key, by key: the answer of each
+   * key's first attempt, which every later attempt gets too (request fiber).
+   * An attempt that fails takes its key out again. Open while that attempt is
+   * held or being inserted.
+   */
+  readonly submissions: Map<string, Deferred.Deferred<PromptHandle, AgentError>>
   /** The session was closed (request fiber): whatever prompt still gets here is dropped. */
   closed: boolean
   /**
@@ -208,6 +217,7 @@ export const makeSession = Effect.fnUntraced(function*(input: SessionInput) {
     translator: Translator.make(translatorContext(input.path, input.cwd, input.settings, input.mcp)),
     turnLock: yield* Semaphore.make(1),
     heldCancellations: 0,
+    submissions: new Map(),
     closed: false,
     live: yield* Semaphore.make(1),
     permissions: yield* Scope.provide(Operations.make, input.scope),

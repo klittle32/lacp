@@ -254,6 +254,30 @@ Done on 2026-12-13 for #30, which closes R4: a prompt held behind a turn is answ
 `session/close`, and never reaches Letta. Before the fix a held prompt was sent to Letta as its session closed.
 A v1 `session/cancel` still lets a held prompt run. See "Flow of a prompt" in `docs/architecture.md`.
 
+Done on 2026-12-13 for #15, which closes R1 (the tables above describe lacp before it):
+
+- **`idempotencyKey` is decoded and honored** on a v2 `session/prompt`. A key that is not 1 to 255 characters is
+  `-32602`. A key inserts one message per session; every other attempt gets the first one's `messageId`, also
+  while the first is still held. An attempt that fails leaves its key unused. The same key with a different
+  prompt is answered as a retry. Keys are never echoed, stored or logged.
+- **The message id is derived from the key**: a UUIDv5 of the session id and the key, sent to Letta as
+  `client_message_id`, so it is the stored message's `otid`.
+- **What is retained, and for how long.** In memory, every key of a session while it is open on the connection
+  (this is all a slash command's key gets, as the spec allows for a live-only message). In the session's record
+  on disk (`promptIds`), the ids of the latest 4,096 keyed prompts Letta accepted, for as long as the record
+  exists, so across lacp and App Server restarts. Behind both, Letta Code's own record of the id for one hour.
+- **Short of the spec:** the key must be recognised for as long as the message is retained. Past 4,096 keyed
+  prompts in one session, or when the record file is lost or could not be written and Letta's hour has passed, a
+  retry is a new submission. A history lookup by `otid` would close that and was not built: it reads the whole
+  conversation for every new key.
+- **A duplicate receipt from Letta no longer hangs lacp.** `duplicate_owner_live` is decoded; lacp answers with
+  the id and begins no turn. When Letta reports the first send's turn as still running and lacp does not own
+  that turn (its `input` call timed out, or another process sent it), lacp does not adopt it: the retry gets the
+  id and the session stays idle.
+- Run on Letta Code 0.34.98 (local backend): the same key during the turn, after it, from a later lacp on the
+  same home, and from one without lacp's record (Letta's duplicate receipt) leaves one stored user message
+  (`test/e2e.test.ts`). See "Idempotency keys" in `docs/architecture.md`.
+
 Done on 2026-12-13 for #14 and #31, which closes R2, R5 and R8 (the tables above describe lacp before it):
 
 - **`replay_complete` is sent**, inside `replay` while the gate is held: history, marker, what is not history,

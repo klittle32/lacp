@@ -532,4 +532,119 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     180_000
   )
+
+  it.live(
+    "ACP v2: a prompt sent again with its idempotencyKey is stored once, also by a later lacp",
+    () =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const host = yield* makeHost()
+        const key = "retry-me"
+        const send = (client: TestClient, sessionId: string) =>
+          client.request("session/prompt", {
+            sessionId,
+            prompt: [{ type: "text", text: "hello" }],
+            idempotencyKey: key
+          })
+        /** The user messages Letta has stored, as a replay of the session reads them. */
+        const storedPrompts = (client: TestClient, sessionId: string) =>
+          Effect.gen(function*() {
+            yield* client.request("session/close", { sessionId })
+            const from = (yield* client.updates).length
+            const resumed = yield* client.request("session/resume", {
+              sessionId,
+              cwd: host.cwd,
+              replayFrom: { type: "start" }
+            })
+            assert.isUndefined(resumed.error)
+            return pipe(
+              messageIds((yield* client.updates).slice(from)),
+              Arr.filter((m) => m.kind === "user"),
+              Arr.map((m) => m.messageId)
+            )
+          })
+        /** What a retry must not cause: a second echo of the prompt, or a turn. */
+        const turnsBegun = (client: TestClient) =>
+          client.updates.pipe(
+            Effect.map((all) =>
+              Arr.filter(
+                all,
+                (u) =>
+                  u.sessionUpdate === "user_message" || (u.sessionUpdate === "state_update" && u.state === "running")
+              ).length
+            )
+          )
+
+        const first = yield* Effect.gen(function*() {
+          const client = yield* serveOn(host)
+          yield* client.request("initialize", initializeHybrid)
+          const sessionId = (yield* client.request("session/new", { cwd: host.cwd })).result.sessionId as string
+          const receipt = yield* send(client, sessionId)
+          const messageId = receipt.result.messageId as string
+          assert.isString(messageId)
+          // The same key while its turn may still be running, and after the turn ended.
+          assert.deepStrictEqual((yield* send(client, sessionId)).result, { messageId })
+          yield* client.update((u) => u.sessionUpdate === "agent_message_chunk" && u.content.text === "pong")
+          yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "idle")
+          assert.deepStrictEqual((yield* send(client, sessionId)).result, { messageId })
+          assert.strictEqual(yield* turnsBegun(client), 2)
+          assert.deepStrictEqual(yield* storedPrompts(client, sessionId), [messageId])
+          return { sessionId, messageId }
+        }).pipe(Effect.scoped)
+
+        /** A new lacp and a new App Server on the same home, with the session resumed. */
+        const later = Effect.gen(function*() {
+          const client = yield* serveOn(host)
+          yield* client.request("initialize", initializeHybrid)
+          const resumed = yield* client.request("session/resume", { sessionId: first.sessionId, cwd: host.cwd })
+          assert.isUndefined(resumed.error)
+          return client
+        })
+
+        // lacp's own record of the session knows the key.
+        yield* Effect.gen(function*() {
+          const client = yield* later
+          assert.deepStrictEqual((yield* send(client, first.sessionId)).result, { messageId: first.messageId })
+          assert.strictEqual(yield* turnsBegun(client), 0)
+          assert.deepStrictEqual(yield* storedPrompts(client, first.sessionId), [first.messageId])
+        }).pipe(Effect.scoped)
+
+        // Without lacp's list of the session's keyed prompts, Letta Code's own record of the id answers:
+        // a duplicate receipt, which lacp passes on as the retry it is instead of waiting for a turn.
+        const file = path.join(host.home, ".letta", "lacp", "sessions", `session-${first.sessionId}.json`)
+        const record = yield* fs.readFileString(file).pipe(
+          Effect.flatMap(
+            Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
+          )
+        )
+        assert.deepStrictEqual(record["promptIds"], [first.messageId])
+        const { promptIds: _promptIds, ...withoutPrompts } = record
+        yield* fs.writeFileString(file, yield* encodeJson(withoutPrompts))
+        yield* Effect.gen(function*() {
+          const client = yield* later
+          const retry = yield* send(client, first.sessionId).pipe(Effect.timeout("60 seconds"))
+          assert.deepStrictEqual(retry.result, { messageId: first.messageId })
+          assert.strictEqual(yield* turnsBegun(client), 0)
+          // The session is not left in a turn: another prompt runs.
+          const next = yield* client.request("session/prompt", {
+            sessionId: first.sessionId,
+            prompt: [{ type: "text", text: "hello" }]
+          })
+          yield* client.update((u) => u.sessionUpdate === "user_message" && u.messageId === next.result.messageId)
+          // The resume's state snapshot is an idle too: wait for the one after the prompt.
+          const from = pipe(
+            yield* client.updates,
+            Arr.findFirstIndex((u) => u.messageId === next.result.messageId),
+            Option.getOrElse(() => 0)
+          )
+          yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "idle", from)
+          assert.deepStrictEqual(yield* storedPrompts(client, first.sessionId), [
+            first.messageId,
+            next.result.messageId
+          ])
+        }).pipe(Effect.scoped)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    180_000
+  )
 })

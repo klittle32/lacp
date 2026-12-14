@@ -229,9 +229,21 @@ export const SetSessionConfigOption = request(
   Schema.Struct({ configOptions: Schema.Array(SessionConfigOption), _meta: Meta })
 )
 
+/**
+ * Identifies one prompt submission across attempts: 1 to 255 characters,
+ * scoped to the request's session. Any other value is invalid params, never
+ * "no key".
+ */
+export const IdempotencyKey = Schema.String.check(Schema.isMinCodePoints(1), Schema.isMaxCodePoints(255))
+
 export const Prompt = request(
   "session/prompt",
-  Schema.Struct({ sessionId: Schema.String, prompt: Schema.Array(ContentBlock), _meta: Meta }),
+  Schema.Struct({
+    sessionId: Schema.String,
+    prompt: Schema.Array(ContentBlock),
+    idempotencyKey: optNull(IdempotencyKey),
+    _meta: Meta
+  }),
   Schema.Struct({ messageId: Schema.String, _meta: Meta })
 )
 

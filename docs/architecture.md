@@ -39,7 +39,8 @@ src/
 │   ├── SessionIds.ts     lacp's own ids for sessions created before their conversation, and each session's stored record
 │   ├── Errors.ts         the core's errors, mapped onto JSON-RPC errors by AcpServer
 │   ├── Client.ts         the client port: the client's profile; emit events / request permission on its surface
-│   └── Prompt.ts         ACP prompt content → Letta message content; slash-command detection
+│   ├── Prompt.ts         ACP prompt content → Letta message content; slash-command detection
+│   └── PromptKeys.ts     a prompt's idempotency key → its message id (UUIDv5); the keyed prompts a record keeps
 ├── letta/
 │   ├── Executable.ts     finds and validates the host's `letta`; picks Node or Bun for `letta.js`
 │   ├── Login.ts          where Letta Code's login lives (settings file or keychain)
@@ -97,7 +98,8 @@ conversations under the id they were created for. A `lacp-` id without a convers
 session again. Sessions opened on a stored conversation (`session/load`, `session/resume` with a conversation
 id) start their runtime at once.
 
-A record is one JSON file, `session-<sessionId>.json`: `{ "version": 1, "sessionId", "conversationId"? }`, read,
+A record is one JSON file, `session-<sessionId>.json`: `{ "version": 1, "sessionId", "conversationId"?, "promptIds"? }`
+(`promptIds`: see "Idempotency keys" below), read,
 upserted and removed through `SessionIds`, and written whole (a temporary file, then a rename). A session opened
 on a conversation id can have a record too, under that id. `conversation-<conversationId>.json` is an index
 entry, `{ sessionId, conversationId }`, from a conversation to the `lacp-` session whose record names it. It
@@ -234,6 +236,48 @@ answered once the cancelled turn has ended, in the order they arrived.
   v1 client got no answer.
 
 A prompt Letta queued itself (`disposition: "queued"`) is inserted, not held, and none of this applies to it.
+
+### Idempotency keys
+
+A v2 `session/prompt` may carry an `idempotencyKey` (1 to 255 characters; anything else is `-32602`). A client
+sends the same key again when it does not know whether its prompt arrived. The key's prompt is inserted once per
+session, and every attempt gets the first one's answer. v1 has no key, and a prompt without one is never
+deduplicated. `Agent.prompt` takes the key as an option; the rest is in the core.
+
+The message id of a keyed prompt is derived from the key: `uuid5(uuid5(lacp's namespace, sessionId), key)`
+(`agent/PromptKeys.ts`, SHA-1 through `effect/crypto`). The session id is part of it, so the same key in another
+session is another message. lacp sends the id to Letta as `client_message_id`, Letta stores it as the user
+message's `otid`, and a replay shows the message under it. The key itself is not stored, logged, or sent to the
+client or to Letta.
+
+A key is looked up in three places, in this order:
+
+1. **The session, in memory** (`Session.submissions`, by key): the answer of the key's first attempt, open while
+   that attempt is held or being inserted. A later attempt waits for it and gets the same answer, so no second
+   prompt is held. It lasts as long as the session is open on the connection. This is the only place a slash
+   command's key is kept: its message exists in the live session only.
+2. **The session's record** (`promptIds` in `SessionIds`): the ids of the keyed prompts Letta accepted, written
+   right after `input_accepted` and before the receipt. A later lacp on the same home answers a retry from it
+   without asking Letta. It keeps the latest 4,096 ids of a session (`RECORDED_PROMPTS`) and lasts as long as the
+   record file does.
+3. **Letta Code itself**, which keeps the `client_message_id`s it took (one hour, 4,096 per conversation). It
+   answers a repeated id with `input_accepted` and `duplicate_owner_live`, inserts nothing and sends no frame.
+   lacp gets there when its own record does not have the id: the record could not be written, was removed, or lacp
+   stopped between Letta's acceptance and the write. lacp then withdraws the turn it had begun, gives the turn
+   lock back, lists the id in the record and answers with the id. No `user_message` and no `state_update` are
+   sent, because nothing was inserted. This holds for any duplicate receipt, keyed or not, on v1 too (a v1 prompt
+   is answered `end_turn`).
+
+What each attempt after the first gets:
+
+- after the first one's turn ended, or while it runs: the same `messageId`, at once. No turn, no echo.
+- while the first one is held: nothing until the first is answered, then the same answer.
+- after the first one failed (Letta refused it, `-32800` for a cancel or close while held, a withdrawn request):
+  attempts that were already waiting get that same error. The key is then unused, and the next attempt is a new
+  first one.
+- with a different prompt under the same key: the first one's `messageId`. lacp does not compare contents.
+
+A cancelled turn does not free its key: the prompt was inserted, so a retry returns its id and runs nothing.
 
 Each turn's steps are logged (`logTurn` in `Frames.ts`) with the session, the turn (the id of the prompt's user
 message) and the time since the turn began: accepted or queued, first output, approval waits and answers, held for

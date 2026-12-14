@@ -37,7 +37,13 @@ const VERSION = 1
 const Fields = Schema.Struct({
   sessionId: Schema.String,
   /** The session's Letta conversation, once it has one. */
-  conversationId: Schema.optionalKey(Schema.String)
+  conversationId: Schema.optionalKey(Schema.String),
+  /**
+   * The ids of the user messages that prompts with an idempotency key
+   * inserted, oldest first (see PromptKeys.ts). A retry of one is answered
+   * with its id and not sent to Letta again.
+   */
+  promptIds: Schema.optionalKey(Schema.Array(Schema.String))
 })
 
 /** What lacp remembers about one session. */
