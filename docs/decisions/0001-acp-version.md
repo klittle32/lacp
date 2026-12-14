@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-10-16
+- Reassessed: 2026-12-13, against ACP v2 Preview, in [0002](0002-acp-v2-preview-assessment.md). The decision stands.
 
 ## Context
 

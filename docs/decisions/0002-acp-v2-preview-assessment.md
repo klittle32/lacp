@@ -1,0 +1,247 @@
+# 0002 — ACP v2 Preview compatibility assessment
+
+- Status: assessment (changes no behavior; it supplements [0001](0001-acp-version.md), whose decision stands)
+- Date: 2026-12-13
+- Issue: #23
+
+For maintainers planning the ACP v2 work in issues #10 to #22: where lacp stands against the ACP v2 Preview
+schema, what T3 Code and Zed do with it, and what each open issue has to account for.
+
+## What was reviewed, and how
+
+| Subject    | Version reviewed                                                                                                                                                 | How                                          |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| lacp       | 0.2.4 at `d2ec29c83`                                                                                                                                             | Source read; `npm run acp:check`; test suite |
+| ACP v2     | `agentclientprotocol/agent-client-protocol` at `6cfd016aa671d049c7ae35a0354f09b68168050c` (changelog: `2.0.0-beta.7`, 2026-12-11), vendored in `schemas/acp/v2/` | Schema, changelog and protocol pages read    |
+| ACP v1     | Stable schema `1.38.0`                                                                                                                                           | Schema read                                  |
+| T3 Code    | `pingdotgg/t3code` at `81734545b29077307bbfdc645e0a4219ed53ba67`                                                                                                 | Source read; smoke run (see below)           |
+| Zed        | `zed-industries/zed` at `3c13985892fd12d6d262cc60500da974f4240baa`, ACP SDK 5.8.0                                                                                | Source and SDK types read; not run           |
+| v1 clients | Zed's default path, CodeCompanion.nvim, agent-shell, marimo                                                                                                      | Source read; not run                         |
+
+Every statement about a client is a reading of its source unless this document says it was run. The evidence,
+with file and line for each claim and a list of what each reading could not determine, is in
+[`0002-evidence/`](0002-evidence/): `upstream.md`, `t3.md`, `zed.md`, `v1-clients.md`.
+
+Two version facts to keep straight:
+
+- Zed's types are `2.0.0-beta.6`, not beta.7. The stable `schema.json` is identical at both commits; only the
+  unstable schema differs.
+- T3 Code's generated types are still `2.0.0-alpha.3` (unstable file) and v1 `1.35.0`. What it supports beyond
+  that is hand-written.
+
+### Smoke results
+
+`npm run smoke:t3` was run on 2026-12-13 against T3 Code `0.1.17-nightly.20261213.6171`, with lacp at `d2ec29c83`
+and Letta Code on its local backend with the scripted model. All four steps passed:
+
+- a prompt that starts a background subagent: the report was shown and the turn ended on its own;
+- the same prompt stopped while the subagent ran: the turn ended at once;
+- a model request that failed once: the retry showed as a readable row;
+- T3 Code opened four sessions and only the three prompted threads created Letta conversations.
+
+This covers the #8 regression on a real T3 Code: a turn that ends needs the prompt echo. It does not cover
+resume, replay, or anything lacp does not implement yet. Zed was not run: its v2 path needs the `acp-beta` flag.
+
+## Summary
+
+1. lacp works with T3 Code and Zed on v2 today, with one defect: its slash commands lack the `type` field the
+   schema has required since alpha.10, so Zed shows none.
+2. Against the stable schema lacp handles 13 of 21 methods and emits 11 of 24 session update variants. Nothing
+   it sends was removed or renamed upstream.
+3. Fourteen required behaviors are missing or wrong. Two are tracked (#14, #15). Three untracked ones affect
+   users: the command `type`, prompts held behind a cancelled turn, and replay without the emptying update.
+4. Two deliberate lacp behaviors do not conform: the prompt echo opt-out, and keeping a turn `running` while
+   only background work remains.
+5. Four of the "deferred" issues (#17, #18, #19, #22) are in the stable schema now. Only #16 is unstable.
+6. No v1 client is affected. All four still send `protocolVersion: 1`.
+
+## Changes from alpha.9 to beta.7 that reach lacp
+
+The full list, release by release, is in `0002-evidence/upstream.md` section 1. These change the wire for
+something lacp already implements:
+
+| Release  | Change                                                            | lacp today                        |
+| -------- | ----------------------------------------------------------------- | --------------------------------- |
+| alpha.10 | Command entries carry a required `type`                           | Not sent (R3)                     |
+| alpha.10 | Null request ids disallowed                                       | Still accepted                    |
+| alpha.11 | JSON-RPC batches removed from v2                                  | Still accepted and answered       |
+| alpha.11 | `initialize` may be repeated before any other request             | A second one is refused (R9)      |
+| alpha.12 | `background` list on `state_update`                               | Not sent (R6)                     |
+| alpha.16 | `replay_complete`                                                 | Not sent (R2, #14)                |
+| alpha.17 | `idempotencyKey` on `session/prompt`                              | Dropped at decode (R1, #15)       |
+| beta.1   | v2 moved to Preview; markdown plans and `plan_removed` stabilized | Items plans only, which is enough |
+| beta.6   | `usage_update.used` and `size` become optional patch fields       | Always sent, so no effect         |
+
+Stabilized since alpha.9, all optional: system prompt (alpha.14), subagents (alpha.16), plan operations
+(beta.1), authentication status (beta.5), session titles (beta.6).
+
+## Required behavior lacp lacks
+
+"Required" means a MUST in the protocol pages or a required schema field. The evidence file numbers these G1 to
+G14; the order here is by effect on users.
+
+| Id  | Gap                                                                                                         | Effect                                                                                  | Tracked    |
+| --- | ----------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ---------- |
+| R1  | `idempotencyKey` is not decoded. Mandatory for any agent that advertises `session`.                         | A retried prompt is inserted twice. No current client sends a key.                      | #15        |
+| R2  | `replay_complete` is never sent.                                                                            | Zed and T3 Code both fall back to the `session/resume` response.                        | #14        |
+| R3  | Command entries have no `type: "command"`, in the setup responses and in `available_commands_update`.       | Zed drops every entry without an error.                                                 | no         |
+| R4  | `session/cancel` does not answer prompts held behind the turn with `-32800`.                                | A follow-up sent during a turn still runs after Stop.                                   | no         |
+| R5  | Replay rebuilds messages from chunks without first sending the message emptied.                             | A client that already holds the messages shows doubled text.                            | no         |
+| R6  | A turn stays `running` while only background work remains. The spec wants `idle` plus a `background` list.  | Deliberate (`waitForBackground`), for clients that hide agent-started turns.            | no         |
+| R7  | The prompt echo can be switched off (`--no-echo-prompts`, `LACP_ECHO_PROMPTS=false`). The default conforms. | Off: a T3 Code turn never ends (#8) and Zed shows no user message.                      | no         |
+| R8  | Replay stops at 1,000 messages and says nothing.                                                            | Older history is missing with no sign. `loadSession` now reports it; nothing uses that. | #14        |
+| R9  | A repeated `initialize` is always refused.                                                                  | A client that downgrades by repeating fails. None does today.                           | no         |
+| R10 | Unadvertised content is accepted: an `audio` block becomes a text note.                                     | The client is not told audio is unsupported.                                            | partly #20 |
+| R11 | Unsupported or duplicate MCP server entries are skipped, not rejected. Deliberate.                          | The client is not told its server list was invalid.                                     | no         |
+| R12 | A relative `cwd` is not rejected.                                                                           | Low.                                                                                    | no         |
+| R13 | The `unknown` state is never reported.                                                                      | Low. Whether lacp can lose sight of a session was not established.                      | no         |
+| R14 | A malformed v2 `initialize` is answered as v1; an out-of-range version does not get `-32602`.               | The first is the decision in 0001. No client is affected.                               | no         |
+
+Recommended but not required: a `session_info_update` when a title changes during a session (lacp sends one only
+on resume), and `plan_removed` when a plan is abandoned.
+
+Outside the schema but harmless to a conforming client: lacp accepts JSON-RPC batches and null request ids,
+types `capabilities.auth` as a bare marker, and requires `used` and `size` on `usage_update`.
+
+## Capability matrix
+
+Legend: **yes** handled or sent; **no** absent; **gated** only when the named capability is advertised;
+**type** a type exists and no code uses it. The "T3 Code" and "Zed" columns say what the client does. "lacp" says
+whether lacp implements it.
+
+| Feature                            | Schema   | lacp                           | T3 Code                                                               | Zed (`acp-beta`)                        | Issue |
+| ---------------------------------- | -------- | ------------------------------ | --------------------------------------------------------------------- | --------------------------------------- | ----- |
+| Prompt receipt `messageId`         | stable   | yes, equals the echo id        | never read                                                            | required; matched to the echo by id     |       |
+| Prompt echo (`user_message`)       | stable   | yes, with an opt-out           | required before `idle`, any user message counts                       | required; the only user message shown   | #8    |
+| `state_update`                     | stable   | yes, no `unknown`/`background` | drives turn end                                                       | drives busy and idle                    |       |
+| `session/cancel`                   | stable   | yes, except R4                 | yes; Stop may send `session/close` instead                            | yes; waits for a reported `idle`        |       |
+| Slash commands                     | stable   | sent without `type`            | yes                                                                   | entries without `type` dropped          |       |
+| `notice`                           | stable   | yes; a tool call for T3 Code   | yes, as a notice row                                                  | yes                                     |       |
+| Plans (`items`)                    | stable   | yes                            | yes                                                                   | yes                                     |       |
+| Markdown plans, `plan_removed`     | stable   | no                             | yes                                                                   | yes                                     |       |
+| Unknown session update             | stable   | n/a                            | a visible "Unsupported ACP update" row in a turn; dropped outside one | ignored, debug log                      |       |
+| `session/list`, `resume`, `close`  | stable   | yes                            | yes; every resume asks for replay                                     | yes                                     |       |
+| `replay_complete`                  | stable   | no                             | no; unknown update                                                    | yes; falls back to the response         | #14   |
+| `idempotencyKey`                   | stable   | no                             | never sent                                                            | type                                    | #15   |
+| Elicitation forms                  | stable   | no                             | yes; one unsupported field declines the form                          | yes, form and URL                       | #10   |
+| Compaction updates                 | stable   | no                             | yes; outside a turn it starts a run                                   | yes                                     | #11   |
+| `session/delete`                   | stable   | no                             | gated; also called automatically                                      | gated                                   | #13   |
+| `session/fork`                     | unstable | no                             | gated; head only, alpha.3 shape                                       | gated; optional `cursorId`, then resume | #12   |
+| Child sessions (`subagent_update`) | stable   | no                             | yes (registry agents on v2)                                           | yes, no capability to detect            | #17   |
+| `tool_call/cancel`                 | stable   | no                             | no                                                                    | gated per tool call                     | #18   |
+| `terminal/cancel`                  | stable   | no                             | no                                                                    | gated per terminal                      | #19   |
+| Audio prompts                      | stable   | no                             | type                                                                  | gated                                   | #20   |
+| `additionalDirectories`            | stable   | field ignored                  | gated                                                                 | gated; extra roots dropped until then   | #21   |
+| `auth/status`                      | stable   | no                             | no                                                                    | gated                                   | #22   |
+| MCP over ACP                       | unstable | no                             | gated, alpha.3 shapes                                                 | type                                    | #16   |
+| `systemPrompt`                     | stable   | no                             | not found                                                             | type                                    |       |
+| `session/set_title`                | stable   | no                             | not checked                                                           | gated                                   |       |
+
+v1 clients, read from source: all four send `protocolVersion: 1` and call `session/load`. Only Zed and
+agent-shell call `session/resume`. None requests v2 by default. Zed now advertises a `plan` client capability,
+for which the agent should send `plan_update`; lacp sends the legacy `plan`, which stays valid. marimo reads
+models from a legacy `models` field lacp does not send. JetBrains AI Assistant is closed source and was not
+assessed. lacp sends nothing the 1.38.0 schema lacks. `src/acp/V1.ts` still names 1.26.0.
+
+## Client assumptions in lacp that have changed
+
+These came out of the T3 Code reading and are not confirmed by a run unless the smoke results above say so.
+
+- **`noticesAsToolCalls`.** T3 Code at the reviewed commit shows `notice` as its own row. The quirk in
+  `src/domain/ClientProfile.ts` and the README line about it may be removable. Which T3 Code release first
+  handled `notice` is not known; check the oldest supported build before removing it.
+- **`everyModelOptions`.** T3 Code's provider probe now switches its probe session through each model with
+  `session/set_config_option` and records the options. Whether lacp's quirk is still needed, or conflicts, was
+  not determined.
+- **Stop.** T3 Code can send `session/close` instead of `session/cancel` when it restarts the runtime, and waits
+  10 seconds for the reply. lacp's close cancels the turn and waits up to 5 seconds for it, so the reply fits.
+- **Resume.** Every T3 Code resume of a registry agent carries `replayFrom: { type: "start" }`. The replay cap
+  and the replay gate are therefore on T3 Code's normal path.
+
+## The prompt echo and the regression check for #8
+
+- The spec requires the agent to report the inserted user message, with the `messageId` of the prompt
+  response. lacp does this by default, and the two ids are equal.
+- `--no-echo-prompts` and `LACP_ECHO_PROMPTS=false` are a nonstandard opt-out. With it off, a T3 Code turn
+  never finalizes (T3 Code ends a turn only if a user message arrived before `idle`), and Zed shows no user
+  message at all, because Zed draws the user's message only from the echo. Nothing in the reviewed clients
+  needs the opt-out.
+- Regression check: `test/acp-server.test.ts`, "v2" prompt tests, asserts that the `user_message` echo precedes
+  the `running` state and carries the receipt's `messageId`; `test/e2e.test.ts` asserts the same against a
+  real Letta Code. Order matters as well as presence: T3 Code ignores an echo that arrives after `idle`.
+
+## What each planned issue has to account for
+
+**#10 elicitation forms.** Both clients are ready. Keep forms inside T3 Code's subset (string, enum or titled
+`oneOf`, multi-select arrays, boolean, number, integer): one unsupported property makes T3 Code decline the
+whole form unseen, so `decline` can mean "could not render". Report `requires_action` while blocked. On
+`session/cancel` the agent must cancel the pending request with `$/cancel_request`; Zed relies on that. The
+keyed operations from #28 are the place for it.
+
+**#11 compaction.** No client capability is needed. One `compaction_update` with `status: "completed"` is
+enough; a reported compaction must reach a final status. Compactions are replayed like other entities, which the
+issue does not mention. The issue's last criterion conflicts with T3 Code as read: a `compaction_update` outside
+a turn starts a T3 Code continuation run. Either send compaction updates only inside a turn or accept the run,
+and decide after a smoke run.
+
+**#12 fork.** Unstable, and changed in alpha.16, alpha.17, beta.6 and beta.7. A cut point is only ever a
+`cursorId` the agent announced with `cursor_update`; a request without one must be accepted as a head fork.
+T3 Code sends the alpha.3 shape, forks the head only, and treats the returned session as live with no resume.
+Zed resumes the new session with a replay.
+
+**#13 delete.** Soft delete is allowed, provided `session/list` and `session/resume` both honor it
+(`-32002` afterwards) and ongoing work is cancelled first. Advertising `session.delete` makes T3 Code call it
+after every provider probe and every text-generation call, on sessions it created. The text-generation session
+has a Letta conversation. Decide what delete means for those before advertising.
+
+**#14 `replay_complete`.** Emit it inside `replay` in `src/agent/Agent.ts` while the replay gate is held (see
+`docs/architecture.md`). Between the request and the marker every update must be replayed history, so the
+`session_info_update` lacp sends on resume moves after the marker. Fix R5 with it: send each replayed message
+emptied before its chunks. The cap has a specified answer: the marker does not claim all history was kept, and
+a known gap should be reported after it, for example with a notice. A replayed user message must carry the id
+its prompt receipt returned; whether Letta's stored `otid` equals the `client_message_id` lacp sent was not
+verified. T3 Code has no handler: the marker is dropped during a resume and would show as an unsupported row
+inside a turn.
+
+**#15 `idempotencyKey`.** Mandatory by the spec, exercised by neither client. Rules the issue does not state: a
+retry that arrives while the first prompt is still held gets the first prompt's answer; an error response
+leaves the key unused; keys are never echoed. The spec suggests deriving the message id from the key (UUIDv5),
+which fits lacp, since it sends its message id to Letta as `client_message_id`. That depends on the same
+unverified `otid` question as #14.
+
+## Deferred investigations
+
+Kept separate from the work above. Each needs its own decision.
+
+| Issue                      | Schema   | What changed in this review                                                                                                                    |
+| -------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| #16 MCP over ACP           | unstable | T3 Code switches to it as soon as `session.mcp.acp` is advertised, with alpha.3 shapes. Zed has no handler.                                    |
+| #17 child sessions         | stable   | Both clients handle `subagent_update`. Zed offers no capability to detect, so the choice is by client name or protocol version. Related to R6. |
+| #18 `tool_call/cancel`     | stable   | Advertised per tool call, through `capabilities` on `tool_call_update`. Only Zed sends it.                                                     |
+| #19 `terminal/cancel`      | stable   | Same, per terminal.                                                                                                                            |
+| #20 audio                  | stable   | Zed refuses to send audio without the capability. T3 Code never sends it. R10 is the required half.                                            |
+| #21 additional directories | stable   | Both clients send extra roots once advertised. Zed drops them silently until then.                                                             |
+| #22 authentication status  | stable   | Only Zed asks, once at connect. Zed offers logout whenever `authMethods` is non-empty; lacp's is a no-op.                                      |
+
+## Gaps no issue tracks
+
+In order of effect: R3 (command `type`), R4 (held prompts after cancel), R5 (replay emptying, belongs with #14),
+R7 (the echo opt-out), R6 (background work), R10 to R12 (lenient input), R9 and R14 (negotiation), R13.
+Also untracked and optional: `systemPrompt`, `session/set_title`, markdown plans and `plan_removed`, a live
+`session_info_update`. The header comments of `src/acp/V2.ts` (alpha.9) and `src/acp/V1.ts` (1.26.0) are stale.
+
+## Not determined
+
+- Whether Letta returns the `client_message_id` lacp sent as `otid` in stored history (#14, #15).
+- What a prompt held on the turn lock does after `session/close`. The spec wants `-32800`.
+- Who has Zed's `acp-beta` flag by server assignment, and how Zed's panel shows an accepted prompt that was
+  never echoed.
+- Which T3 Code release first handled `notice`, and which user action makes Stop send `session/close`.
+- Whether every beta.7 reply decodes against T3 Code's alpha.3 schemas. What lacp sends today does.
+- Zed was not run. Its behavior here is read from its source and SDK types.
+
+## Repeating this review
+
+The procedure is in [`docs/development/acp-schema-review.md`](../development/acp-schema-review.md): update the
+vendored schema, run `npm run acp:check`, read the upstream changelog, then check by hand what the script
+cannot see. Record the result as the next numbered document here, with the commits reviewed and what was run.
