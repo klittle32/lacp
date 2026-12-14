@@ -63,6 +63,11 @@ A string under one of those keys is still replaced unless both of these hold:
 | `/redacted/path` | A string that starts like a path (`/…`, `~/…`, `./…`, `C:\…`, `file:…`)                                                                      |
 | `<secret>`       | Any value under a key that names a credential (`token`, `api_key`, `password`, `authorization`, …) and any string shaped like a key or token |
 
+One exception inside tool output: Letta Code's own receipt for `AskUserQuestion`. A JSON string whose `type` is
+exactly `ask_user_question` or `ask_user_question_response` keeps `type`, `toolCallId` and `status` (when they
+look like identifiers); its questions, options and answers are redacted like any text. The tool names under
+`client_toolset.include` are kept too.
+
 A string that holds a JSON object or array (a tool call's `arguments`) keeps its shape: it is sanitized as an opaque object and written back as JSON. A fragment of JSON, as in a streamed tool call, becomes `<redacted>`, so a fixture of streamed arguments no longer joins into valid JSON. An empty string stays empty.
 
 **Read the fixture before you commit it.** The sanitizer cannot know that an id is sensitive to you: agent, conversation, run, and message ids are kept on purpose.

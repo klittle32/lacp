@@ -190,6 +190,51 @@ describe("frame fixtures", () => {
     )
   })
 
+  it.effect("keeps what identifies Letta's question receipt inside a tool return, and nothing else of it", () =>
+    Effect.gen(function*() {
+      const receipt = Schema.encodeEffect(Json)
+      const sanitized: any = sanitizeFrame({
+        type: "stream_delta",
+        delta: {
+          message_type: "tool_return_message",
+          tool_return: yield* receipt({
+            type: "ask_user_question",
+            version: 2,
+            toolCallId: "call_1",
+            questions: [{ question: "Which diary?", header: "Diary", options: [{ label: "Mine", description: "x" }] }],
+            message: "Questions posted."
+          })
+        },
+        payload: {
+          client_toolset: { include: ["AskUserQuestion", "/Users/ada/tool"] },
+          // Any other JSON a tool returns stays opaque, a `type` and a `status` included.
+          other: yield* receipt({ type: "diary_entry", status: "private", toolCallId: "call_2" }),
+          // A receipt's kept fields are still checked: nothing shaped like a credential survives.
+          answer: yield* receipt({
+            type: "ask_user_question_response",
+            status: "answered",
+            toolCallId: "sk-fixture-0000000000"
+          })
+        }
+      })
+      assert.strictEqual(
+        sanitized.delta.tool_return,
+        yield* receipt({
+          type: "ask_user_question",
+          version: 2,
+          toolCallId: "call_1",
+          questions: [{ question: TEXT, header: TEXT, options: [{ label: TEXT, description: TEXT }] }],
+          message: TEXT
+        })
+      )
+      assert.deepStrictEqual(sanitized.payload.client_toolset, { include: ["AskUserQuestion", PATH] })
+      assert.strictEqual(sanitized.payload.other, yield* receipt({ type: TEXT, status: TEXT, toolCallId: TEXT }))
+      assert.strictEqual(
+        sanitized.payload.answer,
+        yield* receipt({ type: "ask_user_question_response", status: "answered", toolCallId: SECRET })
+      )
+    }))
+
   it.live("replays through FakeLetta", () =>
     Effect.gen(function*() {
       const { frames } = yield* capturedLog

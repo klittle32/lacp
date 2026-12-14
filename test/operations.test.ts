@@ -115,12 +115,14 @@ const setup = Effect.gen(function*() {
             })
           )
         )
-      })
+      }),
+    askQuestions: () => Effect.succeed({ _tag: "Declined" })
   })
   const deps: Frames.Deps = {
     config: { waitForBackground: false, backgroundGrace: Duration.millis(10) },
     client,
-    uuid: Effect.succeed("00000000-0000-4000-8000-000000000000")
+    uuid: Effect.succeed("00000000-0000-4000-8000-000000000000"),
+    asksQuestions: Effect.succeed(false)
   }
   const mcp = yield* Bridge.connectAll([holdServer], {
     roots: [cwd],

@@ -38,6 +38,7 @@ import { SecureRandom } from "effect/crypto/SecureRandom"
 import type { ContentBlock } from "../acp/Content.ts"
 import * as Content from "../acp/Content.ts"
 import { LacpConfig } from "../Config.ts"
+import * as ClientProfile from "../domain/ClientProfile.ts"
 import type { Command, ConfigOption, SessionEvent } from "../domain/Events.ts"
 import { Host } from "../Host.ts"
 import { LettaAppServer, type LettaConnection } from "../letta/AppServer.ts"
@@ -51,6 +52,7 @@ import {
   GetCwdMapResponse,
   InputAccepted
 } from "../letta/Protocol.ts"
+import * as Questions from "../letta/Questions.ts"
 import * as Translator from "../letta/Translator.ts"
 import * as Bridge from "../mcp/Bridge.ts"
 import type { McpServerConfig } from "../mcp/Config.ts"
@@ -69,7 +71,8 @@ import {
   onTurnFinished,
   openCompaction,
   setForeground,
-  watch
+  watch,
+  withdrawQuestions
 } from "./Frames.ts"
 import { plainText, slashCommand, toLettaContent } from "./Prompt.ts"
 import * as PromptKeys from "./PromptKeys.ts"
@@ -298,12 +301,19 @@ export class Agent extends Context.Service<Agent, {
         ...client,
         emit: (sessionId, event) => whenLive(sessionId)(client.emit(sessionId, event)),
         requestPermission: (sessionId, request) =>
-          whenLive(sessionId)(Effect.void).pipe(Effect.andThen(client.requestPermission(sessionId, request)))
+          whenLive(sessionId)(Effect.void).pipe(Effect.andThen(client.requestPermission(sessionId, request))),
+        askQuestions: (sessionId, request) =>
+          whenLive(sessionId)(Effect.void).pipe(Effect.andThen(client.askQuestions(sessionId, request)))
       })
       const uuid = crypto.uuidV4()
 
       /** What the frame handlers (Frames.ts) need from here. */
-      const deps: Deps = { config, client: live, uuid }
+      const deps: Deps = {
+        config,
+        client: live,
+        uuid,
+        asksQuestions: Effect.map(client.profile, Option.exists(ClientProfile.presentsForms))
+      }
 
       const connection = appServer.connection.pipe(Effect.mapError(unavailable))
 
@@ -991,6 +1001,8 @@ export class Agent extends Context.Service<Agent, {
             session.ownMessages.delete(clientMessageId)
             return Option.isSome(early) ? onTurnFinished(deps, session, early.value) : Effect.void
           })
+          // The model may ask the user questions only where the client can be asked them.
+          const tools = Questions.toolSelection(yield* deps.asksQuestions)
           const accepted = yield* attachment.connection.call(
             (request_id) => ({
               type: "input",
@@ -999,7 +1011,7 @@ export class Agent extends Context.Service<Agent, {
               payload: {
                 kind: "create_message",
                 messages: [{ role: "user", content: toLettaContent(blocks), client_message_id: clientMessageId }],
-                exclude_interactive_tools: true
+                ...tools
               }
             }),
             InputAccepted,
@@ -1086,7 +1098,15 @@ export class Agent extends Context.Service<Agent, {
         if (session === undefined) return
         // Also with no turn running: a prompt may hold the turn lock while its conversation is created.
         if (held === "reject") session.heldCancellations++
-        if (Option.isNone(session.turn)) return
+        // The user stopped the work: the questions it asked are no longer waited for.
+        yield* withdrawQuestions(session)
+        if (Option.isNone(session.turn)) {
+          // Work of Letta's own that was only kept open for its questions ends with them.
+          if (Option.isSome(session.heldWork)) {
+            yield* completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() })
+          }
+          return
+        }
         const turn = session.turn.value
         // Only waiting for background work: stop waiting (the work itself carries on in Letta).
         if (Turn.waitingForBackground(turn)) {
@@ -1158,6 +1178,9 @@ export class Agent extends Context.Service<Agent, {
           if (Option.isSome(session.turn)) {
             yield* completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() })
           }
+        } else if (Option.isSome(session.heldWork)) {
+          // Kept open for Letta's questions, which close with the session.
+          yield* completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() })
         }
         // Waiting above can be cancelled, leaving the session open; from here it must end whole.
         yield* Effect.uninterruptible(Effect.suspend(() => {

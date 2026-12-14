@@ -1,0 +1,5620 @@
+[
+  {
+    "direction": "sent",
+    "frame": {
+      "type": "input",
+      "request_id": "lacp-1-4",
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "payload": {
+        "kind": "create_message",
+        "messages": [
+          {
+            "role": "user",
+            "content": "<redacted>",
+            "client_message_id": "199f6bcc-4c1a-4465-ae2f-5131e7cf35bd"
+          }
+        ],
+        "exclude_interactive_tools": false,
+        "client_toolset": {
+          "include": [
+            "AskUserQuestion"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "input_accepted",
+      "request_id": "lacp-1-4",
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "accepted": true,
+      "disposition": "queued",
+      "event_seq": 9
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_queue",
+      "queue": [
+        {
+          "id": "q-1",
+          "client_message_id": "199f6bcc-4c1a-4465-ae2f-5131e7cf35bd",
+          "kind": "message",
+          "source": "<redacted>",
+          "content": "<redacted>",
+          "enqueued_at": "2026-12-14T03:25:05.150Z"
+        }
+      ],
+      "removed": [],
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 10,
+      "emitted_at": "2026-12-14T03:25:05.151Z",
+      "idempotency_key": "update_queue:10:d1aabb27-275c-425a-9d10-55df1e187f80"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "type": "message",
+        "id": "user-msg-c8b66bc2-7492-4470-953d-80dbd2f8e9bd",
+        "date": "2026-12-14T03:25:05.154Z",
+        "message_type": "user_message",
+        "content": "<redacted>",
+        "otid": "199f6bcc-4c1a-4465-ae2f-5131e7cf35bd"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 11,
+      "emitted_at": "2026-12-14T03:25:05.154Z",
+      "idempotency_key": "stream_delta:11:5821b580-ba08-47e6-a8d1-ee0a03e1a8a3"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_queue",
+      "queue": [],
+      "removed": [],
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 12,
+      "emitted_at": "2026-12-14T03:25:05.154Z",
+      "idempotency_key": "update_queue:12:67c614da-7595-430b-896a-8fd969ef4ec0"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "SENDING_API_REQUEST",
+        "active_run_ids": [],
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 13,
+      "emitted_at": "2026-12-14T03:25:05.156Z",
+      "idempotency_key": "update_loop_status:13:98ca026b-ac88-4af1-a0d5-500061656610"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_device_status",
+      "device_status": {
+        "current_connection_id": "app-server",
+        "connection_name": "<redacted>",
+        "is_online": true,
+        "is_processing": true,
+        "current_permission_mode": "standard",
+        "current_working_directory": "/redacted/path",
+        "git_context": null,
+        "letta_code_version": null,
+        "current_toolset": null,
+        "current_toolset_preference": "<redacted>",
+        "available_toolsets": [
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": false
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          }
+        ],
+        "current_loaded_tools": [],
+        "current_available_skills": [],
+        "background_processes": [],
+        "active_non_persistent_monitor_count": 0,
+        "pending_control_requests": [],
+        "experiments": [
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          }
+        ],
+        "memory_directory": "/redacted/path",
+        "cwd_revision": 0,
+        "should_doctor": false,
+        "supported_commands": [
+          "browser_device_mcp_oauth",
+          "doctor",
+          "dream",
+          "reflect",
+          "reflection",
+          "init",
+          "compact",
+          "reload",
+          "context-limit",
+          "channels",
+          "upgrade-letta-code",
+          "toolset",
+          "secret",
+          "monitor_stop"
+        ],
+        "reflection_settings": {
+          "agent_id": "<redacted>",
+          "trigger": "<redacted>",
+          "step_count": 25,
+          "merge": "<redacted>",
+          "merge_instructions": ""
+        }
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 14,
+      "emitted_at": "2026-12-14T03:25:05.156Z",
+      "idempotency_key": "update_device_status:14:6892254b-0381-4090-aea4-7a6fd6c0dade"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_queue",
+      "queue": [],
+      "removed": [
+        {
+          "client_message_id": "199f6bcc-4c1a-4465-ae2f-5131e7cf35bd",
+          "disposition": "dequeued",
+          "source": "<redacted>"
+        }
+      ],
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 15,
+      "emitted_at": "2026-12-14T03:25:05.158Z",
+      "idempotency_key": "update_queue:15:faf7bdfc-8fc4-4229-a4fd-85d401a42e96"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "WAITING_FOR_API_RESPONSE",
+        "active_run_ids": [],
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 16,
+      "emitted_at": "2026-12-14T03:25:05.275Z",
+      "idempotency_key": "update_loop_status:16:e4f09b44-9f4d-45d2-a936-eb815cca0939"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "PROCESSING_API_RESPONSE",
+        "active_run_ids": [],
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 17,
+      "emitted_at": "2026-12-14T03:25:05.292Z",
+      "idempotency_key": "update_loop_status:17:f4dfcb1b-1c0a-4b62-9e18-4a9db4fe4063"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "PROCESSING_API_RESPONSE",
+        "active_run_ids": [
+          "local-run-1"
+        ],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 18,
+      "emitted_at": "2026-12-14T03:25:05.317Z",
+      "idempotency_key": "update_loop_status:18:2517f4a8-50a8-46af-86fc-0f12341b98d7"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "id": "letta-msg-1",
+        "date": "2026-12-14T03:25:05.314Z",
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1",
+        "message_type": "approval_request_message",
+        "tool_call": {
+          "tool_call_id": "call_ask_1797218705310",
+          "name": "AskUserQuestion",
+          "arguments": "{\"questions\":[{\"question\":\"<redacted>\",\"header\":\"<redacted>\",\"options\":[{\"label\":\"<redacted>\",\"description\":\"<redacted>\"},{\"label\":\"<redacted>\",\"description\":\"<redacted>\"}]}]}"
+        },
+        "run_id": "local-run-1",
+        "seq_id": 1,
+        "type": "message"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 19,
+      "emitted_at": "2026-12-14T03:25:05.317Z",
+      "idempotency_key": "stream_delta:19:4274f57b-cda7-4f11-be36-caa445ad97f1"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "id": "letta-msg-2",
+        "date": "2026-12-14T03:25:05.318Z",
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1",
+        "message_type": "usage_statistics",
+        "step_count": 1,
+        "api_cost_usd": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "cached_input_tokens": 0,
+        "cache_write_tokens": 0,
+        "context_tokens": 21792,
+        "run_id": "local-run-1",
+        "seq_id": 2,
+        "type": "message"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 20,
+      "emitted_at": "2026-12-14T03:25:05.318Z",
+      "idempotency_key": "stream_delta:20:68729d05-5dfa-4b6e-bf8f-f30e45d32899"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "message_type": "stop_reason",
+        "stop_reason": "requires_approval",
+        "run_id": "local-run-1",
+        "seq_id": 3,
+        "type": "message"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 21,
+      "emitted_at": "2026-12-14T03:25:05.319Z",
+      "idempotency_key": "stream_delta:21:04a994a6-1a0a-4b91-bf45-974fb927c235"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "id": "lifecycle-087b67e2-dc62-49ab-a024-7af6d8cc1b4a",
+        "date": "2026-12-14T03:25:05.322Z",
+        "message_type": "approval_classification_end",
+        "run_id": "local-run-1",
+        "auto_allowed_tool_call_ids": [
+          "call_ask_1797218705310"
+        ],
+        "auto_denied_tool_call_ids": [],
+        "user_input_tool_call_ids": [],
+        "permission_mode": "<redacted>"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 22,
+      "emitted_at": "2026-12-14T03:25:05.322Z",
+      "idempotency_key": "stream_delta:22:7bf73e7b-df1c-4c48-81c6-82918035944b"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "EXECUTING_CLIENT_SIDE_TOOL",
+        "active_run_ids": [
+          "local-run-1"
+        ],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": [
+          "call_ask_1797218705310"
+        ]
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 23,
+      "emitted_at": "2026-12-14T03:25:05.323Z",
+      "idempotency_key": "update_loop_status:23:be69c61d-ba29-41e6-91a7-76700d2a4214"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "EXECUTING_CLIENT_SIDE_TOOL",
+        "active_run_ids": [
+          "local-run-1"
+        ],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": [
+          "call_ask_1797218705310"
+        ]
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 24,
+      "emitted_at": "2026-12-14T03:25:05.323Z",
+      "idempotency_key": "update_loop_status:24:a801d32b-c439-45f4-ad63-02272cfb4e1f"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_device_status",
+      "device_status": {
+        "current_connection_id": "app-server",
+        "connection_name": "<redacted>",
+        "is_online": true,
+        "is_processing": true,
+        "current_permission_mode": "standard",
+        "current_working_directory": "/redacted/path",
+        "git_context": null,
+        "letta_code_version": null,
+        "current_toolset": "<redacted>",
+        "current_toolset_preference": "<redacted>",
+        "available_toolsets": [
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": false
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          }
+        ],
+        "current_loaded_tools": [
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>"
+        ],
+        "current_available_skills": [
+          {
+            "id": "acquiring-skills",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "browser-use",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "context-doctor",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "creating-mods",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "creating-skills",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "customizing-commands",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "customizing-statusline",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "finding-agents",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "initializing-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "letta-guide",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "maintaining-core-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "maintaining-deferred-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "scheduling-tasks",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "self-configuration",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "submitting-feedback",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "syncing-memory-filesystem",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "using-mcp-tools",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "workflow-authoring",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          }
+        ],
+        "background_processes": [],
+        "active_non_persistent_monitor_count": 0,
+        "pending_control_requests": [],
+        "experiments": [
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          }
+        ],
+        "memory_directory": "/redacted/path",
+        "cwd_revision": 0,
+        "should_doctor": false,
+        "supported_commands": [
+          "browser_device_mcp_oauth",
+          "doctor",
+          "dream",
+          "reflect",
+          "reflection",
+          "init",
+          "compact",
+          "reload",
+          "context-limit",
+          "channels",
+          "upgrade-letta-code",
+          "toolset",
+          "secret",
+          "monitor_stop"
+        ],
+        "reflection_settings": {
+          "agent_id": "<redacted>",
+          "trigger": "<redacted>",
+          "step_count": 25,
+          "merge": "<redacted>",
+          "merge_instructions": ""
+        }
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 25,
+      "emitted_at": "2026-12-14T03:25:05.324Z",
+      "idempotency_key": "update_device_status:25:8e5170f0-47a1-4042-a8f4-87034f0f63c5"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "id": "letta-msg-1",
+        "date": "2026-12-14T03:25:05.324Z",
+        "message_type": "client_tool_start",
+        "run_id": "local-run-1",
+        "tool_call_id": "call_ask_1797218705310",
+        "tool_name": "AskUserQuestion",
+        "tool_args": "{\"questions\":[{\"question\":\"<redacted>\",\"header\":\"<redacted>\",\"options\":[{\"label\":\"<redacted>\",\"description\":\"<redacted>\"},{\"label\":\"<redacted>\",\"description\":\"<redacted>\"}]}]}"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 26,
+      "emitted_at": "2026-12-14T03:25:05.324Z",
+      "idempotency_key": "stream_delta:26:7cab8b37-cd07-420d-b63a-8ae6f7790d4f"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "id": "letta-msg-1",
+        "date": "2026-12-14T03:25:05.327Z",
+        "message_type": "client_tool_end",
+        "run_id": "local-run-1",
+        "tool_call_id": "call_ask_1797218705310",
+        "status": "success"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 27,
+      "emitted_at": "2026-12-14T03:25:05.327Z",
+      "idempotency_key": "stream_delta:27:0405a486-7be9-4b24-b45d-0e4492b4e74a"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "type": "message",
+        "message_type": "tool_return_message",
+        "id": "synthetic-tool-return-8cc58691-551a-4bbc-86ab-b9608d020d9b",
+        "date": "2026-12-14T03:25:05.327Z",
+        "run_id": "local-run-1",
+        "status": "success",
+        "tool_call_id": "call_ask_1797218705310",
+        "tool_return": "{\"type\":\"ask_user_question\",\"version\":2,\"toolCallId\":\"call_ask_1797218705310\",\"questions\":[{\"question\":\"<redacted>\",\"header\":\"<redacted>\",\"options\":[{\"label\":\"<redacted>\",\"description\":\"<redacted>\"},{\"label\":\"<redacted>\",\"description\":\"<redacted>\"}]}],\"message\":\"<redacted>\"}",
+        "tool_returns": [
+          {
+            "tool_call_id": "<redacted>",
+            "status": "<redacted>",
+            "tool_return": "{\"type\":\"ask_user_question\",\"version\":2,\"toolCallId\":\"call_ask_1797218705310\",\"questions\":[{\"question\":\"<redacted>\",\"header\":\"<redacted>\",\"options\":[{\"label\":\"<redacted>\",\"description\":\"<redacted>\"},{\"label\":\"<redacted>\",\"description\":\"<redacted>\"}]}],\"message\":\"<redacted>\"}"
+          }
+        ]
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 28,
+      "emitted_at": "2026-12-14T03:25:05.327Z",
+      "idempotency_key": "stream_delta:28:19fe8dee-a88a-4138-b2df-1f686c6bcef2"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "SENDING_API_REQUEST",
+        "active_run_ids": [
+          "local-run-1"
+        ],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 29,
+      "emitted_at": "2026-12-14T03:25:05.327Z",
+      "idempotency_key": "update_loop_status:29:1c1bab32-283e-436e-85d2-b4d77ffbdf95"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "WAITING_FOR_API_RESPONSE",
+        "active_run_ids": [
+          "local-run-1"
+        ],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 30,
+      "emitted_at": "2026-12-14T03:25:05.328Z",
+      "idempotency_key": "update_loop_status:30:65195c9e-2c42-47bf-b602-dc7f5c83c341"
+    }
+  },
+  {
+    "direction": "sent",
+    "frame": {
+      "type": "input",
+      "request_id": "lacp-1-5",
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "payload": {
+        "kind": "create_message",
+        "messages": [
+          {
+            "role": "user",
+            "content": "<redacted>",
+            "client_message_id": "1a348bbe-f7ee-4cca-937f-559e43a4f0e4"
+          }
+        ],
+        "exclude_interactive_tools": false,
+        "client_toolset": {
+          "include": [
+            "AskUserQuestion"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "input_accepted",
+      "request_id": "lacp-1-5",
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "accepted": true,
+      "disposition": "queued",
+      "event_seq": 31
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_queue",
+      "queue": [
+        {
+          "id": "q-2",
+          "client_message_id": "1a348bbe-f7ee-4cca-937f-559e43a4f0e4",
+          "kind": "message",
+          "source": "<redacted>",
+          "content": "<redacted>",
+          "enqueued_at": "2026-12-14T03:25:05.340Z"
+        }
+      ],
+      "removed": [],
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 32,
+      "emitted_at": "2026-12-14T03:25:05.340Z",
+      "idempotency_key": "update_queue:32:2d044b05-d17f-470d-a583-2595f4eaa596"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "PROCESSING_API_RESPONSE",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 33,
+      "emitted_at": "2026-12-14T03:25:05.344Z",
+      "idempotency_key": "update_loop_status:33:e5ee17e5-5f2b-420f-a1df-7d728c5831f3"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "PROCESSING_API_RESPONSE",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 34,
+      "emitted_at": "2026-12-14T03:25:05.344Z",
+      "idempotency_key": "update_loop_status:34:02259c57-f2f9-446d-b5a8-cfba59c7d23b"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "PROCESSING_API_RESPONSE",
+        "active_run_ids": [
+          "local-run-2"
+        ],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 35,
+      "emitted_at": "2026-12-14T03:25:05.348Z",
+      "idempotency_key": "update_loop_status:35:df53a4c2-9290-49c6-8117-31c6ed641e65"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "id": "ui-msg-4",
+        "date": "2026-12-14T03:25:05.347Z",
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1",
+        "message_type": "assistant_message",
+        "content": [
+          {
+            "type": "text",
+            "text": "<redacted>"
+          }
+        ],
+        "run_id": "local-run-2",
+        "seq_id": 1,
+        "type": "message"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 36,
+      "emitted_at": "2026-12-14T03:25:05.348Z",
+      "idempotency_key": "stream_delta:36:00fcd850-5dd1-4f71-bd4f-593969a70c67"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "id": "letta-msg-4",
+        "date": "2026-12-14T03:25:05.348Z",
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1",
+        "message_type": "usage_statistics",
+        "step_count": 1,
+        "api_cost_usd": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "cached_input_tokens": 0,
+        "cache_write_tokens": 0,
+        "context_tokens": 21957,
+        "run_id": "local-run-2",
+        "seq_id": 2,
+        "type": "message"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 37,
+      "emitted_at": "2026-12-14T03:25:05.348Z",
+      "idempotency_key": "stream_delta:37:64796e9e-6135-4676-8ab6-c1a6f08618d1"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "message_type": "stop_reason",
+        "stop_reason": "end_turn",
+        "run_id": "local-run-2",
+        "seq_id": 3,
+        "type": "message"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 38,
+      "emitted_at": "2026-12-14T03:25:05.349Z",
+      "idempotency_key": "stream_delta:38:422e5120-0b48-41fa-8daf-0cd013647e16"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "WAITING_ON_INPUT",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 39,
+      "emitted_at": "2026-12-14T03:25:05.359Z",
+      "idempotency_key": "update_loop_status:39:bcc9d51c-f1a1-40c6-bc5c-0ba124c25f40"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_device_status",
+      "device_status": {
+        "current_connection_id": "app-server",
+        "connection_name": "<redacted>",
+        "is_online": true,
+        "is_processing": false,
+        "current_permission_mode": "standard",
+        "current_working_directory": "/redacted/path",
+        "git_context": null,
+        "letta_code_version": null,
+        "current_toolset": "<redacted>",
+        "current_toolset_preference": "<redacted>",
+        "available_toolsets": [
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": false
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          }
+        ],
+        "current_loaded_tools": [
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>"
+        ],
+        "current_available_skills": [
+          {
+            "id": "acquiring-skills",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "browser-use",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "context-doctor",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "creating-mods",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "creating-skills",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "customizing-commands",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "customizing-statusline",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "finding-agents",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "initializing-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "letta-guide",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "maintaining-core-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "maintaining-deferred-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "scheduling-tasks",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "self-configuration",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "submitting-feedback",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "syncing-memory-filesystem",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "using-mcp-tools",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "workflow-authoring",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          }
+        ],
+        "background_processes": [],
+        "active_non_persistent_monitor_count": 0,
+        "pending_control_requests": [],
+        "experiments": [
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          }
+        ],
+        "memory_directory": "/redacted/path",
+        "cwd_revision": 0,
+        "should_doctor": false,
+        "supported_commands": [
+          "browser_device_mcp_oauth",
+          "doctor",
+          "dream",
+          "reflect",
+          "reflection",
+          "init",
+          "compact",
+          "reload",
+          "context-limit",
+          "channels",
+          "upgrade-letta-code",
+          "toolset",
+          "secret",
+          "monitor_stop"
+        ],
+        "reflection_settings": {
+          "agent_id": "<redacted>",
+          "trigger": "<redacted>",
+          "step_count": 25,
+          "merge": "<redacted>",
+          "merge_instructions": ""
+        }
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 40,
+      "emitted_at": "2026-12-14T03:25:05.359Z",
+      "idempotency_key": "update_device_status:40:a9f46908-187a-4408-9975-95f07374c527"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "turn_finished",
+      "turn_id": "turn-56a08800-08ea-4280-be7a-96632a3d5113",
+      "stop_reason": "end_turn",
+      "run_id": "local-run-2",
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 41,
+      "emitted_at": "2026-12-14T03:25:05.359Z",
+      "idempotency_key": "turn_finished:41:7a7f5549-8b40-4f97-b463-140ef7f54879"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_queue",
+      "queue": [
+        {
+          "id": "q-2",
+          "client_message_id": "1a348bbe-f7ee-4cca-937f-559e43a4f0e4",
+          "kind": "message",
+          "source": "<redacted>",
+          "content": "<redacted>",
+          "enqueued_at": "2026-12-14T03:25:05.340Z"
+        }
+      ],
+      "removed": [],
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 42,
+      "emitted_at": "2026-12-14T03:25:05.361Z",
+      "idempotency_key": "update_queue:42:42355a1d-734a-4135-9903-54f4e54c833a"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "WAITING_ON_INPUT",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 43,
+      "emitted_at": "2026-12-14T03:25:05.361Z",
+      "idempotency_key": "update_loop_status:43:945e80ca-d0a6-417d-a920-864d20872a26"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "type": "message",
+        "id": "user-msg-5445b636-c22b-43d4-8b51-b557d1e386f2",
+        "date": "2026-12-14T03:25:05.363Z",
+        "message_type": "user_message",
+        "content": "<redacted>",
+        "otid": "1a348bbe-f7ee-4cca-937f-559e43a4f0e4"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 44,
+      "emitted_at": "2026-12-14T03:25:05.363Z",
+      "idempotency_key": "stream_delta:44:99dc3087-0fb6-4d94-892a-9244a8d8c0f5"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_queue",
+      "queue": [],
+      "removed": [],
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 45,
+      "emitted_at": "2026-12-14T03:25:05.363Z",
+      "idempotency_key": "update_queue:45:53d35734-b44c-4802-836c-cef37954598f"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "SENDING_API_REQUEST",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 46,
+      "emitted_at": "2026-12-14T03:25:05.363Z",
+      "idempotency_key": "update_loop_status:46:5244bf3d-9692-44eb-8035-0638339edb76"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_device_status",
+      "device_status": {
+        "current_connection_id": "app-server",
+        "connection_name": "<redacted>",
+        "is_online": true,
+        "is_processing": true,
+        "current_permission_mode": "standard",
+        "current_working_directory": "/redacted/path",
+        "git_context": null,
+        "letta_code_version": null,
+        "current_toolset": "<redacted>",
+        "current_toolset_preference": "<redacted>",
+        "available_toolsets": [
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": false
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          }
+        ],
+        "current_loaded_tools": [
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>"
+        ],
+        "current_available_skills": [
+          {
+            "id": "acquiring-skills",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "browser-use",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "context-doctor",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "creating-mods",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "creating-skills",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "customizing-commands",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "customizing-statusline",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "finding-agents",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "initializing-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "letta-guide",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "maintaining-core-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "maintaining-deferred-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "scheduling-tasks",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "self-configuration",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "submitting-feedback",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "syncing-memory-filesystem",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "using-mcp-tools",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "workflow-authoring",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          }
+        ],
+        "background_processes": [],
+        "active_non_persistent_monitor_count": 0,
+        "pending_control_requests": [],
+        "experiments": [
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          }
+        ],
+        "memory_directory": "/redacted/path",
+        "cwd_revision": 0,
+        "should_doctor": false,
+        "supported_commands": [
+          "browser_device_mcp_oauth",
+          "doctor",
+          "dream",
+          "reflect",
+          "reflection",
+          "init",
+          "compact",
+          "reload",
+          "context-limit",
+          "channels",
+          "upgrade-letta-code",
+          "toolset",
+          "secret",
+          "monitor_stop"
+        ],
+        "reflection_settings": {
+          "agent_id": "<redacted>",
+          "trigger": "<redacted>",
+          "step_count": 25,
+          "merge": "<redacted>",
+          "merge_instructions": ""
+        }
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 47,
+      "emitted_at": "2026-12-14T03:25:05.364Z",
+      "idempotency_key": "update_device_status:47:f831f0fe-04f4-4223-824c-e6668eaad9aa"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_queue",
+      "queue": [],
+      "removed": [
+        {
+          "client_message_id": "1a348bbe-f7ee-4cca-937f-559e43a4f0e4",
+          "disposition": "dequeued",
+          "source": "<redacted>"
+        }
+      ],
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 48,
+      "emitted_at": "2026-12-14T03:25:05.364Z",
+      "idempotency_key": "update_queue:48:4817bea9-229a-42bd-857e-be85bd55ec3e"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "WAITING_FOR_API_RESPONSE",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 49,
+      "emitted_at": "2026-12-14T03:25:05.374Z",
+      "idempotency_key": "update_loop_status:49:7d828f57-d65f-4800-9602-dbfee09d2fd1"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "PROCESSING_API_RESPONSE",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 50,
+      "emitted_at": "2026-12-14T03:25:05.388Z",
+      "idempotency_key": "update_loop_status:50:40682fa3-9610-438d-8236-aedb4630fc79"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "PROCESSING_API_RESPONSE",
+        "active_run_ids": [
+          "local-run-3"
+        ],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 51,
+      "emitted_at": "2026-12-14T03:25:05.392Z",
+      "idempotency_key": "update_loop_status:51:bfc133bf-cf77-4677-b149-5ada0005040f"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "id": "ui-msg-6",
+        "date": "2026-12-14T03:25:05.391Z",
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1",
+        "message_type": "assistant_message",
+        "content": [
+          {
+            "type": "text",
+            "text": "<redacted>"
+          }
+        ],
+        "run_id": "local-run-3",
+        "seq_id": 1,
+        "type": "message"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 52,
+      "emitted_at": "2026-12-14T03:25:05.392Z",
+      "idempotency_key": "stream_delta:52:373cc31e-8bff-4739-a6c1-932219bec1d0"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "id": "letta-msg-6",
+        "date": "2026-12-14T03:25:05.393Z",
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1",
+        "message_type": "usage_statistics",
+        "step_count": 1,
+        "api_cost_usd": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "cached_input_tokens": 0,
+        "cache_write_tokens": 0,
+        "context_tokens": 22211,
+        "run_id": "local-run-3",
+        "seq_id": 2,
+        "type": "message"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 53,
+      "emitted_at": "2026-12-14T03:25:05.393Z",
+      "idempotency_key": "stream_delta:53:a3e99ae3-bf69-410e-9413-1bbd206bfda5"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "message_type": "stop_reason",
+        "stop_reason": "end_turn",
+        "run_id": "local-run-3",
+        "seq_id": 3,
+        "type": "message"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 54,
+      "emitted_at": "2026-12-14T03:25:05.393Z",
+      "idempotency_key": "stream_delta:54:02bc56ef-2c72-4f9c-b88e-6d772ecef917"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "WAITING_ON_INPUT",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 55,
+      "emitted_at": "2026-12-14T03:25:05.402Z",
+      "idempotency_key": "update_loop_status:55:2d7df6bd-0fa2-4d99-a328-a9aa91692994"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_device_status",
+      "device_status": {
+        "current_connection_id": "app-server",
+        "connection_name": "<redacted>",
+        "is_online": true,
+        "is_processing": false,
+        "current_permission_mode": "standard",
+        "current_working_directory": "/redacted/path",
+        "git_context": null,
+        "letta_code_version": null,
+        "current_toolset": "<redacted>",
+        "current_toolset_preference": "<redacted>",
+        "available_toolsets": [
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": false
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          }
+        ],
+        "current_loaded_tools": [
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>"
+        ],
+        "current_available_skills": [
+          {
+            "id": "acquiring-skills",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "browser-use",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "context-doctor",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "creating-mods",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "creating-skills",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "customizing-commands",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "customizing-statusline",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "finding-agents",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "initializing-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "letta-guide",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "maintaining-core-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "maintaining-deferred-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "scheduling-tasks",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "self-configuration",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "submitting-feedback",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "syncing-memory-filesystem",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "using-mcp-tools",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "workflow-authoring",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          }
+        ],
+        "background_processes": [],
+        "active_non_persistent_monitor_count": 0,
+        "pending_control_requests": [],
+        "experiments": [
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          }
+        ],
+        "memory_directory": "/redacted/path",
+        "cwd_revision": 0,
+        "should_doctor": false,
+        "supported_commands": [
+          "browser_device_mcp_oauth",
+          "doctor",
+          "dream",
+          "reflect",
+          "reflection",
+          "init",
+          "compact",
+          "reload",
+          "context-limit",
+          "channels",
+          "upgrade-letta-code",
+          "toolset",
+          "secret",
+          "monitor_stop"
+        ],
+        "reflection_settings": {
+          "agent_id": "<redacted>",
+          "trigger": "<redacted>",
+          "step_count": 25,
+          "merge": "<redacted>",
+          "merge_instructions": ""
+        }
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 56,
+      "emitted_at": "2026-12-14T03:25:05.402Z",
+      "idempotency_key": "update_device_status:56:229059ae-4fdf-4e61-bfff-009342164600"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "turn_finished",
+      "turn_id": "turn-7baa47ef-b496-418f-9604-dfc05bda94e3",
+      "stop_reason": "end_turn",
+      "run_id": "local-run-3",
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 57,
+      "emitted_at": "2026-12-14T03:25:05.402Z",
+      "idempotency_key": "turn_finished:57:0c378bd3-fc2e-42ef-a185-44ab15598987"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_queue",
+      "queue": [],
+      "removed": [],
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 58,
+      "emitted_at": "2026-12-14T03:25:05.402Z",
+      "idempotency_key": "update_queue:58:3db03db0-f161-4f86-9b59-dfe5da41f309"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "WAITING_ON_INPUT",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 59,
+      "emitted_at": "2026-12-14T03:25:05.402Z",
+      "idempotency_key": "update_loop_status:59:fcb39c9c-c49f-4d44-a963-3c5475825d86"
+    }
+  },
+  {
+    "direction": "sent",
+    "frame": {
+      "type": "input",
+      "request_id": "lacp-1-8",
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "payload": {
+        "kind": "create_message",
+        "messages": [
+          {
+            "role": "user",
+            "content": "<redacted>",
+            "client_message_id": "2ae781f7-5c62-4d9b-80d7-df6c126e10bd"
+          }
+        ],
+        "exclude_interactive_tools": false,
+        "client_toolset": {
+          "include": [
+            "AskUserQuestion"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "input_accepted",
+      "request_id": "lacp-1-8",
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "accepted": true,
+      "disposition": "queued",
+      "event_seq": 111
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_queue",
+      "queue": [
+        {
+          "id": "q-1",
+          "client_message_id": "2ae781f7-5c62-4d9b-80d7-df6c126e10bd",
+          "kind": "message",
+          "source": "<redacted>",
+          "content": "<redacted>",
+          "enqueued_at": "2026-12-14T03:25:07.172Z"
+        }
+      ],
+      "removed": [],
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 112,
+      "emitted_at": "2026-12-14T03:25:07.172Z",
+      "idempotency_key": "update_queue:112:91a37f96-2efa-4e13-b49d-ac9021d73f2c"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "type": "message",
+        "id": "user-msg-5fa4f249-e9c8-474f-92f1-07b7e1c88afa",
+        "date": "2026-12-14T03:25:07.175Z",
+        "message_type": "user_message",
+        "content": "<redacted>",
+        "otid": "2ae781f7-5c62-4d9b-80d7-df6c126e10bd"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 113,
+      "emitted_at": "2026-12-14T03:25:07.175Z",
+      "idempotency_key": "stream_delta:113:c9b040c7-f462-4240-bad7-bfd3a79cf47f"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_queue",
+      "queue": [],
+      "removed": [],
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 114,
+      "emitted_at": "2026-12-14T03:25:07.175Z",
+      "idempotency_key": "update_queue:114:76f58623-9b33-4c6b-80f1-39424a24d04b"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "SENDING_API_REQUEST",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 115,
+      "emitted_at": "2026-12-14T03:25:07.175Z",
+      "idempotency_key": "update_loop_status:115:f524fe11-bf9f-4d46-8ed9-4fedf5621151"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_device_status",
+      "device_status": {
+        "current_connection_id": "app-server",
+        "connection_name": "<redacted>",
+        "is_online": true,
+        "is_processing": true,
+        "current_permission_mode": "standard",
+        "current_working_directory": "/redacted/path",
+        "git_context": null,
+        "letta_code_version": null,
+        "current_toolset": null,
+        "current_toolset_preference": "<redacted>",
+        "available_toolsets": [
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": false
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          }
+        ],
+        "current_loaded_tools": [],
+        "current_available_skills": [],
+        "background_processes": [],
+        "active_non_persistent_monitor_count": 0,
+        "pending_control_requests": [],
+        "experiments": [
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          }
+        ],
+        "memory_directory": "/redacted/path",
+        "cwd_revision": 0,
+        "should_doctor": false,
+        "supported_commands": [
+          "browser_device_mcp_oauth",
+          "doctor",
+          "dream",
+          "reflect",
+          "reflection",
+          "init",
+          "compact",
+          "reload",
+          "context-limit",
+          "channels",
+          "upgrade-letta-code",
+          "toolset",
+          "secret",
+          "monitor_stop"
+        ],
+        "reflection_settings": {
+          "agent_id": "<redacted>",
+          "trigger": "<redacted>",
+          "step_count": 25,
+          "merge": "<redacted>",
+          "merge_instructions": ""
+        }
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 116,
+      "emitted_at": "2026-12-14T03:25:07.176Z",
+      "idempotency_key": "update_device_status:116:4045863f-71ca-463c-bdbc-2418ac834cb1"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_queue",
+      "queue": [],
+      "removed": [
+        {
+          "client_message_id": "2ae781f7-5c62-4d9b-80d7-df6c126e10bd",
+          "disposition": "dequeued",
+          "source": "<redacted>"
+        }
+      ],
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 117,
+      "emitted_at": "2026-12-14T03:25:07.176Z",
+      "idempotency_key": "update_queue:117:9800434a-a40f-4127-a93d-ca8b88db4957"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "WAITING_FOR_API_RESPONSE",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 118,
+      "emitted_at": "2026-12-14T03:25:07.187Z",
+      "idempotency_key": "update_loop_status:118:02fc7bea-d34d-40e5-afc2-7f4587104702"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "PROCESSING_API_RESPONSE",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 119,
+      "emitted_at": "2026-12-14T03:25:07.204Z",
+      "idempotency_key": "update_loop_status:119:d229f7d4-a21d-44a7-92f7-c8c16b5eddd4"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "PROCESSING_API_RESPONSE",
+        "active_run_ids": [
+          "local-run-7"
+        ],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ],
+          "local-run-7": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 120,
+      "emitted_at": "2026-12-14T03:25:07.207Z",
+      "idempotency_key": "update_loop_status:120:e605cf2f-6b21-4393-8967-a864e1e20b08"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "id": "letta-msg-13",
+        "date": "2026-12-14T03:25:07.207Z",
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1",
+        "message_type": "approval_request_message",
+        "tool_call": {
+          "tool_call_id": "call_ask_1797218707206",
+          "name": "AskUserQuestion",
+          "arguments": "{\"questions\":[{\"question\":\"<redacted>\",\"header\":\"<redacted>\",\"options\":[{\"label\":\"<redacted>\",\"description\":\"<redacted>\"},{\"label\":\"<redacted>\",\"description\":\"<redacted>\"}]},{\"question\":\"<redacted>\",\"header\":\"<redacted>\",\"multiSelect\":true,\"options\":[{\"label\":\"<redacted>\",\"description\":\"<redacted>\"},{\"label\":\"<redacted>\",\"description\":\"<redacted>\"}]}]}"
+        },
+        "run_id": "local-run-7",
+        "seq_id": 1,
+        "type": "message"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 121,
+      "emitted_at": "2026-12-14T03:25:07.208Z",
+      "idempotency_key": "stream_delta:121:6f7f0c82-e857-4bd4-abc8-70c433732cd5"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "id": "letta-msg-14",
+        "date": "2026-12-14T03:25:07.208Z",
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1",
+        "message_type": "usage_statistics",
+        "step_count": 1,
+        "api_cost_usd": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "cached_input_tokens": 0,
+        "cache_write_tokens": 0,
+        "context_tokens": 22831,
+        "run_id": "local-run-7",
+        "seq_id": 2,
+        "type": "message"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 122,
+      "emitted_at": "2026-12-14T03:25:07.208Z",
+      "idempotency_key": "stream_delta:122:2cf951c3-4e45-460a-8e9b-8849786491bd"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "message_type": "stop_reason",
+        "stop_reason": "requires_approval",
+        "run_id": "local-run-7",
+        "seq_id": 3,
+        "type": "message"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 123,
+      "emitted_at": "2026-12-14T03:25:07.208Z",
+      "idempotency_key": "stream_delta:123:0b1e844a-029c-40bc-8176-986b06e511bb"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "id": "lifecycle-4be66bd8-35b8-4ef3-9097-96e3d806beb7",
+        "date": "2026-12-14T03:25:07.209Z",
+        "message_type": "approval_classification_end",
+        "run_id": "local-run-7",
+        "auto_allowed_tool_call_ids": [
+          "call_ask_1797218707206"
+        ],
+        "auto_denied_tool_call_ids": [],
+        "user_input_tool_call_ids": [],
+        "permission_mode": "<redacted>"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 124,
+      "emitted_at": "2026-12-14T03:25:07.209Z",
+      "idempotency_key": "stream_delta:124:b4e7c2bc-b549-4338-8eb6-7e78b5880019"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "EXECUTING_CLIENT_SIDE_TOOL",
+        "active_run_ids": [
+          "local-run-7"
+        ],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ],
+          "local-run-7": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": [
+          "call_ask_1797218707206"
+        ]
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 125,
+      "emitted_at": "2026-12-14T03:25:07.209Z",
+      "idempotency_key": "update_loop_status:125:0e4dde31-a347-4d2e-b59c-25d879130c18"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "EXECUTING_CLIENT_SIDE_TOOL",
+        "active_run_ids": [
+          "local-run-7"
+        ],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ],
+          "local-run-7": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": [
+          "call_ask_1797218707206"
+        ]
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 126,
+      "emitted_at": "2026-12-14T03:25:07.209Z",
+      "idempotency_key": "update_loop_status:126:4544c61e-64ed-4c57-84c8-afed40068701"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_device_status",
+      "device_status": {
+        "current_connection_id": "app-server",
+        "connection_name": "<redacted>",
+        "is_online": true,
+        "is_processing": true,
+        "current_permission_mode": "standard",
+        "current_working_directory": "/redacted/path",
+        "git_context": null,
+        "letta_code_version": null,
+        "current_toolset": "<redacted>",
+        "current_toolset_preference": "<redacted>",
+        "available_toolsets": [
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": false
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          }
+        ],
+        "current_loaded_tools": [
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>"
+        ],
+        "current_available_skills": [
+          {
+            "id": "acquiring-skills",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "browser-use",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "context-doctor",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "creating-mods",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "creating-skills",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "customizing-commands",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "customizing-statusline",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "finding-agents",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "initializing-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "letta-guide",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "maintaining-core-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "maintaining-deferred-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "scheduling-tasks",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "self-configuration",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "submitting-feedback",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "syncing-memory-filesystem",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "using-mcp-tools",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "workflow-authoring",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          }
+        ],
+        "background_processes": [],
+        "active_non_persistent_monitor_count": 0,
+        "pending_control_requests": [],
+        "experiments": [
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          }
+        ],
+        "memory_directory": "/redacted/path",
+        "cwd_revision": 0,
+        "should_doctor": false,
+        "supported_commands": [
+          "browser_device_mcp_oauth",
+          "doctor",
+          "dream",
+          "reflect",
+          "reflection",
+          "init",
+          "compact",
+          "reload",
+          "context-limit",
+          "channels",
+          "upgrade-letta-code",
+          "toolset",
+          "secret",
+          "monitor_stop"
+        ],
+        "reflection_settings": {
+          "agent_id": "<redacted>",
+          "trigger": "<redacted>",
+          "step_count": 25,
+          "merge": "<redacted>",
+          "merge_instructions": ""
+        }
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 127,
+      "emitted_at": "2026-12-14T03:25:07.209Z",
+      "idempotency_key": "update_device_status:127:878ebc3d-f548-4a14-9389-9f9f475fea68"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "id": "letta-msg-13",
+        "date": "2026-12-14T03:25:07.210Z",
+        "message_type": "client_tool_start",
+        "run_id": "local-run-7",
+        "tool_call_id": "call_ask_1797218707206",
+        "tool_name": "AskUserQuestion",
+        "tool_args": "{\"questions\":[{\"question\":\"<redacted>\",\"header\":\"<redacted>\",\"options\":[{\"label\":\"<redacted>\",\"description\":\"<redacted>\"},{\"label\":\"<redacted>\",\"description\":\"<redacted>\"}]},{\"question\":\"<redacted>\",\"header\":\"<redacted>\",\"multiSelect\":true,\"options\":[{\"label\":\"<redacted>\",\"description\":\"<redacted>\"},{\"label\":\"<redacted>\",\"description\":\"<redacted>\"}]}]}"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 128,
+      "emitted_at": "2026-12-14T03:25:07.210Z",
+      "idempotency_key": "stream_delta:128:8bcbc98f-bf20-43e9-8521-bb41feb95940"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "id": "letta-msg-13",
+        "date": "2026-12-14T03:25:07.210Z",
+        "message_type": "client_tool_end",
+        "run_id": "local-run-7",
+        "tool_call_id": "call_ask_1797218707206",
+        "status": "success"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 129,
+      "emitted_at": "2026-12-14T03:25:07.210Z",
+      "idempotency_key": "stream_delta:129:9a282e46-5a07-4562-b88a-386a79507abf"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "type": "message",
+        "message_type": "tool_return_message",
+        "id": "synthetic-tool-return-b008c56b-5a17-4dd2-9fec-b05647f84f77",
+        "date": "2026-12-14T03:25:07.210Z",
+        "run_id": "local-run-7",
+        "status": "success",
+        "tool_call_id": "call_ask_1797218707206",
+        "tool_return": "{\"type\":\"ask_user_question\",\"version\":2,\"toolCallId\":\"call_ask_1797218707206\",\"questions\":[{\"question\":\"<redacted>\",\"header\":\"<redacted>\",\"options\":[{\"label\":\"<redacted>\",\"description\":\"<redacted>\"},{\"label\":\"<redacted>\",\"description\":\"<redacted>\"}]},{\"question\":\"<redacted>\",\"header\":\"<redacted>\",\"multiSelect\":true,\"options\":[{\"label\":\"<redacted>\",\"description\":\"<redacted>\"},{\"label\":\"<redacted>\",\"description\":\"<redacted>\"}]}],\"message\":\"<redacted>\"}",
+        "tool_returns": [
+          {
+            "tool_call_id": "<redacted>",
+            "status": "<redacted>",
+            "tool_return": "{\"type\":\"ask_user_question\",\"version\":2,\"toolCallId\":\"call_ask_1797218707206\",\"questions\":[{\"question\":\"<redacted>\",\"header\":\"<redacted>\",\"options\":[{\"label\":\"<redacted>\",\"description\":\"<redacted>\"},{\"label\":\"<redacted>\",\"description\":\"<redacted>\"}]},{\"question\":\"<redacted>\",\"header\":\"<redacted>\",\"multiSelect\":true,\"options\":[{\"label\":\"<redacted>\",\"description\":\"<redacted>\"},{\"label\":\"<redacted>\",\"description\":\"<redacted>\"}]}],\"message\":\"<redacted>\"}"
+          }
+        ]
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 130,
+      "emitted_at": "2026-12-14T03:25:07.210Z",
+      "idempotency_key": "stream_delta:130:214ba79e-9e7b-4dd4-898c-e762f3b99e88"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "SENDING_API_REQUEST",
+        "active_run_ids": [
+          "local-run-7"
+        ],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ],
+          "local-run-7": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 131,
+      "emitted_at": "2026-12-14T03:25:07.210Z",
+      "idempotency_key": "update_loop_status:131:29bcc8e7-54d5-4e79-9b7b-7c331af1a194"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "WAITING_FOR_API_RESPONSE",
+        "active_run_ids": [
+          "local-run-7"
+        ],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ],
+          "local-run-7": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 132,
+      "emitted_at": "2026-12-14T03:25:07.210Z",
+      "idempotency_key": "update_loop_status:132:b40ce242-475c-4290-950d-675bdd736fc3"
+    }
+  },
+  {
+    "direction": "sent",
+    "frame": {
+      "type": "input",
+      "request_id": "lacp-1-9",
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "payload": {
+        "kind": "create_message",
+        "messages": [
+          {
+            "role": "user",
+            "content": "<redacted>",
+            "client_message_id": "53298fbe-8834-4018-8b71-a6bd40a1bf8b"
+          }
+        ],
+        "exclude_interactive_tools": false,
+        "client_toolset": {
+          "include": [
+            "AskUserQuestion"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "input_accepted",
+      "request_id": "lacp-1-9",
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "accepted": true,
+      "disposition": "queued",
+      "event_seq": 133
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_queue",
+      "queue": [
+        {
+          "id": "q-2",
+          "client_message_id": "53298fbe-8834-4018-8b71-a6bd40a1bf8b",
+          "kind": "message",
+          "source": "<redacted>",
+          "content": "<redacted>",
+          "enqueued_at": "2026-12-14T03:25:07.221Z"
+        }
+      ],
+      "removed": [],
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 134,
+      "emitted_at": "2026-12-14T03:25:07.221Z",
+      "idempotency_key": "update_queue:134:50a08258-118f-4754-84dd-b9b2c72b0aa8"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "PROCESSING_API_RESPONSE",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ],
+          "local-run-7": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 135,
+      "emitted_at": "2026-12-14T03:25:07.224Z",
+      "idempotency_key": "update_loop_status:135:13cdb5f5-62f0-4efe-bb6a-0990e4da4eed"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "PROCESSING_API_RESPONSE",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ],
+          "local-run-7": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 136,
+      "emitted_at": "2026-12-14T03:25:07.224Z",
+      "idempotency_key": "update_loop_status:136:868611e3-45bb-4050-922e-22b187fdca22"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "PROCESSING_API_RESPONSE",
+        "active_run_ids": [
+          "local-run-8"
+        ],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ],
+          "local-run-7": [
+            "<redacted>"
+          ],
+          "local-run-8": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 137,
+      "emitted_at": "2026-12-14T03:25:07.227Z",
+      "idempotency_key": "update_loop_status:137:3c34c0ea-b65b-4d73-b191-07cae25f39ea"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "id": "ui-msg-16",
+        "date": "2026-12-14T03:25:07.227Z",
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1",
+        "message_type": "assistant_message",
+        "content": [
+          {
+            "type": "text",
+            "text": "<redacted>"
+          }
+        ],
+        "run_id": "local-run-8",
+        "seq_id": 1,
+        "type": "message"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 138,
+      "emitted_at": "2026-12-14T03:25:07.227Z",
+      "idempotency_key": "stream_delta:138:aca425c5-85fa-4b72-ae55-77c21b908c31"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "id": "letta-msg-16",
+        "date": "2026-12-14T03:25:07.228Z",
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1",
+        "message_type": "usage_statistics",
+        "step_count": 1,
+        "api_cost_usd": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "cached_input_tokens": 0,
+        "cache_write_tokens": 0,
+        "context_tokens": 23084,
+        "run_id": "local-run-8",
+        "seq_id": 2,
+        "type": "message"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 139,
+      "emitted_at": "2026-12-14T03:25:07.228Z",
+      "idempotency_key": "stream_delta:139:a3646c38-5a3d-4f36-bed8-3020c70e8aa2"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "message_type": "stop_reason",
+        "stop_reason": "end_turn",
+        "run_id": "local-run-8",
+        "seq_id": 3,
+        "type": "message"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 140,
+      "emitted_at": "2026-12-14T03:25:07.228Z",
+      "idempotency_key": "stream_delta:140:36ec7a79-c04d-49d8-bf15-f9bcb9979915"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "WAITING_ON_INPUT",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ],
+          "local-run-7": [
+            "<redacted>"
+          ],
+          "local-run-8": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 141,
+      "emitted_at": "2026-12-14T03:25:07.235Z",
+      "idempotency_key": "update_loop_status:141:13b19928-ef42-4e02-bb34-405cd5066541"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_device_status",
+      "device_status": {
+        "current_connection_id": "app-server",
+        "connection_name": "<redacted>",
+        "is_online": true,
+        "is_processing": false,
+        "current_permission_mode": "standard",
+        "current_working_directory": "/redacted/path",
+        "git_context": null,
+        "letta_code_version": null,
+        "current_toolset": "<redacted>",
+        "current_toolset_preference": "<redacted>",
+        "available_toolsets": [
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": false
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          }
+        ],
+        "current_loaded_tools": [
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>"
+        ],
+        "current_available_skills": [
+          {
+            "id": "acquiring-skills",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "browser-use",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "context-doctor",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "creating-mods",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "creating-skills",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "customizing-commands",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "customizing-statusline",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "finding-agents",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "initializing-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "letta-guide",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "maintaining-core-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "maintaining-deferred-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "scheduling-tasks",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "self-configuration",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "submitting-feedback",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "syncing-memory-filesystem",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "using-mcp-tools",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "workflow-authoring",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          }
+        ],
+        "background_processes": [],
+        "active_non_persistent_monitor_count": 0,
+        "pending_control_requests": [],
+        "experiments": [
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          }
+        ],
+        "memory_directory": "/redacted/path",
+        "cwd_revision": 0,
+        "should_doctor": false,
+        "supported_commands": [
+          "browser_device_mcp_oauth",
+          "doctor",
+          "dream",
+          "reflect",
+          "reflection",
+          "init",
+          "compact",
+          "reload",
+          "context-limit",
+          "channels",
+          "upgrade-letta-code",
+          "toolset",
+          "secret",
+          "monitor_stop"
+        ],
+        "reflection_settings": {
+          "agent_id": "<redacted>",
+          "trigger": "<redacted>",
+          "step_count": 25,
+          "merge": "<redacted>",
+          "merge_instructions": ""
+        }
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 142,
+      "emitted_at": "2026-12-14T03:25:07.236Z",
+      "idempotency_key": "update_device_status:142:eeb3eed7-df67-4701-a33d-2e737e338950"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "turn_finished",
+      "turn_id": "turn-a68a4ef8-3fc4-431f-bf40-e1efcb3b2dc7",
+      "stop_reason": "end_turn",
+      "run_id": "local-run-8",
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 143,
+      "emitted_at": "2026-12-14T03:25:07.236Z",
+      "idempotency_key": "turn_finished:143:130e263d-0a46-42f8-bb3d-b1a5f72cafe5"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_queue",
+      "queue": [
+        {
+          "id": "q-2",
+          "client_message_id": "53298fbe-8834-4018-8b71-a6bd40a1bf8b",
+          "kind": "message",
+          "source": "<redacted>",
+          "content": "<redacted>",
+          "enqueued_at": "2026-12-14T03:25:07.221Z"
+        }
+      ],
+      "removed": [],
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 144,
+      "emitted_at": "2026-12-14T03:25:07.236Z",
+      "idempotency_key": "update_queue:144:199c1eeb-f0d4-43dc-a9b2-58b91d1c07bb"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "WAITING_ON_INPUT",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ],
+          "local-run-7": [
+            "<redacted>"
+          ],
+          "local-run-8": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 145,
+      "emitted_at": "2026-12-14T03:25:07.236Z",
+      "idempotency_key": "update_loop_status:145:46b3725b-25c4-489c-b8e7-f4662d04b938"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "type": "message",
+        "id": "user-msg-3b86e47e-2924-48f0-8d79-c79cb5ca2ba9",
+        "date": "2026-12-14T03:25:07.238Z",
+        "message_type": "user_message",
+        "content": "<redacted>",
+        "otid": "53298fbe-8834-4018-8b71-a6bd40a1bf8b"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 146,
+      "emitted_at": "2026-12-14T03:25:07.238Z",
+      "idempotency_key": "stream_delta:146:7be6812e-10dd-4efd-a267-8ae2dc7686b1"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_queue",
+      "queue": [],
+      "removed": [],
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 147,
+      "emitted_at": "2026-12-14T03:25:07.238Z",
+      "idempotency_key": "update_queue:147:5236467f-a063-4c9b-a31f-9aa81003d3fa"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "SENDING_API_REQUEST",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ],
+          "local-run-7": [
+            "<redacted>"
+          ],
+          "local-run-8": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 148,
+      "emitted_at": "2026-12-14T03:25:07.238Z",
+      "idempotency_key": "update_loop_status:148:1e107c1a-dacf-4fa6-8041-e9c8a13a4516"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_device_status",
+      "device_status": {
+        "current_connection_id": "app-server",
+        "connection_name": "<redacted>",
+        "is_online": true,
+        "is_processing": true,
+        "current_permission_mode": "standard",
+        "current_working_directory": "/redacted/path",
+        "git_context": null,
+        "letta_code_version": null,
+        "current_toolset": "<redacted>",
+        "current_toolset_preference": "<redacted>",
+        "available_toolsets": [
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": false
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          }
+        ],
+        "current_loaded_tools": [
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>"
+        ],
+        "current_available_skills": [
+          {
+            "id": "acquiring-skills",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "browser-use",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "context-doctor",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "creating-mods",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "creating-skills",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "customizing-commands",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "customizing-statusline",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "finding-agents",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "initializing-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "letta-guide",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "maintaining-core-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "maintaining-deferred-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "scheduling-tasks",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "self-configuration",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "submitting-feedback",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "syncing-memory-filesystem",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "using-mcp-tools",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "workflow-authoring",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          }
+        ],
+        "background_processes": [],
+        "active_non_persistent_monitor_count": 0,
+        "pending_control_requests": [],
+        "experiments": [
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          }
+        ],
+        "memory_directory": "/redacted/path",
+        "cwd_revision": 0,
+        "should_doctor": false,
+        "supported_commands": [
+          "browser_device_mcp_oauth",
+          "doctor",
+          "dream",
+          "reflect",
+          "reflection",
+          "init",
+          "compact",
+          "reload",
+          "context-limit",
+          "channels",
+          "upgrade-letta-code",
+          "toolset",
+          "secret",
+          "monitor_stop"
+        ],
+        "reflection_settings": {
+          "agent_id": "<redacted>",
+          "trigger": "<redacted>",
+          "step_count": 25,
+          "merge": "<redacted>",
+          "merge_instructions": ""
+        }
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 149,
+      "emitted_at": "2026-12-14T03:25:07.238Z",
+      "idempotency_key": "update_device_status:149:d127c5a7-80b6-46f3-a9fe-ec721ba8141f"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_queue",
+      "queue": [],
+      "removed": [
+        {
+          "client_message_id": "53298fbe-8834-4018-8b71-a6bd40a1bf8b",
+          "disposition": "dequeued",
+          "source": "<redacted>"
+        }
+      ],
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 150,
+      "emitted_at": "2026-12-14T03:25:07.238Z",
+      "idempotency_key": "update_queue:150:9e1d2e72-ad3f-46c5-8c07-245b5fdb0fb0"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "WAITING_FOR_API_RESPONSE",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ],
+          "local-run-7": [
+            "<redacted>"
+          ],
+          "local-run-8": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 151,
+      "emitted_at": "2026-12-14T03:25:07.247Z",
+      "idempotency_key": "update_loop_status:151:4497a8ef-c1a9-4ea0-b646-a01a3db70f8d"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "PROCESSING_API_RESPONSE",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ],
+          "local-run-7": [
+            "<redacted>"
+          ],
+          "local-run-8": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 152,
+      "emitted_at": "2026-12-14T03:25:07.261Z",
+      "idempotency_key": "update_loop_status:152:1ce47b58-e2bd-466f-83bc-8ecdd67cdcd6"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "PROCESSING_API_RESPONSE",
+        "active_run_ids": [
+          "local-run-9"
+        ],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ],
+          "local-run-7": [
+            "<redacted>"
+          ],
+          "local-run-8": [
+            "<redacted>"
+          ],
+          "local-run-9": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 153,
+      "emitted_at": "2026-12-14T03:25:07.264Z",
+      "idempotency_key": "update_loop_status:153:48263d8f-8c20-4db6-8e54-bc0898f7e3ee"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "id": "ui-msg-18",
+        "date": "2026-12-14T03:25:07.264Z",
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1",
+        "message_type": "assistant_message",
+        "content": [
+          {
+            "type": "text",
+            "text": "<redacted>"
+          }
+        ],
+        "run_id": "local-run-9",
+        "seq_id": 1,
+        "type": "message"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 154,
+      "emitted_at": "2026-12-14T03:25:07.264Z",
+      "idempotency_key": "stream_delta:154:40cfaedc-a8e4-4e44-9173-92cf94baa115"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "id": "letta-msg-18",
+        "date": "2026-12-14T03:25:07.265Z",
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1",
+        "message_type": "usage_statistics",
+        "step_count": 1,
+        "api_cost_usd": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "cached_input_tokens": 0,
+        "cache_write_tokens": 0,
+        "context_tokens": 23440,
+        "run_id": "local-run-9",
+        "seq_id": 2,
+        "type": "message"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 155,
+      "emitted_at": "2026-12-14T03:25:07.265Z",
+      "idempotency_key": "stream_delta:155:4392c02c-9ccd-41a8-a4f7-9517336941a4"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "stream_delta",
+      "delta": {
+        "message_type": "stop_reason",
+        "stop_reason": "end_turn",
+        "run_id": "local-run-9",
+        "seq_id": 3,
+        "type": "message"
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 156,
+      "emitted_at": "2026-12-14T03:25:07.265Z",
+      "idempotency_key": "stream_delta:156:9a743f1d-7be6-4fef-a7a3-8a4f21757f44"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "WAITING_ON_INPUT",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ],
+          "local-run-7": [
+            "<redacted>"
+          ],
+          "local-run-8": [
+            "<redacted>"
+          ],
+          "local-run-9": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 157,
+      "emitted_at": "2026-12-14T03:25:07.273Z",
+      "idempotency_key": "update_loop_status:157:75d0621c-982f-46bf-bd1b-b461b32bb416"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_device_status",
+      "device_status": {
+        "current_connection_id": "app-server",
+        "connection_name": "<redacted>",
+        "is_online": true,
+        "is_processing": false,
+        "current_permission_mode": "standard",
+        "current_working_directory": "/redacted/path",
+        "git_context": null,
+        "letta_code_version": null,
+        "current_toolset": "<redacted>",
+        "current_toolset_preference": "<redacted>",
+        "available_toolsets": [
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": false
+          },
+          {
+            "id": "<redacted>",
+            "display_name": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "is_featured": true
+          }
+        ],
+        "current_loaded_tools": [
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>",
+          "<redacted>"
+        ],
+        "current_available_skills": [
+          {
+            "id": "acquiring-skills",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "browser-use",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "context-doctor",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "creating-mods",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "creating-skills",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "customizing-commands",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "customizing-statusline",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "finding-agents",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "initializing-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "letta-guide",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "maintaining-core-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "maintaining-deferred-memory",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "scheduling-tasks",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "self-configuration",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "submitting-feedback",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "syncing-memory-filesystem",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "using-mcp-tools",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          },
+          {
+            "id": "workflow-authoring",
+            "name": "<redacted>",
+            "description": "<redacted>",
+            "path": "/redacted/path",
+            "source": "<redacted>"
+          }
+        ],
+        "background_processes": [],
+        "active_non_persistent_monitor_count": 0,
+        "pending_control_requests": [],
+        "experiments": [
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "envVar": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          },
+          {
+            "id": "<redacted>",
+            "label": "<redacted>",
+            "description": "<redacted>",
+            "enabled": false,
+            "source": "<redacted>",
+            "override": null
+          }
+        ],
+        "memory_directory": "/redacted/path",
+        "cwd_revision": 0,
+        "should_doctor": false,
+        "supported_commands": [
+          "browser_device_mcp_oauth",
+          "doctor",
+          "dream",
+          "reflect",
+          "reflection",
+          "init",
+          "compact",
+          "reload",
+          "context-limit",
+          "channels",
+          "upgrade-letta-code",
+          "toolset",
+          "secret",
+          "monitor_stop"
+        ],
+        "reflection_settings": {
+          "agent_id": "<redacted>",
+          "trigger": "<redacted>",
+          "step_count": 25,
+          "merge": "<redacted>",
+          "merge_instructions": ""
+        }
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 158,
+      "emitted_at": "2026-12-14T03:25:07.273Z",
+      "idempotency_key": "update_device_status:158:64fc194a-eb50-42d0-b291-a0502ff3ec95"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "turn_finished",
+      "turn_id": "turn-b50f311e-2fa8-4b96-b3f0-7441ae62d024",
+      "stop_reason": "end_turn",
+      "run_id": "local-run-9",
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 159,
+      "emitted_at": "2026-12-14T03:25:07.273Z",
+      "idempotency_key": "turn_finished:159:ffbdfffc-6733-4c6a-826b-c03727dd9933"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_queue",
+      "queue": [],
+      "removed": [],
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 160,
+      "emitted_at": "2026-12-14T03:25:07.273Z",
+      "idempotency_key": "update_queue:160:ea84fe32-034c-4abd-a73c-77a07ca1b492"
+    }
+  },
+  {
+    "direction": "received",
+    "frame": {
+      "type": "update_loop_status",
+      "loop_status": {
+        "status": "WAITING_ON_INPUT",
+        "active_run_ids": [],
+        "client_message_ids_by_run_id": {
+          "local-run-1": [
+            "<redacted>"
+          ],
+          "local-run-2": [
+            "<redacted>"
+          ],
+          "local-run-3": [
+            "<redacted>"
+          ],
+          "local-run-4": [
+            "<redacted>"
+          ],
+          "local-run-5": [
+            "<redacted>"
+          ],
+          "local-run-6": [
+            "<redacted>"
+          ],
+          "local-run-7": [
+            "<redacted>"
+          ],
+          "local-run-8": [
+            "<redacted>"
+          ],
+          "local-run-9": [
+            "<redacted>"
+          ]
+        },
+        "executing_tool_call_ids": []
+      },
+      "runtime": {
+        "agent_id": "agent-local-8a0ba818-e830-4549-b094-cd7af98984d6",
+        "conversation_id": "local-conv-1"
+      },
+      "event_seq": 161,
+      "emitted_at": "2026-12-14T03:25:07.273Z",
+      "idempotency_key": "update_loop_status:161:036b1684-7ed5-4e82-8bec-c859a956b5b1"
+    }
+  }
+]

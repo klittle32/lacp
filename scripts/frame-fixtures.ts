@@ -64,7 +64,16 @@ const KEPT: ReadonlySet<string> = new Set([
 ])
 
 /** Keys kept only under one parent: a tool's name is structure, an agent's or a skill's name is not. */
-const KEPT_UNDER: ReadonlySet<string> = new Set(["tool_call.name", "tool_calls.name"])
+const KEPT_UNDER: ReadonlySet<string> = new Set(["tool_call.name", "tool_calls.name", "client_toolset.include"])
+
+/**
+ * Letta Code's own JSON payloads that travel inside a string: the receipt of
+ * `AskUserQuestion` (a tool return) and the answer to it. Tool output is
+ * opaque, so these are recognized by the exact `type` and nothing else.
+ */
+const RECEIPT_TYPES: ReadonlySet<string> = new Set(["ask_user_question", "ask_user_question_response"])
+/** What a receipt keeps besides its shape: which payload it is, the tool call it belongs to, and how it was answered. */
+const RECEIPT_KEPT: ReadonlySet<string> = new Set(["type", "toolCallId", "status"])
 
 /**
  * Protocol containers: an object under one of these keys may hold kept fields.
@@ -111,7 +120,8 @@ const STRUCTURE: ReadonlySet<string> = new Set([
   "external_tools",
   "tools",
   "client_info",
-  "create_conversation"
+  "create_conversation",
+  "client_toolset"
 ])
 
 const ID_KEY = /(?:^|_)ids?$/
@@ -134,6 +144,23 @@ const encodeJson = Schema.encodeUnknownOption(Schema.fromJsonString(Schema.Unkno
 const keptKey = (parent: string, key: string) =>
   KEPT.has(key) || ID_KEY.test(key) || TIMESTAMP_KEY.test(key) || KEPT_UNDER.has(`${parent}.${key}`)
 
+/** The kept fields of a Letta receipt; empty for any other JSON. */
+const receiptFields = (json: unknown): { readonly [key: string]: unknown } =>
+  Predicate.isObject(json) && Predicate.isString(json.type) && RECEIPT_TYPES.has(json.type)
+    ? Rec.filter(
+      json,
+      (value, key) =>
+        RECEIPT_KEPT.has(key) && Predicate.isString(value) && IDENTIFIER_VALUE.test(value) &&
+        !CREDENTIAL_VALUE.test(value) && !PATH_VALUE.test(value)
+    )
+    : {}
+
+/** JSON carried in a string, sanitized as an opaque object; a Letta receipt keeps {@link RECEIPT_KEPT}. */
+const sanitizeJson = (json: object, key: string): unknown => {
+  const sanitized = sanitize(json, key, key, false)
+  return Predicate.isObject(sanitized) ? { ...sanitized, ...receiptFields(json) } : sanitized
+}
+
 /** The placeholder for a string that is not kept; JSON carried in a string (tool arguments) keeps its shape. */
 const redact = (key: string, value: string): string => {
   if (value === "") return value
@@ -141,7 +168,7 @@ const redact = (key: string, value: string): string => {
   return pipe(
     decodeJson(value),
     Option.filter(Predicate.isObjectOrArray),
-    Option.flatMap((json) => encodeJson(sanitize(json, key, key, false))),
+    Option.flatMap((json) => encodeJson(sanitizeJson(json, key))),
     Option.getOrElse(() => CREDENTIAL_VALUE.test(value) ? SECRET : PATH_VALUE.test(value) ? PATH : TEXT)
   )
 }

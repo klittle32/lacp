@@ -185,6 +185,14 @@ ACP client ──stdio, JSON-RPC (ACP v1 or v2)──▶ lacp ──WebSocket─
   - ACP v1 has no `session/delete`, so v1 clients (Zed's stable channel) offer no delete for `lacp`.
 - Tool calls run inside Letta Code, with its permission rules. When Letta needs approval, `lacp` asks the editor
   (`session/request_permission`) and forwards the answer, including "always allow" suggestions.
+- When the agent wants to ask you something (Letta Code's `AskUserQuestion` tool), editors that support ACP v2
+  forms (`elicitation.form`: T3 Code, Zed's v2 preview) show the questions as a form: each with its header, its
+  options and their descriptions, one choice or several, and a place to type your own answer instead. While the
+  form waits for you the session shows as needing your input, and the turn carries on with your answer once you
+  submit it. Dismissing the form tells the agent you did not answer; it then decides what to do, usually asking
+  in plain text. Stopping the turn or closing the session withdraws the form. `lacp` never shows a form for a
+  question that asks you to type a password, key or token. Other editors (all ACP v1 clients, and v2 clients
+  without forms) are not offered the tool, as before: the agent asks in its reply text.
 - Sessions offer three settings, in this order: **Model**, **Effort** and **Mode**.
   - Models are Letta Code's, one per model and context window (a `…-1M` variant is its own entry), named with
     their provider, since the same model can come from several.
@@ -281,7 +289,8 @@ A smoke test runs this checkout in a real T3 Code. It installs a T3 Code release
 `~/.cache/lacp/t3-smoke`), adds `lacp` as a Local ACP command on Letta Code's local backend with a scripted model,
 and drives T3's web UI in your Chrome. It checks that a background subagent's report appears and the turn ends on
 its own, that Stop ends a turn waiting for one, that a stopped thread resumes with its history replayed (each
-prompt shown once, no unsupported row), that Letta's retries show as readable rows, that a compaction shows in the
+prompt shown once, no unsupported row), that Letta's retries show as readable rows, that a question the agent asks shows as a form whose chosen option and
+typed answer both reach the model, that a compaction shows in the
 turn it happened in (no unsupported row, no run of T3's own), that the compacted thread resumes with its stored
 compaction replayed (no run of T3's own, no unsupported row, each prompt shown once), that only the
 threads it prompted (not T3's provider checks) created Letta conversations, and that the `session/delete` calls

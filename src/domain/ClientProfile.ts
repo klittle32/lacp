@@ -92,3 +92,11 @@ export const make = (
 /** Whether `notice` updates reach the user as notices on this client. */
 export const presentsNotices = (profile: ClientProfile): boolean =>
   profile.capabilities.notices && !profile.quirks.noticesAsToolCalls
+
+/**
+ * Whether the agent's questions reach the user as a form on this client: a v2
+ * client that advertised form elicitation. A v1 client is never asked, whatever
+ * it advertised.
+ */
+export const presentsForms = (profile: ClientProfile): boolean =>
+  profile.protocolVersion === 2 && profile.capabilities.elicitation.form

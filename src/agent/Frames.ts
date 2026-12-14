@@ -23,12 +23,13 @@ import {
   Match,
   Option,
   pipe,
+  Predicate,
   PubSub,
   Schema,
   String as Str
 } from "effect"
 import type { LacpConfig } from "../Config.ts"
-import type { CompactionStatus, PermissionDecision, SessionEvent } from "../domain/Events.ts"
+import type { CompactionStatus, PermissionDecision, QuestionOutcome, SessionEvent } from "../domain/Events.ts"
 import type { Frame } from "../letta/AppServer.ts"
 import * as Commands from "../letta/Commands.ts"
 import {
@@ -36,6 +37,7 @@ import {
   type DeviceStatus,
   type ExternalToolCallRequest,
   type ExternalToolResult,
+  InputAccepted,
   type LoopStatus,
   type QueueUpdate,
   RUNTIME_FRAME_TYPES,
@@ -45,6 +47,7 @@ import {
   topLevelKeys,
   type TurnFinished
 } from "../letta/Protocol.ts"
+import * as Questions from "../letta/Questions.ts"
 import * as Translator from "../letta/Translator.ts"
 import type { AcpClient } from "./Client.ts"
 import * as Operations from "./Operations.ts"
@@ -57,12 +60,15 @@ import * as Turn from "./Turn.ts"
 export interface Deps {
   readonly config: Pick<LacpConfig["Service"], "waitForBackground" | "backgroundGrace">
   readonly client: AcpClient["Service"]
-  /** A new random UUID, for the ids lacp makes up (compactions). */
+  /** A new random UUID, for the ids lacp makes up (compactions, the messages that answer questions). */
   readonly uuid: Effect.Effect<string>
+  /** Whether the client is asked Letta's questions as forms (see `ClientProfile.presentsForms`). */
+  readonly asksQuestions: Effect.Effect<boolean>
 }
 
 const decodeRuntimeFrame = Schema.decodeUnknownOption(RuntimeFrame)
 const decodeDeltaRun = Schema.decodeUnknownOption(Schema.Struct({ run_id: Schema.String }))
+const decodeDeltaOtid = Schema.decodeUnknownOption(Schema.Struct({ otid: Schema.String }))
 
 // ---------------------------------------------------------------------------
 // Events to the client
@@ -270,7 +276,28 @@ export const completeTurn = Effect.fnUntraced(function*(deps: Deps, session: Ses
   // Letta is told nothing about the approvals the turn leaves unanswered: its turn is over.
   yield* Operations.clear(session.permissions)
   session.approvals = 0
+  // Nor about its questions: the client's forms are withdrawn, and Letta waits for no answer.
+  yield* withdrawQuestions(session)
+  session.answers.clear()
+  session.heldWork = Option.none()
 })
+
+/**
+ * Whether the session waits for the user to answer Letta's questions, or for
+ * Letta to start the turn of an answer lacp sent. Either way more of this
+ * work is to come, although Letta may have ended its turn.
+ */
+const awaitsAnswers = (session: Session) => session.openQuestions > 0 || session.answers.size > 0
+
+/**
+ * Withdraws the questions the client has open: each pending
+ * `elicitation/create` is cancelled, and Letta is told nothing (see
+ * {@link onQuestion}). Returns once they have ended.
+ */
+export const withdrawQuestions = (session: Session): Effect.Effect<void> =>
+  Operations.clear(session.questions).pipe(Effect.andThen(Effect.sync(() => {
+    session.openQuestions = 0
+  })))
 
 /** Whether a turn has background work outstanding that will report back into the conversation. */
 const awaitsBackground = (deps: Deps, session: Session, turn: Turn.Turn) =>
@@ -281,7 +308,7 @@ const awaitsBackground = (deps: Deps, session: Session, turn: Turn.Turn) =>
 /** Whether `turn` still only waits for background work that is done. */
 const settled = (deps: Deps, session: Session, turn: Turn.Turn) =>
   Option.exists(session.turn, (current) => current === turn) && Turn.waitingForBackground(turn) &&
-  !awaitsBackground(deps, session, turn)
+  !awaitsBackground(deps, session, turn) && !awaitsAnswers(session)
 
 /**
  * Ends a held turn once its background work is done. The report starts a
@@ -339,18 +366,56 @@ export const onTurnFinished = Effect.fnUntraced(function*(deps: Deps, session: S
       ? Option.some({ code: -32603, message: message ?? `Letta Code stopped: ${frame.stop_reason}` })
       : Option.none()
   }
+  // Letta's questions do not wait: its turn ends with them open. For the client the work goes on
+  // until they are settled and the turn Letta runs for the answer has ended. A turn that failed
+  // ends now, and its questions are withdrawn with it.
+  const questions = stopReason !== "cancelled" && stopReason !== "error" && awaitsAnswers(session)
   // A cancelled turn ends now, whatever is still running in the background.
-  if (stopReason !== "cancelled" && Option.isSome(turn) && awaitsBackground(deps, session, turn.value)) {
-    if (turn.value.phase._tag !== "Held") {
-      yield* logTurn(session, "Keeping the turn open until its background work reports back", "Info")
+  const background = stopReason !== "cancelled" && Option.isSome(turn) && awaitsBackground(deps, session, turn.value)
+  if (questions || background) {
+    if (Option.isSome(turn) && turn.value.phase._tag !== "Held") {
+      yield* logTurn(
+        session,
+        questions
+          ? "Keeping the turn open until Letta's questions are answered"
+          : "Keeping the turn open until its background work reports back",
+        "Info"
+      )
     }
     // Letta's own turn is over, so a compaction it left unreported will not be reported any more.
     yield* closeCompaction(deps, session, unfinishedCompaction(stopReason))
-    turn.value.phase = Turn.Phase.Held({ result, followUp: false })
+    if (Option.isSome(turn)) turn.value.phase = Turn.Phase.Held({ result, followUp: false })
+    else session.heldWork = Option.some(result)
+    // Nothing of this work can go on before the user answers.
+    if (session.openQuestions > 0) yield* setForeground(deps, session, "requires_action")
     return
   }
   yield* completeTurn(deps, session, result)
 })
+
+/**
+ * Ends work that was only kept open for Letta's questions, once none is open
+ * and no answer is on its way: nothing will follow it. Its held result stands.
+ */
+const releaseUnblocked = (deps: Deps, session: Session) =>
+  Effect.suspend(() => {
+    if (awaitsAnswers(session)) return Effect.void
+    const turn = Option.getOrUndefined(session.turn)
+    if (turn === undefined) {
+      return Option.match(session.heldWork, {
+        onNone: () => Effect.void,
+        onSome: (result) => completeTurn(deps, session, result)
+      })
+    }
+    return Turn.waitingForBackground(turn) && !awaitsBackground(deps, session, turn)
+      ? completeTurn(deps, session, turn.phase.result)
+      : Effect.void
+  })
+
+/** Whether the session shows `requires_action` because Letta's work ended with questions open. */
+const blockedOnQuestions = (session: Session) =>
+  session.openQuestions > 0 &&
+  (Option.isSome(session.heldWork) || Option.exists(session.turn, Turn.waitingForBackground))
 
 const decide = (decision: PermissionDecision) => {
   if (decision._tag === "Cancelled") {
@@ -398,7 +463,7 @@ const onControlRequest = Effect.fnUntraced(
         Effect.catch((error) => Effect.logWarning(`Could not answer a Letta approval: ${error.message}`)),
         Effect.andThen(
           Effect.suspend(() =>
-            Option.isSome(session.turn) && session.approvals === 0
+            Option.isSome(session.turn) && session.approvals === 0 && !blockedOnQuestions(session)
               ? setForeground(deps, session, "running")
               : Effect.void
           )
@@ -441,6 +506,135 @@ const onControlRequest = Effect.fnUntraced(
  */
 export const interruptApproval = (session: Session, requestId: string): Effect.Effect<void> =>
   Operations.interrupt(session.permissions, requestId)
+
+/**
+ * Gives Letta the answer to a set of questions: a user message that holds the
+ * notification, sent like a prompt. Letta runs a turn for it (after its
+ * current one, if it is still in it), and that turn is the rest of this work:
+ * its output follows, and its end is the end the client is told.
+ *
+ * `answers` is none for questions the user did not answer ("dismissed").
+ * If Letta does not take the message, the work has nothing left to wait for.
+ */
+const answerQuestions = Effect.fnUntraced(
+  function*(deps: Deps, session: Session, receipt: Questions.Receipt, answers: Option.Option<Record<string, string>>) {
+    const said = Option.isSome(answers) ? "answered" : "dismissed"
+    const clientMessageId = yield* deps.uuid
+    const sent = yield* Effect.gen(function*() {
+      const attachment = yield* Effect.fromOption(session.attachment)
+      const content = yield* Questions.notification(receipt, answers)
+      // Letta echoes the message with this id: it is lacp's own, and no prompt of another controller.
+      session.ownMessages.add(clientMessageId)
+      session.answers.add(clientMessageId)
+      const accepted = yield* attachment.connection.call(
+        (request_id) => ({
+          type: "input",
+          request_id,
+          runtime: attachment.runtime,
+          payload: {
+            kind: "create_message",
+            messages: [{ role: "user", content, client_message_id: clientMessageId }],
+            ...Questions.toolSelection(true)
+          }
+        }),
+        InputAccepted,
+        { timeout: "60 seconds" }
+      )
+      // A message Letta turned down, or says it already has, starts no turn.
+      return accepted.accepted && !Predicate.isBoolean(accepted.duplicate_owner_live)
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning(`Could not tell Letta that its questions were ${said}`, error).pipe(Effect.as(false))
+      )
+    )
+    if (!sent) {
+      session.answers.delete(clientMessageId)
+      session.ownMessages.delete(clientMessageId)
+      // On a fiber of its own: ending the work stops this session's question fibers, this one included.
+      yield* releaseUnblocked(deps, session).pipe(Effect.forkIn(session.scope))
+      return
+    }
+    yield* logTurn(session, `Told Letta that its questions were ${said}`)
+    // Letta is working again. With the session idle, the answer's turn opens `running` itself.
+    if (session.foreground === "requires_action" && session.approvals === 0) {
+      yield* setForeground(deps, session, "running")
+    }
+  }
+)
+
+const answersIn = (receipt: Questions.Receipt, outcome: QuestionOutcome) =>
+  outcome._tag === "Answered" ? Questions.answersOf(receipt, outcome.answers) : Option.none()
+
+/**
+ * Asks the client the questions Letta's model posted, as one form, and gives
+ * Letta the answer.
+ *
+ * Letta's question tool does not wait: it returned when it posted the
+ * questions (the receipt), and nothing in Letta is pending. The questions
+ * are an operation of the session under the id of the tool call:
+ *
+ * - answered, declined or cancelled by the client, Letta gets one message:
+ *   the answers, or that the user dismissed the questions. A form the client
+ *   accepts without an answer to any question is a dismissal too;
+ * - interrupted by id ({@link interruptQuestion}), Letta is told they were
+ *   dismissed, as for a client that cancelled;
+ * - replaced (the same tool call posted again), the new questions answer;
+ * - withdrawn with the turn (its end, `session/cancel`), or stopped by the
+ *   session closing, Letta is told nothing. A dismissal is a message, and
+ *   Letta would run a turn for it: new work, right after the user stopped the
+ *   work. Letta's model was told that the user may never respond.
+ *
+ * In each case that ends before the client answered, its pending
+ * `elicitation/create` is cancelled (the peer sends `$/cancel_request`).
+ *
+ * Only a client that presents forms is asked. For any other, lacp does not
+ * offer the tool (see `Questions.toolSelection`), and questions that arrive
+ * all the same (another controller's prompt) stay the tool call they are.
+ * A question that asks for a secret is never put in a form: Letta is told it
+ * was dismissed.
+ */
+const onQuestion = Effect.fnUntraced(function*(deps: Deps, session: Session, receipt: Questions.Receipt) {
+  if (!(yield* deps.asksQuestions)) {
+    yield* logTurn(session, "Letta posted questions; this client is not asked them")
+    return
+  }
+  if (Questions.asksForSecret(receipt)) {
+    yield* logTurn(session, "Letta posted a question that asks for a secret; it is not put in a form", "Info")
+    yield* answerQuestions(deps, session, receipt, Option.none())
+    return
+  }
+  session.openQuestions += 1
+  yield* logTurn(session, "Waiting for the client to answer Letta's questions")
+  yield* Operations.run(
+    session.questions,
+    receipt.toolCallId,
+    deps.client.askQuestions(session.id, Questions.request(receipt)).pipe(
+      Effect.ensuring(Effect.sync(() => {
+        session.openQuestions = Math.max(0, session.openQuestions - 1)
+      }))
+    ),
+    {
+      onDone: (outcome) =>
+        logTurn(session, `The client settled Letta's questions: ${outcome._tag}`).pipe(
+          Effect.andThen(answerQuestions(deps, session, receipt, answersIn(receipt, outcome)))
+        ),
+      onStopped: (why) =>
+        why === "interrupted"
+          ? logTurn(session, "Letta's questions were interrupted").pipe(
+            Effect.andThen(answerQuestions(deps, session, receipt, Option.none()))
+          )
+          : Effect.void
+    }
+  )
+})
+
+/**
+ * Interrupts one set of questions, by the id of the tool call that posted
+ * them, and returns once the client's form is cancelled and Letta was told
+ * the questions were dismissed. An unknown or already settled id is a no-op.
+ */
+export const interruptQuestion = (session: Session, toolCallId: string): Effect.Effect<void> =>
+  Operations.interrupt(session.questions, toolCallId)
 
 const FRAME = { label: "frame", field: "type" }
 const DELTA = { label: "delta", field: "message_type" }
@@ -495,6 +689,9 @@ const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame:
   // Output of a turn lacp already ended (a cancel Letta never confirmed) is dropped.
   if (Option.isSome(run) && session.abandonedRuns.has(run.value)) return
   if (Option.isSome(run) && Option.isSome(session.turn)) session.turn.value.runs.add(run.value)
+  // Letta started the turn of an answer lacp sent: its echo is the first of it.
+  const otid = decodeDeltaOtid(frame.delta)
+  if (Option.isSome(otid)) session.answers.delete(otid.value.otid)
   if (Option.isSome(session.turn) && Turn.waitingForBackground(session.turn.value)) {
     session.turn.value.phase = Turn.Phase.Held({ ...session.turn.value.phase, followUp: true })
     yield* logTurn(session, "The background work reported back; following Letta's follow-up turn")
@@ -507,6 +704,10 @@ const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame:
       }
       case "Compaction": {
         yield* onCompaction(deps, session, item.step)
+        continue
+      }
+      case "Question": {
+        yield* onQuestion(deps, session, item.receipt)
         continue
       }
       case "SubagentsReported": {
@@ -626,7 +827,7 @@ const onLoopStatus = (deps: Deps, session: Session, frame: LoopStatus) =>
     // `requires_action` is driven by approval requests themselves; loop status
     // frames can lag behind an answer and must not re-block the session.
     frame.loop_status.status !== "WAITING_ON_APPROVAL" && frame.loop_status.status !== "WAITING_ON_INPUT" &&
-      Option.isSome(session.turn) && session.approvals === 0
+      Option.isSome(session.turn) && session.approvals === 0 && !blockedOnQuestions(session)
       ? setForeground(deps, session, "running")
       : Effect.void
   )
@@ -647,6 +848,12 @@ const onQueueUpdate = Effect.fnUntraced(function*(deps: Deps, session: Session, 
   if (frame.queue !== undefined) {
     session.queuedNotifications = Arr.filter(frame.queue, (item) => item.kind === "task_notification").length
     yield* releaseWhenSettled(deps, session)
+  }
+  // An answer Letta dropped from its queue starts no turn.
+  for (const removed of frame.removed ?? []) {
+    if (removed.disposition === "cancelled" && session.answers.delete(removed.client_message_id)) {
+      yield* releaseUnblocked(deps, session)
+    }
   }
   const turn = session.turn
   if (Option.isNone(turn)) return

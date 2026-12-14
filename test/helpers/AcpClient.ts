@@ -70,6 +70,8 @@ export interface TestClient {
   /** Returns once the server has read and dispatched everything sent so far. */
   readonly dispatched: Effect.Effect<void>
   notify(method: string, params?: unknown): Effect.Effect<void>
+  /** Answers a request of the agent that the policy left unanswered. */
+  respond(id: Message["id"], result: unknown): Effect.Effect<void>
   /** Sends a raw line. */
   raw(line: string): Effect.Effect<void>
   /** The next message the server wrote that matches. */
@@ -80,6 +82,8 @@ export interface TestClient {
   update(predicate: (update: any) => boolean, from?: number): Effect.Effect<any>
   /** Agent-to-client requests received so far. */
   readonly agentRequests: Effect.Effect<ReadonlyArray<Message>>
+  /** Agent-to-client notifications other than `session/update` received so far (`$/cancel_request`). */
+  readonly agentNotifications: Effect.Effect<ReadonlyArray<Message>>
   setPermissionPolicy(policy: PermissionPolicy): Effect.Effect<void>
   /** The client profile the server resolved at `initialize` (none before it). */
   readonly profile: Effect.Effect<Option.Option<ClientProfile>>
@@ -113,6 +117,7 @@ export const startWith = <E>(
     const messages = yield* PubSub.unbounded<Message>()
     const updates = yield* Ref.make<ReadonlyArray<any>>([])
     const agentRequests = yield* Ref.make<ReadonlyArray<Message>>([])
+    const agentNotifications = yield* Ref.make<ReadonlyArray<Message>>([])
     const policy = yield* Ref.make<PermissionPolicy>(allowOnce)
     const pending = new Map<number, Deferred.Deferred<Message>>()
     let nextId = 1000
@@ -159,6 +164,8 @@ export const startWith = <E>(
             yield* Ref.update(agentRequests, (all) => [...all, message])
             const answer = (yield* Ref.get(policy))(message.params)
             if (answer !== UNANSWERED) yield* write({ jsonrpc: "2.0", id: message.id, result: answer })
+          } else if (message.method !== undefined) {
+            yield* Ref.update(agentNotifications, (all) => [...all, message])
           } else if (message.id !== undefined && typeof message.id === "number") {
             const waiter = pending.get(message.id)
             if (waiter !== undefined) yield* Deferred.succeed(waiter, message)
@@ -186,6 +193,7 @@ export const startWith = <E>(
         Effect.asVoid
       ),
       notify: (method, params) => write({ jsonrpc: "2.0", method, ...(params === undefined ? {} : { params }) }),
+      respond: (id, result) => write({ jsonrpc: "2.0", id, result }),
       raw: (line) => Queue.offer(input, line).pipe(Effect.asVoid),
       next: (predicate) =>
         Effect.gen(function*() {
@@ -212,6 +220,7 @@ export const startWith = <E>(
           }
         }).pipe(Effect.scoped),
       agentRequests: Ref.get(agentRequests),
+      agentNotifications: Ref.get(agentNotifications),
       setPermissionPolicy: (p) => Ref.set(policy, p),
       profile: Context.get(context, AcpClient).profile
     }

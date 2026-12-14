@@ -106,7 +106,10 @@ export const Command = Schema.Union([
         content: Schema.Union([Schema.String, Schema.Array(MessageContentPart)]),
         client_message_id: Schema.String
       })),
-      exclude_interactive_tools: opt(Schema.Boolean)
+      /** True keeps Letta Code's question tool from the model for this turn. */
+      exclude_interactive_tools: opt(Schema.Boolean),
+      /** Tools added to the conversation's toolset for this turn (see `Questions.toolSelection`). */
+      client_toolset: opt(Schema.Struct({ include: Schema.Array(Schema.String) }))
     })
   }),
   Schema.Struct({

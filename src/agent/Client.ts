@@ -11,25 +11,38 @@ import * as ProjectV2 from "../acp/ProjectV2.ts"
 import * as V1 from "../acp/V1.ts"
 import * as V2 from "../acp/V2.ts"
 import { LacpConfig } from "../Config.ts"
-import type { ClientProfile } from "../domain/ClientProfile.ts"
-import type { PermissionDecision, PermissionRequest, SessionEvent } from "../domain/Events.ts"
+import * as ClientProfile from "../domain/ClientProfile.ts"
+import type {
+  PermissionDecision,
+  PermissionRequest,
+  QuestionOutcome,
+  QuestionRequest,
+  SessionEvent
+} from "../domain/Events.ts"
 import { JsonRpcPeer } from "../jsonrpc/Peer.ts"
 
 type Selected =
-  | { readonly version: 1; readonly profile: ClientProfile; readonly projector: ProjectV1.ProjectorV1 }
-  | { readonly version: 2; readonly profile: ClientProfile; readonly projector: ProjectV2.ProjectorV2 }
+  | { readonly version: 1; readonly profile: ClientProfile.ClientProfile; readonly projector: ProjectV1.ProjectorV1 }
+  | { readonly version: 2; readonly profile: ClientProfile.ClientProfile; readonly projector: ProjectV2.ProjectorV2 }
 
 export class AcpClient extends Context.Service<AcpClient, {
   /** Fixes the client's profile, and with it the protocol surface, at `initialize`. */
-  select(profile: ClientProfile): Effect.Effect<void>
+  select(profile: ClientProfile.ClientProfile): Effect.Effect<void>
   /**
    * The profile `initialize` resolved (none before it): the protocol version,
    * the client's capabilities and its known quirks. Read it to decide whether
    * this client supports a feature.
    */
-  readonly profile: Effect.Effect<Option.Option<ClientProfile>>
+  readonly profile: Effect.Effect<Option.Option<ClientProfile.ClientProfile>>
   emit(sessionId: string, event: SessionEvent): Effect.Effect<void>
   requestPermission(sessionId: string, request: PermissionRequest): Effect.Effect<PermissionDecision>
+  /**
+   * Asks the user the agent's questions, as one form (`elicitation/create`).
+   * Only a client that presents forms is asked ({@link ClientProfile.presentsForms});
+   * for any other the questions are declined without a request. Interrupting
+   * the effect cancels the client's request (`$/cancel_request`).
+   */
+  askQuestions(sessionId: string, request: QuestionRequest): Effect.Effect<QuestionOutcome>
 }>()("lacp/agent/AcpClient") {
   static readonly layer = Layer.effect(
     AcpClient,
@@ -87,6 +100,30 @@ export class AcpClient extends Context.Service<AcpClient, {
             Effect.catch((error) =>
               Effect.logWarning(`session/request_permission failed: ${error.message}`).pipe(
                 Effect.as<PermissionDecision>({ _tag: "Cancelled" })
+              )
+            )
+          )),
+        askQuestions: Effect.fnUntraced(function*(sessionId, request) {
+          const surface = yield* Ref.get(selected)
+          // Never a mode the client did not advertise, and never on v1.
+          if (Option.isNone(surface) || !ClientProfile.presentsForms(surface.value.profile)) {
+            return { _tag: "Declined" } as const
+          }
+          const response = yield* peer.request(V2.CreateElicitation, ProjectV2.elicitationParams(sessionId, request))
+          const { malformed, outcome } = ProjectV2.questionOutcome(request, response)
+          if (Option.isSome(malformed)) {
+            yield* Effect.logWarning(
+              `The client accepted the questions with an answer that cannot be used (${malformed.value}); `
+                + "handling it as cancelled"
+            )
+          }
+          return outcome
+        }, (effect) =>
+          effect.pipe(
+            // A client that cannot show a form answers with an error (`-32602`).
+            Effect.catch((error) =>
+              Effect.logWarning(`elicitation/create failed: ${error.message}`).pipe(
+                Effect.as<QuestionOutcome>({ _tag: "Declined" })
               )
             )
           ))

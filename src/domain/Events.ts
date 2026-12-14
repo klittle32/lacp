@@ -205,3 +205,52 @@ export const PermissionDecision = Schema.TaggedUnion({
   Cancelled: {}
 })
 export type PermissionDecision = typeof PermissionDecision.Type
+
+/** One choice of a {@link Question}. `value` is what the agent is told when it is chosen. */
+export const QuestionChoice = Schema.Struct({
+  value: Schema.String,
+  label: Schema.String,
+  description: opt(Schema.String)
+})
+export type QuestionChoice = typeof QuestionChoice.Type
+
+/**
+ * A question the agent asks the user: a few choices, of which the user picks
+ * one (or several, with `multiSelect`), or an answer in the user's own words.
+ */
+export const Question = Schema.Struct({
+  /** A few words naming what is asked. */
+  header: Schema.String,
+  question: Schema.String,
+  choices: Schema.Array(QuestionChoice),
+  multiSelect: Schema.Boolean
+})
+export type Question = typeof Question.Type
+
+/** The questions of one tool call, asked together. */
+export const QuestionRequest = Schema.Struct({
+  toolCallId: Schema.String,
+  questions: Schema.Array(Question)
+})
+export type QuestionRequest = typeof QuestionRequest.Type
+
+/** The user's answer to one {@link Question}: the chosen values, and what the user wrote instead or besides. */
+export const QuestionAnswer = Schema.Struct({
+  selected: Schema.Array(Schema.String),
+  other: opt(Schema.String)
+})
+export type QuestionAnswer = typeof QuestionAnswer.Type
+
+/**
+ * What became of a {@link QuestionRequest}. `Answered` holds one answer per
+ * question, in the request's order; an answer with no value and no text is a
+ * question the user skipped. `Declined`: the user said no, or the client
+ * could not show the questions. `Cancelled`: the user dismissed them, or the
+ * client's answer was not one.
+ */
+export const QuestionOutcome = Schema.TaggedUnion({
+  Answered: { answers: Schema.Array(QuestionAnswer) },
+  Declined: {},
+  Cancelled: {}
+})
+export type QuestionOutcome = typeof QuestionOutcome.Type

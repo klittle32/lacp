@@ -11,20 +11,24 @@
  *    without an "Unsupported ACP update" row or a doubled prompt, and answer.
  * 4. A model request that fails once: Letta's retry must show as a readable row,
  *    not as T3's "Unsupported ACP update".
- * 5. Long prompts on a small context window, so that Letta compacts the
+ * 5. A prompt that makes the model ask the user a question, twice: T3 must show
+ *    lacp's `elicitation/create` as a form (not decline it), and the option
+ *    chosen in the first and the own answer typed in the second must each
+ *    reach the model and continue the turn.
+ * 6. Long prompts on a small context window, so that Letta compacts the
  *    conversation: T3 must show the compaction in the turn it happened in, with
  *    no "Unsupported ACP update" row and no run of its own for it, and lacp must
  *    have sent every `compaction_update` between a turn's `running` and its `idle`.
- * 6. The compacted thread, stopped and prompted again, so that T3 resumes a
+ * 7. The compacted thread, stopped and prompted again, so that T3 resumes a
  *    conversation whose history begins at a compaction: lacp must replay the
  *    stored compaction as a completed `compaction_update` before
  *    `replay_complete`, and T3 must resume, answer, start no run of its own,
  *    show no "Unsupported ACP update" row and show each prompt once.
- * 7. Only the threads the smoke test prompted may have Letta conversations: the
+ * 8. Only the threads the smoke test prompted may have Letta conversations: the
  *    sessions T3 opens to check its providers must leave nothing in Letta.
- * 8. lacp advertises `session.delete`, so T3 deletes the sessions of its provider
+ * 9. lacp advertises `session.delete`, so T3 deletes the sessions of its provider
  *    checks on its own: each delete must succeed, none may be of a prompted
- *    thread (those resumed in steps 3 and 6, after the first delete), and lacp
+ *    thread (those resumed in steps 3 and 7, after the first delete), and lacp
  *    must have forgotten no conversation.
  *
  * Letta Code runs on its local backend against the scripted model in
@@ -80,6 +84,7 @@ const PROVIDER = "lacp smoke"
 const SPAWN_WORKER = "SPAWN_WORKER and list the directory"
 const FAIL_ONCE = "FAIL_ONCE and say hello"
 const THINK_ALOUD = "THINK_ALOUD and carry on"
+const ASK_USER = "ASK_USER which library"
 /** About 4,000 tokens: three of them fill the 40,000-token window the compaction check gives the agent. */
 const LONG_PROMPT = `Remember this. ${Arr.join(Arr.makeBy(2000, (i) => `item-${i}`), " ")}`
 const COMPACTION_WINDOW = 40_000
@@ -477,6 +482,124 @@ const retryCheck = Effect.fnUntraced(function*(page: Page, base: string, out: st
   }"`
 })
 
+/** T3's answers to `elicitation/create`, as lacp's trace log quotes them: the action and the content, if any. */
+const formAnswers = (log: string) =>
+  Arr.flatMap(Str.split(log, "\n"), (line) => {
+    const action = captured(line, /\\"result\\":\{\\"action\\":\\"([a-z_]+)\\"/)
+    if (action === undefined) return []
+    const content = captured(line, /\\"content\\":(\{[^}]*\})/)
+    return [{ action, content: content === undefined ? "" : Str.replaceAll(content, "\\", "") }]
+  })
+
+/**
+ * The model asks the user a question. T3 must show lacp's `elicitation/create`
+ * as a form (the header, the question, each option with its description, and a
+ * place for an own answer), not decline it. Choosing an option, and then, for a
+ * second question, typing an own answer, must each continue the turn with that
+ * answer in the model's next request (the scripted model repeats it).
+ */
+const questionCheck = Effect.fnUntraced(function*(page: Page, base: string, out: string, logFile: string) {
+  const path = yield* Path.Path
+  const fs = yield* FileSystem.FileSystem
+  const readLog = fs.readFileString(logFile).pipe(Effect.mapError(fail("read lacp.log")))
+  const logged = (yield* readLog).length
+  const sinceStart = Effect.map(readLog, (log) => Str.slice(log, logged))
+  const OWN_ANSWER = "Something else entirely"
+  const OWN_ANSWER_HINT = "Type your own answer"
+
+  /** Waits for T3 to show the form; if it does not, says how T3 answered the request instead. */
+  const formShows = (step: string, asked: number) =>
+    waitForThread(
+      page,
+      step,
+      (text) =>
+        occurrences(text, "Asked; waiting for the answer.") === asked &&
+        Str.includes(text, "Which library should we use?") &&
+        Str.includes(text, "Typed effects") && Str.includes(text, "No dependency") &&
+        Str.includes(text, OWN_ANSWER_HINT),
+      "3 minutes"
+    ).pipe(
+      Effect.catchTag("SmokeFailed", (error) =>
+        Effect.flatMap(sinceStart, (log) =>
+          new SmokeFailed({
+            step,
+            message: `${error.message}; T3 answered the form requests with: ${
+              Arr.join(Arr.map(formAnswers(log), (answer) => `${answer.action} ${answer.content}`), " | ")
+            }`
+          })))
+    )
+  const answerReaches = (step: string, answer: string) =>
+    waitForThread(
+      page,
+      step,
+      (text) =>
+        Str.includes(text, "ANSWER answered:") && Str.includes(text, answer) && !Str.includes(text, OWN_ANSWER_HINT),
+      "3 minutes"
+    )
+
+  yield* startThread(page, base, ASK_USER)
+  const form = yield* formShows("T3 shows the question as a form", 1)
+  yield* screenshot(page, path.join(out, "5-question-form.png"))
+  if (!Str.includes(form, "Library")) {
+    return yield* new SmokeFailed({ step: "T3 shows the question as a form", message: "the header is not shown" })
+  }
+  const choose = "choose an option of the form"
+  yield* ui(choose, () => page.locator("button[aria-pressed]").filter({ hasText: "Plain promises" }).first().click())
+  yield* Effect.sleep("500 millis")
+  const submit = page.getByRole("button", { name: "Submit", exact: true })
+  if (yield* ui(choose, () => submit.isVisible())) yield* ui(choose, () => submit.click())
+  yield* answerReaches("the chosen option reaches the model", "\"Plain promises\"")
+
+  // The same question again, answered in the user's own words.
+  yield* sendPrompt(page, "ask again", ASK_USER)
+  yield* formShows("T3 shows the second form", 2)
+  const own = "type an own answer"
+  yield* ui(own, () => page.locator("[data-testid=\"composer-editor\"]").first().click())
+  yield* ui(own, () => page.keyboard.type(OWN_ANSWER))
+  yield* screenshot(page, path.join(out, "5-question-own-answer.png"))
+  yield* ui(own, () => page.keyboard.press("Enter"))
+  yield* Effect.sleep("500 millis")
+  if (yield* ui(own, () => submit.isVisible())) yield* ui(own, () => submit.click())
+  const text = yield* answerReaches("the own answer reaches the model", `"${OWN_ANSWER}"`)
+  yield* Effect.sleep("2 seconds")
+  yield* screenshot(page, path.join(out, "5-question-answered.png"))
+
+  const log = yield* sinceStart
+  const step = "a question is a form"
+  const requests = Arr.filter(
+    Str.split(log, "\n"),
+    (line) => Str.includes(line, String.raw`\"method\":\"elicitation/create\"`)
+  )
+  const answers = formAnswers(log)
+  if (requests.length !== 2 || !Arr.every(answers, (answer) => answer.action === "accept") || answers.length !== 2) {
+    return yield* new SmokeFailed({
+      step,
+      message: `lacp sent ${requests.length} elicitation/create; T3 answered: ${
+        Arr.join(Arr.map(answers, (answer) => `${answer.action} ${answer.content}`), " | ")
+      }`
+    })
+  }
+  if (Str.includes(log, String.raw`\"method\":\"$/cancel_request\"`)) {
+    return yield* new SmokeFailed({ step, message: "a form request was cancelled" })
+  }
+  const session = captured(requests[0] ?? "", /\\"sessionId\\":\\"([^"\\]+)\\"/)
+  const states = pipe(
+    sentUpdates(log),
+    Arr.filter((update) => update.kind === "state_update" && update.session === session),
+    Arr.map((update) => update.state ?? "unknown")
+  )
+  const exchange = ["running", "requires_action", "running", "idle"]
+  if (Arr.join(states, " ") !== Arr.join([...exchange, ...exchange], " ")) {
+    return yield* new SmokeFailed({ step, message: `the thread's states were ${Arr.join(states, ", ")}` })
+  }
+  if (Str.includes(text, "Unsupported ACP update")) {
+    return yield* new SmokeFailed({ step, message: "T3 shows an \"Unsupported ACP update\" row" })
+  }
+  return "T3 showed each of 2 questions as a form (header, question, both options with their descriptions, a place "
+    + `for an own answer) and answered ${Arr.join(Arr.map(answers, (answer) => `accept ${answer.content}`), " then ")}`
+    + "; the model got each answer and the turn went on; each exchange was running, requires_action, running, idle"
+})
+
 /** The first capture of `pattern` in `line`. */
 const captured = (line: string, pattern: RegExp) => Option.getOrUndefined(Option.fromNullishOr(pattern.exec(line)?.[1]))
 
@@ -540,7 +663,7 @@ const compactionCheck = Effect.fnUntraced(function*(
   yield* Effect.sleep("5 seconds")
   const working = yield* ui(step, () => page.locator("button[aria-label=\"Stop generation\"]").count())
   const text = yield* threadText(page)
-  yield* screenshot(page, path.join(out, "5-compaction.png"))
+  yield* screenshot(page, path.join(out, "6-compaction.png"))
   /** T3 marks a completed compaction in the thread, at the point of the turn where it happened. */
   const markers = occurrences(text, "Context compacted")
 
@@ -650,7 +773,7 @@ const resumeCompactedCheck = Effect.fnUntraced(function*(page: Page, out: string
   yield* Effect.sleep("5 seconds")
   const working = yield* ui(step, () => page.locator("button[aria-label=\"Stop generation\"]").count())
   const text = yield* threadText(page)
-  yield* screenshot(page, path.join(out, "6-resume-compacted.png"))
+  yield* screenshot(page, path.join(out, "7-resume-compacted.png"))
 
   const log = Str.slice(yield* readLog, logged)
   const replay = lastReplay(log)
@@ -870,6 +993,7 @@ const smoke = Effect.gen(function*() {
     // In the thread the stop check left open.
     const resumed = yield* resumeCheck(page, out, logFile)
     const retried = yield* retryCheck(page, base, out)
+    const asked = yield* questionCheck(page, base, out, logFile)
     // Last, so that only this thread's conversation gets the small window (the agent's default for new ones).
     const windowSettings = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
       context_window_limit: COMPACTION_WINDOW
@@ -888,15 +1012,16 @@ const smoke = Effect.gen(function*() {
     )
     // In the thread the compaction check left open.
     const resumedCompacted = yield* resumeCompactedCheck(page, out, logFile, compacted.prompts)
-    // Four threads were prompted; the resumed ones keep their conversations.
+    // Five threads were prompted; the resumed ones keep their conversations.
     return [
       reported,
       stopped,
       resumed,
       retried,
+      asked,
       compacted.result,
       resumedCompacted,
-      yield* conversationCheck(logFile, 4),
+      yield* conversationCheck(logFile, 5),
       yield* deleteCheck(logFile, lettaHome)
     ]
   }).pipe(Effect.tapError(() => screenshot(page, path.join(out, "failure.png")).pipe(Effect.ignore)))

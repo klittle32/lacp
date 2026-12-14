@@ -7,6 +7,10 @@
 // - The follow-up turn Letta runs with the subagent's <task-notification> reports.
 // - "FAIL_ONCE" fails the first request for it with HTTP 503 (Letta retries), then answers.
 // - "THINK_ALOUD" answers with reasoning ("Thinking it over.") and then text ("Thought about it.").
+// - "ASK_USER" makes the agent ask the user one question with the AskUserQuestion tool, when Letta offers
+//   it ("No question tool was offered." otherwise). After the tool's receipt the agent says it is waiting.
+// - The turn Letta runs for the answer (a <task-notification> with an <ask-user-question-response>)
+//   reports it: "ANSWER answered: {...}" with the answers by question, or "ANSWER dismissed".
 // - Anything else (titles, reflection) gets "ok".
 import http from "node:http"
 
@@ -26,6 +30,22 @@ const chunk = (delta, finish = null) =>
 
 let failedOnce = false
 
+const QUESTIONS = [{
+  question: "Which library should we use?",
+  header: "Library",
+  options: [
+    { label: "Effect", description: "Typed effects" },
+    { label: "Plain promises", description: "No dependency" }
+  ]
+}]
+
+/** The reply inside the notification that answers a question: `{ status, answers? }`. */
+const questionReply = (text) => {
+  const body = text.split("<ask-user-question-response>")[1]?.split("</ask-user-question-response>")[0]
+  if (body === undefined) return undefined
+  return JSON.parse(body.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&"))
+}
+
 const reply = async (body) => {
   const messages = body.messages ?? []
   const last = messages.at(-1)
@@ -34,6 +54,28 @@ const reply = async (body) => {
     if (failedOnce) return [{ content: "Recovered after a retry." }]
     failedOnce = true
     return { status: 503, error: "The scripted model is overloaded" }
+  }
+  const answered = questionReply(user)
+  if (answered !== undefined) {
+    return [{
+      content: answered.status === "answered"
+        ? `ANSWER answered: ${JSON.stringify(answered.answers)}`
+        : `ANSWER ${answered.status}`
+    }]
+  }
+  if (user.includes("ASK_USER")) {
+    if (last?.role === "tool") return [{ content: "Asked; waiting for the answer." }]
+    if (!(body.tools ?? []).some((t) => t.function?.name === "AskUserQuestion")) {
+      return [{ content: "No question tool was offered." }]
+    }
+    return [{
+      tool_calls: [{
+        index: 0,
+        id: `call_ask_${Date.now()}`,
+        type: "function",
+        function: { name: "AskUserQuestion", arguments: JSON.stringify({ questions: QUESTIONS }) }
+      }]
+    }]
   }
   if (last?.role === "tool") return [{ content: "Started a worker; it will report back." }]
   if (user.includes("<task-notification>")) {

@@ -37,7 +37,14 @@ import {
   type RuntimeScope,
   RuntimeStartResponse
 } from "../src/letta/Protocol.ts"
-import { allowOnce, initializeHybrid, initializeV1, startWith, type TestClient } from "./helpers/AcpClient.ts"
+import {
+  allowOnce,
+  initializeHybrid,
+  initializeV1,
+  startWith,
+  type TestClient,
+  unanswered
+} from "./helpers/AcpClient.ts"
 import { type Backend, bunAvailable, createAgent, serveScriptedModel, setContextWindow } from "./helpers/E2eProcess.ts"
 
 const mcpFixture = fileURLToPath(new URL("./fixtures/mcp-server.mjs", import.meta.url))
@@ -425,6 +432,113 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
           yield* client.request("initialize", initializeHybrid)
           assert.deepStrictEqual(yield* resume(client, first.sessionId), first.live)
         }).pipe(Effect.scoped)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    180_000
+  )
+
+  // Letta's question tool, end to end: the model asks, the client answers the form, and the answer
+  // (or the dismissal) is in the next request the model gets. The scripted model repeats what it was told.
+  it.live(
+    "ACP v2: the model's question is a form, and the client's answer reaches the model",
+    () =>
+      Effect.gen(function*() {
+        const lmStudioUrl = yield* serveScriptedModel(scriptedModel)
+        const host = yield* makeHost({ _tag: "Model", lmStudioUrl })
+        const client = yield* serveOn(host)
+        // Forms stay open until the test answers them.
+        yield* client.setPermissionPolicy(unanswered)
+        yield* client.request("initialize", initializeHybrid)
+        const sessionId = (yield* client.request("session/new", { cwd: host.cwd })).result.sessionId as string
+
+        /** One prompt that makes the model ask; the form is answered with `result` once the session waits for it. */
+        const exchange = (words: string, result: unknown) =>
+          Effect.gen(function*() {
+            const asked = (yield* client.agentRequests).length
+            const receipt = yield* client.request("session/prompt", {
+              sessionId,
+              prompt: [{ type: "text", text: words }]
+            })
+            const messageId = receipt.result.messageId as string
+            yield* client.update((u) => u.sessionUpdate === "user_message" && u.messageId === messageId)
+            const from = pipe(
+              yield* client.updates,
+              Arr.findFirstIndex((u) => u.messageId === messageId),
+              Option.getOrElse(() => 0)
+            )
+            // Letta's own turn ends with the question open: the session waits for the user.
+            yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "requires_action", from)
+            const requests = Arr.drop(yield* client.agentRequests, asked)
+            assert.deepStrictEqual(Arr.map(requests, (m) => m.method), ["elicitation/create"])
+            const form = Option.getOrThrow(Arr.head(requests))
+            assert.strictEqual(form.params.sessionId, sessionId)
+            assert.strictEqual(form.params.mode, "form")
+            assert.strictEqual(form.params.message, "Which library should we use?")
+            assert.deepStrictEqual(form.params.requestedSchema.properties.q1, {
+              type: "string",
+              title: "Library",
+              description: "Which library should we use?",
+              oneOf: [
+                { const: "Effect", title: "Effect", description: "Typed effects" },
+                { const: "Plain promises", title: "Plain promises", description: "No dependency" }
+              ]
+            })
+            yield* client.respond(form.id, result)
+            const ended = yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "idle", from)
+            assert.strictEqual(ended.stopReason, "end_turn")
+            // The recorded updates trail the messages by a step; a round trip lets them catch up.
+            yield* client.dispatched
+            const turn = (yield* client.updates).slice(from)
+            return {
+              states: pipe(
+                Arr.filter(turn, (u) => u.sessionUpdate === "state_update"),
+                Arr.map((u): string => u.state)
+              ),
+              said: pipe(
+                Arr.filter(turn, (u) => u.sessionUpdate === "agent_message_chunk"),
+                Arr.map((u): string => u.content.text),
+                Arr.join("")
+              ),
+              users: Arr.filter(turn, (u) => u.sessionUpdate === "user_message").length
+            }
+          })
+
+        const answered = yield* exchange("ASK_USER first", { action: "accept", content: { q1: "Plain promises" } })
+        assert.deepStrictEqual(answered.states, ["running", "requires_action", "running", "idle"])
+        assert.include(answered.said, "Asked; waiting for the answer.")
+        assert.include(answered.said, "ANSWER answered: {\"Which library should we use?\":\"Plain promises\"}")
+        // The message that carries the answer is lacp's own, not a prompt of the user.
+        assert.strictEqual(answered.users, 1)
+
+        const declined = yield* exchange("ASK_USER second", { action: "decline" })
+        assert.deepStrictEqual(declined.states, ["running", "requires_action", "running", "idle"])
+        assert.include(declined.said, "ANSWER dismissed")
+        assert.deepStrictEqual(yield* client.agentNotifications, [])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    180_000
+  )
+
+  it.live(
+    "ACP v1: the question tool is not offered to the model",
+    () =>
+      Effect.gen(function*() {
+        const lmStudioUrl = yield* serveScriptedModel(scriptedModel)
+        const host = yield* makeHost({ _tag: "Model", lmStudioUrl })
+        const client = yield* serveOn(host)
+        yield* client.request("initialize", initializeV1)
+        const sessionId = (yield* client.request("session/new", { cwd: host.cwd, mcpServers: [] })).result
+          .sessionId as string
+        const prompted = yield* client.request("session/prompt", {
+          sessionId,
+          prompt: [{ type: "text", text: "ASK_USER please" }]
+        })
+        assert.deepStrictEqual(prompted.result, { stopReason: "end_turn" })
+        const said = pipe(
+          Arr.filter(yield* client.updates, (u) => u.sessionUpdate === "agent_message_chunk"),
+          Arr.map((u): string => u.content.text),
+          Arr.join("")
+        )
+        assert.include(said, "No question tool was offered.")
+        assert.deepStrictEqual(yield* client.agentRequests, [])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     180_000
   )

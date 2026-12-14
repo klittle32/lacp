@@ -6,7 +6,7 @@
  * diffs carry structured changes plus a `git_patch`, and the foreground state
  * machine is reported with `state_update`.
  */
-import { Array as Arr, pipe, String as Str } from "effect"
+import { Array as Arr, Option, pipe, Predicate, Record as Rec, Schema, String as Str } from "effect"
 import { Base64 } from "effect/encoding"
 import * as ClientProfile from "../domain/ClientProfile.ts"
 import {
@@ -14,6 +14,10 @@ import {
   type ConfigOption,
   type DiffHunk,
   type PermissionRequest,
+  type Question,
+  type QuestionAnswer,
+  type QuestionOutcome,
+  type QuestionRequest,
   type SelectChoice,
   SessionEvent,
   type ToolCallPatch,
@@ -257,3 +261,123 @@ export const permissionParams = (sessionId: string, request: PermissionRequest) 
   subject: { type: "tool_call" as const, toolCall: toolCall(request.toolCall) },
   options: Arr.map(request.options, (o) => ({ optionId: o.optionId, name: o.name, kind: o.kind }))
 })
+
+// ---------------------------------------------------------------------------
+// Questions as an elicitation form
+// ---------------------------------------------------------------------------
+
+/** The form field of the request's question at `index`: its choices. */
+export const questionField = (index: number) => `q${index + 1}`
+
+/**
+ * The field for an answer in the user's own words. T3 Code folds an optional
+ * text field named `<id>_other` into the optional single choice `<id>`: one
+ * question whose answer may be typed.
+ */
+export const otherField = (index: number) => `${questionField(index)}_other`
+
+const enumOptions = (question: Question) =>
+  Arr.map(question.choices, (choice) => ({
+    const: choice.value,
+    title: choice.label,
+    description: choice.description
+  }))
+
+/**
+ * A question's two fields: its choices, and free text for another answer.
+ * The header is the field's title and the question its description. Neither
+ * field is required: the user answers with a choice, with text, or (several
+ * choices) with both, and what counts as an answer is the agent's to decide.
+ */
+const questionProperties = (question: Question, index: number): ReadonlyArray<[string, V2.ElicitationProperty]> => [
+  [
+    questionField(index),
+    question.multiSelect
+      ? {
+        type: "array",
+        title: question.header,
+        description: question.question,
+        items: { anyOf: enumOptions(question) },
+        maxItems: question.choices.length
+      }
+      : { type: "string", title: question.header, description: question.question, oneOf: enumOptions(question) }
+  ],
+  [
+    otherField(index),
+    {
+      type: "string",
+      title: `${question.header} (other)`,
+      description: question.multiSelect
+        ? `Anything else to add for: ${question.question}`
+        : `Another answer to: ${question.question}`
+    }
+  ]
+]
+
+/**
+ * `elicitation/create` params for the agent's questions: one form, scoped to
+ * the session and the tool call that asked (never to a request, so `requestId`
+ * is absent).
+ */
+export const elicitationParams = (sessionId: string, request: QuestionRequest): V2.CreateElicitationRequest => ({
+  sessionId,
+  toolCallId: request.toolCallId,
+  mode: "form",
+  message: request.questions.length === 1
+    ? request.questions[0]?.question ?? ""
+    : `The agent has ${request.questions.length} questions for you.`,
+  requestedSchema: {
+    type: "object",
+    properties: Rec.fromEntries(Arr.flatMap(request.questions, questionProperties))
+  }
+})
+
+const decodeText = Schema.decodeUnknownOption(Schema.NullishOr(Schema.String))
+const decodeTexts = Schema.decodeUnknownOption(Schema.NullishOr(Schema.Array(Schema.String)))
+
+/** The answer to one question in a form's content, or none when a value is not what its field allows. */
+const questionAnswer = (
+  question: Question,
+  index: number,
+  content: { readonly [key: string]: unknown }
+): Option.Option<QuestionAnswer> => {
+  const allowed = (value: string) => Arr.some(question.choices, (choice) => choice.value === value)
+  const other = Option.map(decodeText(content[otherField(index)]), (text) => text ?? undefined)
+  const chosen = content[questionField(index)]
+  const selected = question.multiSelect
+    ? Option.map(decodeTexts(chosen), (values) => Arr.dedupe(values ?? []))
+    : Option.map(decodeText(chosen), (value) => (Predicate.isNullish(value) ? [] : [value]))
+  return Option.all({ selected: Option.filter(selected, (values) => Arr.every(values, allowed)), other })
+}
+
+/**
+ * What a client's `elicitation/create` response says about the questions.
+ *
+ * `accept` answers them. Its content is checked against the form: each choice
+ * must be one that was offered, text must be text, and keys the form does not
+ * have are ignored. Content that fails the check is `malformed`: the outcome
+ * is `Cancelled`, with the reason. `decline` and `cancel` map to their
+ * outcomes, and an action lacp does not know is handled as `cancel`, as the
+ * protocol requires.
+ */
+export const questionOutcome = (
+  request: QuestionRequest,
+  response: V2.CreateElicitationResponse
+): { readonly outcome: QuestionOutcome; readonly malformed: Option.Option<string> } => {
+  const settled = (outcome: QuestionOutcome) => ({ outcome, malformed: Option.none<string>() })
+  const malformed = (reason: string) => ({ outcome: { _tag: "Cancelled" as const }, malformed: Option.some(reason) })
+  if (response.action === "decline") return settled({ _tag: "Declined" })
+  if (response.action !== "accept") return settled({ _tag: "Cancelled" })
+  const content = response.content ?? {}
+  if (!Predicate.isObject(content)) return malformed("its content is not an object")
+  const answers = Arr.map(request.questions, (question, index) => questionAnswer(question, index, content))
+  return Option.match(Option.all(answers), {
+    onNone: () =>
+      malformed(
+        `the value of ${
+          questionField(Option.getOrElse(Arr.findFirstIndex(answers, Option.isNone), () => 0))
+        } or of its text field is not one the form allows`
+      ),
+    onSome: (given) => settled({ _tag: "Answered", answers: given })
+  })
+}

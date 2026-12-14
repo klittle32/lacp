@@ -40,12 +40,15 @@ export interface Attachment {
  *   close);
  * - the _permission fibers_: one per approval request (`Frames.onControlRequest`),
  *   kept in `permissions` under Letta's `request_id`;
+ * - the _question fibers_: one per set of questions Letta's model posted
+ *   (`Frames.onQuestion`), kept in `questions` under the tool call's id;
  * - the _tool call fibers_: one per bridged MCP tool call
  *   (`Frames.onExternalToolCall`), kept in `mcpCalls` under Letta's
  *   `request_id`. They write no field of the session.
  *
- * Both kinds of fiber are owned by the session's scope and can be interrupted
- * one at a time (`Frames.interruptApproval`, `Frames.interruptMcpCall`).
+ * These kinds of fiber are owned by the session's scope and can be interrupted
+ * one at a time (`Frames.interruptApproval`, `Frames.interruptQuestion`,
+ * `Frames.interruptMcpCall`).
  *
  * All of them reach the client through the session's {@link Session.live} gate.
  */
@@ -91,6 +94,12 @@ export interface Session {
    * the rest.
    */
   readonly permissions: Operations.Operations
+  /**
+   * The questions awaiting the client's answer, by the id of the tool call
+   * that posted them. Cleared when the turn ends or is cancelled; closing the
+   * session interrupts the rest.
+   */
+  readonly questions: Operations.Operations
   /**
    * The bridged MCP tool calls in flight, by Letta's `request_id`. They
    * outlive the turn; closing the session interrupts them.
@@ -159,6 +168,24 @@ export interface Session {
    * replaced), reset by the turn-ending fibers.
    */
   approvals: number
+  /**
+   * Sets of questions awaiting the client's answer: counted up by the frame
+   * fiber, down by each question fiber as it ends, reset by the turn-ending
+   * fibers. While it is not zero, Letta's end of the work is not the client's.
+   */
+  openQuestions: number
+  /**
+   * Client message ids of the answers lacp sent Letta whose turn Letta has
+   * not started yet (question fibers add, the frame fiber removes, the
+   * turn-ending fibers reset). Letta runs a turn for each.
+   */
+  readonly answers: Set<string>
+  /**
+   * The result of work Letta started on its own (no turn of the client's)
+   * and ended while its questions were open or their answers on the way: it
+   * stands if nothing follows (frame fiber; reset by the turn-ending fibers).
+   */
+  heldWork: Option.Option<Turn.TurnResult>
   /** The client's MCP servers, bridged into Letta as external tools. */
   readonly mcp: Bridge.McpBridge
 }
@@ -231,6 +258,7 @@ export const makeSession = Effect.fnUntraced(function*(input: SessionInput) {
     closed: false,
     live: yield* Semaphore.make(1),
     permissions: yield* Scope.provide(Operations.make, input.scope),
+    questions: yield* Scope.provide(Operations.make, input.scope),
     mcpCalls: yield* Scope.provide(Operations.make, input.scope),
     grace: yield* Scope.provide(FiberHandle.make<void, never>(), input.scope),
     attachment: Option.none(),
@@ -250,6 +278,9 @@ export const makeSession = Effect.fnUntraced(function*(input: SessionInput) {
     compaction: Option.none(),
     localCommand: false,
     approvals: 0,
+    openQuestions: 0,
+    answers: new Set(),
+    heldWork: Option.none(),
     mcp: input.mcp
   }
   yield* input.mcp.changes.pipe(Stream.runForEach(() => updateTools(session)), Effect.forkIn(input.scope))

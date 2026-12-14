@@ -461,3 +461,72 @@ export const RequestPermission = request(
   }),
   RequestPermissionResponse
 )
+
+// ---------------------------------------------------------------------------
+// Elicitation
+// ---------------------------------------------------------------------------
+
+/** A choice with a label: `const` is the value the answer holds. */
+const EnumOption = Schema.Struct({
+  const: Schema.String,
+  title: Schema.String,
+  description: optNull(Schema.String)
+})
+
+/**
+ * The form fields lacp sends, a subset of the schema's: one choice (a string
+ * with titled `oneOf`), free text (a plain string), and several choices (an
+ * array of titled `anyOf` items). All three are in the subset T3 Code renders;
+ * one property it does not know makes it decline the whole form.
+ */
+export const ElicitationProperty = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("string"),
+    title: optNull(Schema.String),
+    description: optNull(Schema.String),
+    oneOf: opt(Schema.Array(EnumOption))
+  }),
+  Schema.Struct({
+    type: Schema.Literal("array"),
+    title: optNull(Schema.String),
+    description: optNull(Schema.String),
+    items: Schema.Struct({ anyOf: Schema.Array(EnumOption) }),
+    maxItems: opt(Schema.Int)
+  })
+])
+export type ElicitationProperty = typeof ElicitationProperty.Type
+
+/**
+ * `elicitation/create` as lacp sends it: a form, scoped to a session and the
+ * tool call that asked. The schema's other scope (`requestId`) and its other
+ * mode (`url`) are never sent, and neither key is ever present.
+ */
+export const CreateElicitationRequest = Schema.Struct({
+  sessionId: Schema.String,
+  toolCallId: optNull(Schema.String),
+  mode: Schema.Literal("form"),
+  message: Schema.String,
+  requestedSchema: Schema.Struct({
+    type: Schema.Literal("object"),
+    title: optNull(Schema.String),
+    description: optNull(Schema.String),
+    properties: Schema.Record(Schema.String, ElicitationProperty),
+    required: opt(Schema.Array(Schema.String))
+  }),
+  _meta: Meta
+})
+export type CreateElicitationRequest = typeof CreateElicitationRequest.Type
+
+/**
+ * The client's answer. `action` is open: one lacp does not know is handled as
+ * `cancel`. `content` is checked against the form by the projector, so a
+ * client's malformed content is an answer lacp turns down, not a failed request.
+ */
+export const CreateElicitationResponse = Schema.Struct({
+  action: Schema.String,
+  content: optNull(Schema.Unknown),
+  _meta: Meta
+})
+export type CreateElicitationResponse = typeof CreateElicitationResponse.Type
+
+export const CreateElicitation = request("elicitation/create", CreateElicitationRequest, CreateElicitationResponse)

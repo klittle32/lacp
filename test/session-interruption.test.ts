@@ -59,7 +59,8 @@ const setup = Effect.gen(function*() {
       profile: Effect.succeedNone,
       emit: (_sessionId, event) =>
         event._tag === "SessionInfo" && interruptOnSessionInfo.armed ? interruptSelf : Effect.void,
-      requestPermission: () => Effect.die("no permission requests here")
+      requestPermission: () => Effect.die("no permission requests here"),
+      askQuestions: () => Effect.die("no questions here")
     })
   )
   const context = yield* Layer.build(Agent.layer.pipe(

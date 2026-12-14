@@ -392,6 +392,55 @@ delete means forget only. The design is in `docs/architecture.md` ("Deleting a s
   and, against a real Letta Code, `test/e2e.test.ts`. The prompted threads resumed afterwards and four
   conversations existed at the end, as before. The smoke now asserts this (its step 8). Zed was not run.
 
+Done on 2026-12-13 for #10 (the tables above describe lacp before it), against Letta Code 0.34.98 on its local
+backend with a scripted model. The design is in `docs/architecture.md` ("Questions"); the captured frames are
+`test/fixtures/question-frames.json`.
+
+- **The issue's premise was wrong.** It expected Letta's question to arrive as a request lacp answers (and
+  today's presentation to be a permission request). Run: Letta Code has one question tool, `AskUserQuestion`, and
+  it is neither. Before this change lacp sent `exclude_interactive_tools: true` and the tool was not offered at
+  all; a model that called it anyway got "Tool not found". Dropping that flag alone does not offer it either.
+- **What Letta really does** (run, and read in the installed package's `ask-user-question` export): the tool is
+  offered when the prompt's `input` carries `client_toolset: { include: ["AskUserQuestion"] }`. Letta runs it
+  without approval (no `control_request`), and it returns at once with a receipt (`type: "ask_user_question"`,
+  `version: 2`, `toolCallId`, `questions`). The answer is a user message holding a `<task-notification>` with an
+  `ask_user_question_response` (`status: "answered"` and one string per question, or `status: "dismissed"`).
+  Letta runs a turn for that message. Nothing else of Letta's (plan mode included) asks an App Server client a
+  question.
+- **One `elicitation/create` per call of the tool**, to v2 clients that advertise `elicitation.form` only, with
+  session scope (`sessionId`, `toolCallId`). A question with one choice is a string with a titled `oneOf`; one
+  with several is an array with `items.anyOf` and `maxItems`; each also gets an optional string `qN_other` for the
+  user's own words, which Letta's own clients always allow. Header → `title`, question → `description`, option
+  description → the option's `description`. Nothing is `required` and there is no `pattern`.
+- **`accept` answers; everything else is "dismissed", told to Letta once**: `decline`, `cancel`, an unknown
+  action, a JSON-RPC error, content that does not fit the form, and an `accept` with nothing answered.
+- **No fallback after `decline`.** There is no older presentation of a question to fall back to, a permission
+  request cannot carry an answer, and Letta's tool has no approval step to map one onto. The model is told
+  "dismissed" and asks in text if it needs to.
+- **`requires_action` only once Letta's turn has ended with the form open**, then `running` when Letta has taken
+  the answer, then the `idle` of the answer's turn. While Letta's own turn is still running the session is
+  `running`, form or not: the tool does not block the model. The client's turn is held open across the wait, as
+  it is for background work.
+- **Differs from the issue: a withdrawn form sends Letta nothing.** The issue asked for exactly one answer to
+  Letta in every path. On `session/cancel`, a failed or cancelled turn, `session/close` and `session/delete`, the
+  pending request is cancelled with `$/cancel_request` and Letta gets no message: the only "answer" Letta takes is
+  a user message that starts a new turn, which must not happen right after the user stopped the work. Nothing in
+  Letta waits for it. "Letta withdrawing the question" does not exist: a receipt is final.
+- **Never a form for a secret** is a wording check on the question (`Questions.asksForSecret`), since Letta's
+  questions are free text written by the model. It is a guess, not a guarantee.
+- **Clients that are not asked see what they saw**: v1 clients and v2 clients without `elicitation.form` still
+  send `exclude_interactive_tools: true` and nothing else, and get no request. Asserted in
+  `test/questions.test.ts` and, against a real Letta Code, in `test/e2e.test.ts`.
+- **Output outside a turn**: a question in work Letta started on its own opens `requires_action` when that run
+  ends and closes it with the answer's turn or a cancel. The same leftover for approvals was left as it is.
+- **Not done:** an unanswered question is not asked again when a session is resumed, and a replayed one opens no
+  form. URL-mode elicitation and MCP elicitation passthrough were out of scope.
+- **T3 Code in the smoke** (`npm run smoke:t3`, T3 Code `0.1.17-nightly.20261214.6183`, its step 5): T3 showed
+  the form (header, question, both options with their descriptions, and its "Type your own answer" box, into
+  which it folds `q1_other`), answered `accept {"q1":"Plain promises"}` for a chosen option and
+  `accept {"q1_other":"Something else entirely"}` for a typed one, and the model got each. Each exchange was
+  `running`, `requires_action`, `running`, `idle`. Zed was not run.
+
 ## Not determined
 
 - Whether Letta's cloud backend returns `otid` on stored rows, and what its assistant ids look like.

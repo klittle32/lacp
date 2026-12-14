@@ -30,15 +30,15 @@ src/
 │   ├── Features.ts       a feature pairs an advertised capability with its handlers; a surface is their sum
 │   ├── Agent.ts          the core service: opening sessions, their runtimes and the public operations (turns, history)
 │   ├── Session.ts        the session record (which fiber mutates each field), its translator and MCP tool updates
-│   ├── Frames.ts         a runtime's frames → events, approvals, compactions, turn ends (held turns, grace), over an explicit `Deps`
-│   ├── Operations.ts     a session's in-flight MCP tool calls and approval requests, by Letta's `request_id`
+│   ├── Frames.ts         a runtime's frames → events, approvals, questions, compactions, turn ends (held turns, grace), over an explicit `Deps`
+│   ├── Operations.ts     a session's in-flight MCP tool calls and approval requests, by Letta's `request_id`, and question forms, by tool call id
 │   ├── Runtime.ts        `runtime_start` for a conversation: lacp's client info and flags, frames subscribed first
 │   ├── Turn.ts           a turn's phase (Submitted, Queued, Running, Held) and its transitions
 │   ├── AgentResolver.ts  which Letta agent a session uses: configured, the host's last one, or a new one
 │   ├── Settings.ts       a session's model, effort and mode: config options and applying changes (a service)
 │   ├── SessionIds.ts     lacp's own ids for sessions created before their conversation, and each session's stored record
 │   ├── Errors.ts         the core's errors, mapped onto JSON-RPC errors by AcpServer
-│   ├── Client.ts         the client port: the client's profile; emit events / request permission on its surface
+│   ├── Client.ts         the client port: the client's profile; emit events / request permission / ask questions on its surface
 │   ├── Prompt.ts         ACP prompt content → Letta message content; slash-command detection
 │   └── PromptKeys.ts     a prompt's idempotency key → its message id (UUIDv5); the keyed prompts a record keeps
 ├── letta/
@@ -51,6 +51,7 @@ src/
 │   ├── Models.ts         Letta's models → model choices with effort levels; how a change is applied
 │   ├── Translator.ts     stream deltas / history rows → domain events
 │   ├── Tools.ts          tool-call presentation (titles, kinds, locations, diffs, plans)
+│   ├── Questions.ts      Letta's `AskUserQuestion`: offering the tool, its receipt, and the message that answers it
 │   └── Errors.ts
 └── mcp/                  an MCP client for the servers the ACP client provides
     ├── Config.ts         McpServerConfig (stdio / Streamable HTTP), McpError
@@ -332,7 +333,8 @@ on Letta Code 0.34.98:
 3. The session's frame fiber (`agent/Frames.ts`) decodes App Server frames for its conversation (`RuntimeFrame`)
    and routes them by type (`Match`):
    - `stream_delta` → `Translator` → events (message/thought chunks, tool-call upserts, terminals, plans, usage),
-     and the steps of a compaction (see "Compactions" below);
+     the steps of a compaction (see "Compactions" below), and the questions Letta's model asks the user (see
+     "Questions" below);
    - `control_request` → a permission request to the client, answered back as an `approval_response`. Each one is
      kept under its `request_id`; interrupting one (`Frames.interruptApproval`) cancels the client's request and
      answers Letta with a denial. No ACP method reaches these interrupts yet;
@@ -410,6 +412,83 @@ what is reported (`onCompaction` in `agent/Frames.ts`) and holds the one compact
 - **`compaction_stats` is not decoded.** Its token counts are estimates of the messages alone and are not the
   context usage lacp reports from `usage_statistics`, so they never become a `usage_update`.
 
+### Questions
+
+Letta Code's model can ask the user a question with the `AskUserQuestion` tool: one to four questions, each with
+a short header, two to four options (a label and a description) and, optionally, several choices allowed. lacp
+puts them to an ACP v2 client that advertises `elicitation.form` as one `elicitation/create` form, and gives
+Letta the answer. Seen on Letta Code 0.34.98; the frames are in `test/fixtures/question-frames.json`.
+
+**What Letta does** (`src/letta/Questions.ts`):
+
+- **The tool is opt-in per prompt.** Letta offers it only when the `input` carries
+  `client_toolset: { include: ["AskUserQuestion"] }` and not `exclude_interactive_tools: true`. lacp sends that
+  for a client that presents forms, and `exclude_interactive_tools: true` alone for every other client (all v1
+  clients, v2 without `elicitation.form`), as before: for those the tool does not exist.
+- **It does not wait, and it asks for no approval.** There is no `control_request`. Letta runs the tool at once
+  and it returns a _receipt_: `{ type: "ask_user_question", version: 2, toolCallId, questions, message }`. The
+  model's turn goes on, and usually ends.
+- **The answer is a user message**, an ordinary `input`, whose text is a `<task-notification>` that holds
+  `{ type: "ask_user_question_response", version: 2, toolCallId, questions, status: "answered", answers }`, with
+  one non-empty string per question keyed by the question's text, or `status: "dismissed"` and no answers. Letta
+  runs a turn for it, after the current one if that is still running. There is nothing in Letta to withdraw: a
+  question nobody answers stays unanswered, and the model was told that may happen.
+
+**The form** (`ProjectV2.elicitationParams`), kept inside what T3 Code's form parser takes: session scope
+(`sessionId` and the tool call's `toolCallId`, no `requestId`), `mode: "form"`, `message` (the question, or "The
+agent has N questions for you." for several), and two properties per question, `qN` and `qN_other`. Nothing is
+`required`, and there is no `pattern`.
+
+| Letta's question                | `qN`                                                                         | `qN_other`                              |
+| ------------------------------- | ---------------------------------------------------------------------------- | --------------------------------------- |
+| one choice                      | `type: "string"`, `oneOf` of `{ const, title, description }`                 | `type: "string"`: the user's own answer |
+| several choices (`multiSelect`) | `type: "array"`, `items.anyOf` of the same, `maxItems` the number of options | `type: "string"`: anything to add       |
+
+- The header is the property's `title`, the question its `description`, and each option's label is both `const`
+  and `title` (Letta has no other name for an option), with its description. Labels are de-duplicated.
+- Letta's own clients always let the user type instead of choosing; the text property is that. T3 Code folds a
+  text property named `<id>_other` into the choice `<id>` as its "own answer" box.
+
+**The answer** (`ProjectV2.questionOutcome`, `Questions.answersOf`):
+
+| The client answers                                                                  | Letta is told                                 |
+| ----------------------------------------------------------------------------------- | --------------------------------------------- |
+| `accept` with at least one question answered                                        | `answered`, one message                       |
+| `accept` with nothing chosen or typed                                               | `dismissed`, one message                      |
+| `decline`, `cancel`, an action lacp does not know, or a JSON-RPC error              | `dismissed`, one message                      |
+| `accept` with content the form does not allow (not an object, a value not offered…) | `dismissed`, one message; a warning is logged |
+
+- One choice: the typed text if there is any, else the chosen label. Several: the chosen labels and then the
+  typed text, joined with `", "` (how Letta Code's own clients send several). A question left out while another
+  was answered is sent as "No answer given.", because Letta rejects a reply that omits a question.
+- **A declined form is not asked a second way.** There was no older presentation to fall back to: before this,
+  the tool was not offered at all. A permission request cannot carry an answer, and T3 Code declines a form it
+  cannot render without showing it, so a second prompt could appear for something the user never saw. Letta's
+  model reads "dismissed" and decides what to do, usually asking in plain text.
+- **Never a form for a secret.** A question whose wording asks the user to enter a credential
+  (`Questions.asksForSecret`, a guess from the text) is not shown; Letta is told `dismissed`.
+
+**The turn.** The question's form is an operation of the session (`session.questions` in `Operations.ts`, keyed
+by tool call id), like an approval.
+
+- If the client answers while Letta's turn is still running, the answer is queued by Letta, and the turn Letta
+  runs for it streams into the same client turn. The session stays `running` throughout.
+- If Letta's turn ends first, the client's turn is _held_ (the `Held` phase, as for background work) and the
+  session becomes `requires_action`: nothing can go on before the user answers. Once Letta has taken the answer
+  the session is `running` again, and the end of the answer's turn is the `idle` the client gets. A v1 prompt
+  would stay unanswered for as long, but v1 clients are never asked.
+- Each call of the tool is its own form. With two open, the session is `requires_action` whenever Letta has no
+  turn running and a form is still open.
+- A form and a permission request can be open together; each is answered on its own.
+- If Letta does not take the answer message, the held turn ends with the result Letta's own turn had.
+
+**Withdrawing a form.** A pending `elicitation/create` is cancelled (the peer sends `$/cancel_request`) on
+`session/cancel`, when the turn ends (a failed or cancelled Letta turn, a dropped connection), and on
+`session/close` and `session/delete`. In those cases **Letta is told nothing about the questions**: a dismissal
+is a user message and Letta would run a new turn for it, right after the user stopped the work or closed the
+session. A cancel while the session waits for the answer ends the turn as `cancelled` at once. A question in a
+replayed history opens no form, and one left unanswered when a session closed is not asked again on resume.
+
 ### Output outside a turn
 
 Letta also sends frames while no prompt of the client is running: its own follow-up turn after background work,
@@ -423,14 +502,15 @@ What closes it is the end of a run. Output that belongs to a run of Letta's open
 `Frames.ts`), and that run's `turn_finished` ends it in `completeTurn`, with or without a turn of the client's.
 Output of no run opens nothing.
 
-| Letta sends while the session is idle                                                                 | Opens                                | Closed by                 |
-| ----------------------------------------------------------------------------------------------------- | ------------------------------------ | ------------------------- |
-| `assistant_message`, `reasoning_message`, tool calls and returns, another controller's `user_message` | `running`                            | the run's `turn_finished` |
-| `control_request` (an approval)                                                                       | `requires_action`                    | the run's `turn_finished` |
-| `slash_command_end` / `command_end` with output                                                       | nothing: dropped, logged at debug    |                           |
-| `slash_command_start`, a compaction step (`event_message`, `summary_message`, `/compact`'s lifecycle) | nothing: dropped (see "Compactions") |                           |
-| `retry`, `error_message`, `loop_error`                                                                | nothing: a notice, no state          |                           |
-| `usage_statistics`                                                                                    | nothing: a `usage_update`, no state  |                           |
+| Letta sends while the session is idle                                                                 | Opens                                | Closed by                      |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------ | ------------------------------ |
+| `assistant_message`, `reasoning_message`, tool calls and returns, another controller's `user_message` | `running`                            | the run's `turn_finished`      |
+| `control_request` (an approval)                                                                       | `requires_action`                    | the run's `turn_finished`      |
+| a question's receipt, with the run then ending while its form is open                                 | `running`, then `requires_action`    | the answer's turn, or a cancel |
+| `slash_command_end` / `command_end` with output                                                       | nothing: dropped, logged at debug    |                                |
+| `slash_command_start`, a compaction step (`event_message`, `summary_message`, `/compact`'s lifecycle) | nothing: dropped (see "Compactions") |                                |
+| `retry`, `error_message`, `loop_error`                                                                | nothing: a notice, no state          |                                |
+| `usage_statistics`                                                                                    | nothing: a `usage_update`, no state  |                                |
 
 - **A command result is dropped while the session is idle** (`droppedCommandResult`: `Dropped the result of
   Letta's /… command: the session is idle`). A command is not a turn: Letta ends it with `slash_command_end` and
@@ -441,6 +521,11 @@ Output of no run opens nothing.
   which the client was already told about. It matches a compaction outside a turn, whose `/compact` result this
   is. Inside a turn, or during work Letta started on its own, the result is shown as before. A prompt Letta has
   not acknowledged yet does not count: until then the session is idle and a command result is not the prompt's.
+- **A question in work Letta started on its own** (no turn of the client's) follows the same rule. The run's
+  `turn_finished` would close its `running`, but a form is open, so the result is kept (`session.heldWork`) and
+  the session shows `requires_action`. The answer puts it back to `running` and the answer's turn ends it with
+  `idle`; `session/cancel` or closing the session ends it as `cancelled`. Approvals outside a turn are unchanged:
+  an approval's `requires_action` is still closed only by the run's `turn_finished`.
 - **v1** has no state. The same result outside a prompt was an agent message the client could attribute to
   nothing, and is dropped by the same rule. Output of a run of Letta's own still reaches a v1 client outside a
   prompt.
@@ -586,3 +671,6 @@ Tool calls are presented with the MCP tool's title and its `readOnlyHint`, throu
   in-test Streamable HTTP server; `test/acp-mcp.test.ts` covers the bridge end to end through the ACP server.
 - `test/e2e.test.ts` runs the same stack against a real Letta Code install with its offline deterministic backend
   (opt-in with `LACP_E2E_LETTA`).
+- `test/questions.test.ts` replays the frames of a real question (`test/fixtures/question-frames.json`, through
+  `test/helpers/QuestionFrames.ts`) with a test's own questions filled in; `test/question-frames.test.ts` asserts
+  what the capture itself shows.

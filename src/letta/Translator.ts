@@ -37,6 +37,7 @@ import {
   topLevelKeys,
   type UsageDelta
 } from "./Protocol.ts"
+import * as Questions from "./Questions.ts"
 import * as Tools from "./Tools.ts"
 
 /** Letta stop reasons onto ACP stop reasons; any other is an error. */
@@ -101,6 +102,8 @@ export type TranslatedEvent =
   }
   /** A step of a compaction of the conversation's context (see {@link CompactionStep}). */
   | { readonly _tag: "Compaction"; readonly step: CompactionStep }
+  /** The model posted questions to the user (see `Questions.ts`). Live only: a replayed one asks nothing. */
+  | { readonly _tag: "Question"; readonly receipt: Questions.Receipt }
   | Unrecognized
 
 /**
@@ -437,7 +440,11 @@ export const make = (context: TranslatorContext): Translator => {
     }
     const hasDiff = Arr.some(presented.content, (c) => c._tag === "Diff")
     const content: Array<ToolContent> = [...presented.content]
-    if (!hasDiff || failed) content.push({ _tag: "Content", content: Content.text(clip(output)) })
+    // Posted questions read as the questions, not as the receipt's JSON.
+    const shown = failed
+      ? output
+      : Option.match(Questions.receiptOf(state.name, output), { onNone: () => output, onSome: Questions.summary })
+    if (!hasDiff || failed) content.push({ _tag: "Content", content: Content.text(clip(shown)) })
     events.push({
       _tag: "ToolCall",
       patch: { toolCallId: id, status: failed ? "failed" : "completed", content, rawOutput: output }
@@ -523,7 +530,15 @@ export const make = (context: TranslatorContext): Translator => {
         tool(d.tool_call_id).started = true
         return []
       },
-      tool_return_message: (d) => events(onToolReturn(d)),
+      tool_return_message: (d): ReadonlyArray<TranslatedEvent> => {
+        const name = tools.get(d.tool_call_id)?.name ?? ""
+        const translated = events(onToolReturn(d))
+        if (d.status === "error" || Str.startsWith(d.id, LIVE_OUTPUT_PREFIX)) return translated
+        return Option.match(Questions.receiptOf(name, d.tool_return), {
+          onNone: () => translated,
+          onSome: (receipt) => [...translated, { _tag: "Question", receipt } as const]
+        })
+      },
       slash_command_start: (d) => commandStart(d),
       slash_command_end: (d) => [...commandEnd(d), ...commandOutput(d)],
       command_end: (d) => commandOutput(d),
