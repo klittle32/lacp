@@ -11,5 +11,8 @@ subject, each written on 2026-12-13 with file and line for its claims and a list
 `auth-status.md` is later (2026-12-14, for #22) and differs: it marks each claim as run against Letta Code 0.34.98
 or read in its source.
 
+`child-sessions.md` is later too (2026-12-14, for #17): Letta's background workers against ACP child sessions, each
+claim marked run or read, with a design sketch and a recommendation.
+
 The four above are readings, not test results: each says nothing was run. The one run is the T3 Code smoke test recorded
 in the assessment. They are a snapshot and are not kept up to date.

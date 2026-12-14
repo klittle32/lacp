@@ -491,6 +491,33 @@ installed package (`letta.js` and `dist/types/types/*.d.ts`).
 - **Clients.** T3 Code has no per-call or per-terminal cancel. Zed sends one only for a call or terminal whose
   own `capabilities` advertise it (`0002-evidence/t3.md`, `zed.md`). Zed was not run, and Letta Cloud was not run.
 
+Researched on 2026-12-14 for #17, against Letta Code 0.34.98 on its local backend with a scripted model. Nothing
+changed in lacp: no `subagent_update`, `session_message` or second session id is sent to any client, and the held
+turn is as before. The record, with each claim marked run or read, the design sketch and what was not determined,
+is [`0002-evidence/child-sessions.md`](0002-evidence/child-sessions.md). `test/subagent-frames.test.ts` holds the
+facts over seven captured fixtures (`test/fixtures/subagent-frames/`).
+
+- **Recommendation: no-go as written; go only for a display-only subset** (announce a worker, stream it, report
+  its state; no cancel, no replay), and only once a client that renders it can be run against lacp. The owner
+  decides whether #17 closes.
+- **A worker is a hidden conversation, usually on the parent's own agent.** The `Agent` tool forks by default, so
+  two workers and their parent share one `agent_id`. `update_subagent_state` gives `subagent_id`, `agent_id`,
+  `conversation_id`, `tool_call_id` and the parent's ids. The conversation is left out of `conversation_list`,
+  can be read, opened and prompted, and does not name its parent.
+- **`subagent_stop` is not a per-worker cancel** (the lead from #18). It takes an agent id and stops the worker
+  started last. After it no report is delivered for any worker of that conversation, so the parent model and a
+  held turn wait for nothing. With `conversation` set it answered `stopped` and stopped no worker.
+- **Nothing else stops a worker**: not `abort_message`, not closing the socket. A worker outlives a killed App
+  Server and its result is then lost.
+- **Silent work is told apart by `silent: true`**, which lacp already tests; it also has no `tool_call_id`.
+- **A nested worker never reaches the root's frames**, so only one level could be shown.
+- **Letta Code 0.34.98 does send a worker's final state after the parent's turn ended.** The note in
+  `docs/architecture.md` that it may not was true of 0.34.15. lacp still accepts either.
+- **Clients.** v2 has no capability to test, so the choice is by client name. Zed cancels a child with
+  `session/cancel` under the child's id, only when its `capabilities.cancel` was advertised, and never loads a
+  child's history itself. By `0002-evidence/t3.md`, T3 Code reads `subagent_update` for registry agents on v2 at
+  alpha.3 shapes. Neither was run.
+
 Done on 2026-12-14 for #12 (the tables above describe lacp before it), against Letta Code 0.34.98 on its local
 backend. The design is in `docs/architecture.md` ("Forking a session"); the tests are
 `test/session-fork.test.ts` and the `session/fork` cases of `test/e2e.test.ts`.
