@@ -22,13 +22,13 @@ The last line is a stored message that a history replay (`session/load`, `sessio
 
 ## 2. Record a trace log
 
-At trace level lacp logs every App Server frame it receives (`letta <-`) and every command it sends (`letta ->`), as raw JSON. Run the session you want to capture with both variables set:
+Ordinary trace logging records frame directions and sizes. For a local fixture, explicitly enable raw ACP, Letta and MCP messages with all three settings below. Use a test session with synthetic data.
 
 ```sh
-LACP_LOG_LEVEL=trace LACP_LOG_FILE=~/lacp-trace.log lacp
+LACP_CAPTURE_WIRE=true LACP_LOG_LEVEL=trace LACP_LOG_FILE=~/lacp-trace.log lacp
 ```
 
-In an editor, set the same two variables in the agent's environment (in T3 Code: **Settings → Providers**, the provider's environment). `--log-level trace --log-file ~/lacp-trace.log` does the same. Then do the thing in the editor that produces the frames you are after, and close the session.
+In an editor, set the same three variables in the agent's environment (in T3 Code: **Settings → Providers**, the provider's environment). The CLI flags `--log-level trace --log-file ~/lacp-trace.log` also require `LACP_CAPTURE_WIRE=true` to capture payloads. Then do the thing in the editor that produces the frames you are after, and close the session.
 
 The script reads the log file's format (logfmt, one line per entry). It does not read a copy of stderr.
 

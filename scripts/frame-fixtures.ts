@@ -1,7 +1,7 @@
 /**
  * Turns an lacp trace log into sanitized Letta frames for test fixtures.
  *
- * At trace level lacp logs every App Server frame it receives (`letta <-`) and
+ * With raw wire capture enabled lacp logs every App Server frame it receives (`letta <-`) and
  * every command it sends (`letta ->`). Those lines hold prompts, tool input
  * and output, file paths and sometimes credentials. {@link captureFrames}
  * reads them back and keeps only what a fixture needs: the structure, the
@@ -13,7 +13,7 @@
  * like an identifier. Anything else, including a field Letta adds tomorrow,
  * becomes a placeholder.
  */
-import { Array as Arr, Option, pipe, Predicate, Record as Rec, Schema, String as Str } from "effect"
+import { Array as Arr, Filter, Option, pipe, Predicate, Record as Rec, Schema, Stream, String as Str } from "effect"
 
 /** One frame from a trace log: `received` from Letta (`letta <-`) or `sent` to it (`letta ->`). */
 export interface CapturedFrame {
@@ -227,6 +227,15 @@ export const parseTraceLine = (line: string): Option.Option<CapturedFrame> => {
     Option.map((frame): CapturedFrame => ({ direction: match[1] === "<-" ? "received" : "sent", frame }))
   )
 }
+
+/** Sanitize each message before reading the next batch of trace lines. */
+export const sanitizedFrames = <E, R>(bytes: Stream.Stream<Uint8Array, E, R>) =>
+  bytes.pipe(
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.filterMap(Filter.fromPredicateOption(parseTraceLine)),
+    Stream.map(({ direction, frame }): CapturedFrame => ({ direction, frame: sanitizeFrame(frame) }))
+  )
 
 /** Every frame in a trace log, in order and sanitized. */
 export const captureFrames = (log: string): ReadonlyArray<CapturedFrame> =>

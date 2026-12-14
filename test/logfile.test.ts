@@ -1,8 +1,20 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, FileSystem, Layer, Logger, Option, Path, pipe, String as Str } from "effect"
+import {
+  ConfigProvider,
+  Effect,
+  FileSystem,
+  Layer,
+  Logger,
+  Option,
+  Path,
+  pipe,
+  References,
+  String as Str
+} from "effect"
 import { Host } from "../src/Host.ts"
 import * as LogFile from "../src/LogFile.ts"
+import * as WireTrace from "../src/WireTrace.ts"
 
 /** Logs one line with the log file layer for `file`, then closes it (which flushes the file). */
 const logWith = (file: string, home: string) =>
@@ -20,6 +32,28 @@ const logWith = (file: string, home: string) =>
   )
 
 describe("log file", () => {
+  it.effect("trace payloads require a second explicit opt-in and malformed config fails closed", () =>
+    Effect.gen(function*() {
+      for (const flag of [undefined, "false", "invalid", "true"]) {
+        const lines: Array<string> = []
+        const logger = Logger.layer([Logger.map(Logger.formatLogFmt, (line) => void lines.push(line))])
+        yield* Effect.gen(function*() {
+          const trace = yield* WireTrace.make
+          for (const direction of ["acp <-", "acp ->", "letta <-", "letta ->", "mcp:test <-"]) {
+            yield* trace(direction, "synthetic-canary")
+          }
+        }).pipe(
+          Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(
+            flag === undefined ? {} : { LACP_CAPTURE_WIRE: flag }
+          ))),
+          Effect.provideService(References.MinimumLogLevel, "Trace"),
+          Effect.provide(logger)
+        )
+        assert.lengthOf(lines, 5)
+        for (const line of lines) assert.strictEqual(Str.includes(line, "synthetic-canary"), flag === "true")
+      }
+    }))
+
   it.live("appends the log to the file, next to the existing loggers", () =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem

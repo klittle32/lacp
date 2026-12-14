@@ -5,12 +5,13 @@
  */
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Array as Arr, Effect, FileSystem, Option, Path, pipe, Schema, String as Str } from "effect"
+import { Array as Arr, Effect, FileSystem, Option, Path, pipe, Schema, Stream, String as Str } from "effect"
 import {
   type CapturedFrame,
   captureFrames,
   parseTraceLine,
   PATH,
+  sanitizedFrames,
   sanitizeFrame,
   SECRET,
   TEXT
@@ -55,6 +56,14 @@ const PRIVATE = [
 ]
 
 describe("frame fixtures", () => {
+  it.effect("streaming capture handles split UTF-8 characters and lines", () =>
+    Effect.gen(function*() {
+      const { frames, log } = yield* capturedLog
+      const bytes = new TextEncoder().encode(`ignored ☃\n${log}`)
+      const chunks = Stream.fromIterable(bytes).pipe(Stream.map((byte) => Uint8Array.of(byte)))
+      assert.deepStrictEqual(yield* Stream.runCollect(sanitizedFrames(chunks)), frames)
+    }))
+
   it.effect("reads the frames of a trace log in order and skips every other line", () =>
     Effect.gen(function*() {
       const { frames, log } = yield* capturedLog
