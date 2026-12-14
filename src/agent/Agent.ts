@@ -63,7 +63,9 @@ import {
   completeTurn,
   consume,
   type Deps,
+  HISTORY_ROW,
   logTurn,
+  noteUnrecognized,
   onTurnFinished,
   openCompaction,
   setForeground,
@@ -102,11 +104,29 @@ const NOTHING_TO_REPLAY: ReplayResult = { complete: true }
 
 /** What a client is told, after the end of a replay, when the replay stopped at {@link REPLAY_PAGE_CAP}. */
 const REPLAY_GAP = {
+  severity: "warning",
   title: "Older messages are not shown",
   description: `This conversation is longer than its replay: only its latest ${
     REPLAY_PAGE_CAP * History.PAGE_SIZE
   } messages were sent.`
-}
+} as const
+
+/**
+ * What a client is told when the whole history Letta returns begins at a
+ * compaction's summary: Letta's local backend returns only what is still in
+ * the agent's context, so the messages before are not there to replay. A
+ * history that holds its summaries among the messages (Letta Cloud) is
+ * complete, and nothing is said of it.
+ */
+const REPLAY_SUMMARIZED = {
+  severity: "info",
+  title: "Earlier messages are not shown",
+  description: "Letta Code summarized the earlier messages of this conversation to make room in its context, " +
+    "and its history begins at that summary."
+} as const
+
+/** What a replay is known to have left out. */
+type ReplayGap = typeof REPLAY_GAP | typeof REPLAY_SUMMARIZED
 
 /** The chunk events that rebuild a message from its beginning, and what each rebuilds. */
 const CHUNK_KIND = { UserMessageChunk: "user", AgentMessageChunk: "agent", AgentThoughtChunk: "thought" } as const
@@ -419,8 +439,8 @@ export class Agent extends Context.Service<Agent, {
        * it, what the replay is known to have left out. The caller holds the
        * session's gate, so nothing live comes between the history and this.
        */
-      const endReplay = (session: Session, result: ReplayResult) =>
-        client.emit(session.id, { _tag: "ReplayComplete", ...(result.complete ? {} : { gap: REPLAY_GAP }) }).pipe(
+      const endReplay = (session: Session, result: ReplayResult, gap: Option.Option<ReplayGap> = Option.none()) =>
+        client.emit(session.id, { _tag: "ReplayComplete", gap: Option.getOrUndefined(gap) }).pipe(
           Effect.as(result)
         )
 
@@ -433,6 +453,13 @@ export class Agent extends Context.Service<Agent, {
        * {@link REPLAY_PAGE_CAP} pages, each message emptied before its chunks
        * (see {@link emptyingFirst}), then the end of the replay, and whether
        * that was all of the conversation.
+       *
+       * A stored summary row is replayed as the compaction it records, at its
+       * place among the messages. That is history like the rest: it is sent
+       * here, under the gate, not by `Frames.onCompaction`, whose rule (a
+       * compaction only inside a turn) is for live ones, and it leaves the
+       * session's compaction in progress alone. A row lacp does not know is
+       * logged like an unrecognized live delta.
        *
        * The replay holds the session's gate to the client from before it asks
        * Letta until the marker is out, so the session's live events,
@@ -459,9 +486,29 @@ export class Agent extends Context.Service<Agent, {
           const emptied = emptyingFirst()
           const send = (events: ReadonlyArray<SessionEvent>) =>
             Effect.forEach(Arr.flatMap(events, emptied), (event) => client.emit(session.id, event), { discard: true })
-          for (const row of Arr.reverse(Arr.take(pages, REPLAY_PAGE_CAP).flat())) yield* send(history.history(row))
+          const rows = Arr.reverse(Arr.take(pages, REPLAY_PAGE_CAP).flat())
+          // Told apart by the rows, not the backend: only a history that is all there can begin at a summary.
+          const summarized = complete && Option.exists(Arr.head(rows), Translator.isSummaryRow)
+          if (summarized) yield* send([{ _tag: "ReplayBeginsSummarized", ...REPLAY_SUMMARIZED }])
+          for (const row of rows) {
+            const events = history.history(row)
+            const dropped = events.length === 0 ? Translator.unrecognizedRow(row) : Option.none()
+            if (Option.isSome(dropped)) {
+              yield* noteUnrecognized(session, HISTORY_ROW, {
+                type: dropped.value.messageType,
+                known: dropped.value.known,
+                keys: dropped.value.keys
+              })
+            }
+            yield* send(events)
+          }
           yield* send(history.finishTurn("end_turn"))
-          return yield* endReplay(session, { complete })
+          const gap: Option.Option<ReplayGap> = !complete
+            ? Option.some(REPLAY_GAP)
+            : summarized
+            ? Option.some(REPLAY_SUMMARIZED)
+            : Option.none()
+          return yield* endReplay(session, { complete }, gap)
         }))
 
       /**

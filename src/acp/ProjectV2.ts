@@ -123,7 +123,7 @@ const RESET = { user: "user_message", agent: "agent_message", thought: "agent_th
  */
 const gapNotice = (gap: ReplayGap): Notice => ({
   _tag: "Notice",
-  severity: "warning",
+  severity: gap.severity,
   title: gap.title,
   description: gap.description
 })
@@ -145,6 +145,8 @@ export const project = SessionEvent.match({
     { sessionUpdate: "replay_complete" },
     ...(e.gap === undefined ? [] : [notice(gapNotice(e.gap))])
   ],
+  // v2 says it with the replayed compaction and, after the marker, the gap's notice.
+  ReplayBeginsSummarized: (): Updates => [],
   ToolCall: (e): Updates => [{ sessionUpdate: "tool_call_update", ...toolCall(e.patch) }],
   State: (e): Updates =>
     e.state === "idle"

@@ -652,78 +652,122 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
   // `compaction` event and the `summary_message` arrive together, once the summary exists, and
   // `/compact` is a command with a start and an end. The frames are in fixtures/compaction-frames.json.
   it.live(
-    "ACP v2: Letta's compactions are compaction updates inside their turns",
+    "ACP v2: Letta's compactions are compaction updates inside their turns, and in the replay of a later resume",
     () =>
       Effect.gen(function*() {
         const lmStudioUrl = yield* serveScriptedModel(scriptedModel)
         const host = yield* makeHost({ _tag: "Model", lmStudioUrl })
         // A window a few long prompts fill: Letta Code compacts before the model request that would overflow it.
         setContextWindow(letta, host.env, host.cwd, yield* Effect.fromNullishOr(host.agent), 40_000)
-        const client = yield* serveOn(host)
-        yield* client.request("initialize", initializeHybrid)
-        const sessionId = (yield* client.request("session/new", { cwd: host.cwd })).result.sessionId as string
-
-        /** Sends a prompt and returns its turn: the updates from its echo on, and those up to its `idle`. */
-        const turn = (text: string) =>
-          Effect.gen(function*() {
-            const receipt = yield* client.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] })
-            const messageId = receipt.result.messageId as string
-            yield* client.update((u) => u.sessionUpdate === "user_message" && u.messageId === messageId)
-            const from = pipe(
-              yield* client.updates,
-              Arr.findFirstIndex((u) => u.messageId === messageId),
-              Option.getOrElse(() => 0)
-            )
-            yield* client.update(isIdle, from)
-            yield* client.dispatched
-            const updates = (yield* client.updates).slice(from)
-            return {
-              all: updates,
-              inTurn: Arr.take(updates, Option.getOrThrow(Arr.findFirstIndex(updates, isIdle)) + 1)
-            }
-          })
-        const isIdle = (u: any) => u.sessionUpdate === "state_update" && u.state === "idle"
         const compactions = (updates: ReadonlyArray<any>) =>
           Arr.filter(updates, (u) => u.sessionUpdate === "compaction_update")
+        const live = yield* Effect.gen(function*() {
+          const client = yield* serveOn(host)
+          yield* client.request("initialize", initializeHybrid)
+          const sessionId = (yield* client.request("session/new", { cwd: host.cwd })).result.sessionId as string
 
-        // About 4,000 tokens a prompt.
-        const long = `Remember this. ${Arr.join(Arr.makeBy(2000, (i) => `item-${i}`), " ")}`
-        const turns: Array<Effect.Success<ReturnType<typeof turn>>> = []
-        while (turns.length < 12 && !Arr.some(turns, (t) => compactions(t.all).length > 0)) {
-          turns.push(yield* turn(long))
-        }
-        const automatic = Option.getOrThrow(Arr.findFirst(turns, (t) => compactions(t.all).length > 0))
+          /** Sends a prompt and returns its turn: the updates from its echo on, and those up to its `idle`. */
+          const turn = (text: string) =>
+            Effect.gen(function*() {
+              const receipt = yield* client.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] })
+              const messageId = receipt.result.messageId as string
+              yield* client.update((u) => u.sessionUpdate === "user_message" && u.messageId === messageId)
+              const from = pipe(
+                yield* client.updates,
+                Arr.findFirstIndex((u) => u.messageId === messageId),
+                Option.getOrElse(() => 0)
+              )
+              yield* client.update(isIdle, from)
+              yield* client.dispatched
+              const updates = (yield* client.updates).slice(from)
+              return {
+                all: updates,
+                inTurn: Arr.take(updates, Option.getOrThrow(Arr.findFirstIndex(updates, isIdle)) + 1)
+              }
+            })
+          const isIdle = (u: any) => u.sessionUpdate === "state_update" && u.state === "idle"
 
-        // Opened and completed under one id, with Letta's summary, before the turn's idle.
-        const [opened, completed, ...more] = compactions(automatic.inTurn)
-        assert.deepStrictEqual(compactions(automatic.all), compactions(automatic.inTurn))
-        assert.deepStrictEqual(more, [])
-        assert.deepStrictEqual(opened, {
-          sessionUpdate: "compaction_update",
-          compactionId: opened.compactionId,
-          status: "in_progress"
-        })
-        assert.strictEqual(completed.compactionId, opened.compactionId)
-        assert.strictEqual(completed.status, "completed")
-        assert.strictEqual(completed.summary.length, 1)
-        assert.isAbove(completed.summary[0].text.length, 0)
-        // The model still answered in that turn, and its usage is the request's, of the 40,000 window.
-        assert.isTrue(Arr.some(automatic.inTurn, (u) => u.sessionUpdate === "agent_message_chunk"))
-        for (const usage of Arr.filter(automatic.inTurn, (u) => u.sessionUpdate === "usage_update")) {
-          assert.strictEqual(usage.size, 40_000)
-        }
+          // About 4,000 tokens a prompt.
+          const long = `Remember this. ${Arr.join(Arr.makeBy(2000, (i) => `item-${i}`), " ")}`
+          const turns: Array<Effect.Success<ReturnType<typeof turn>>> = []
+          while (turns.length < 12 && !Arr.some(turns, (t) => compactions(t.all).length > 0)) {
+            turns.push(yield* turn(long))
+          }
+          const automatic = Option.getOrThrow(Arr.findFirst(turns, (t) => compactions(t.all).length > 0))
 
-        // A manual `/compact`: in progress while the command runs, completed with its answer.
-        const manual = yield* turn("/compact")
-        const [started, ended, ...others] = compactions(manual.inTurn)
+          // Opened and completed under one id, with Letta's summary, before the turn's idle.
+          const [opened, completed, ...more] = compactions(automatic.inTurn)
+          assert.deepStrictEqual(compactions(automatic.all), compactions(automatic.inTurn))
+          assert.deepStrictEqual(more, [])
+          assert.deepStrictEqual(opened, {
+            sessionUpdate: "compaction_update",
+            compactionId: opened.compactionId,
+            status: "in_progress"
+          })
+          assert.strictEqual(completed.compactionId, opened.compactionId)
+          assert.strictEqual(completed.status, "completed")
+          assert.strictEqual(completed.summary.length, 1)
+          assert.isAbove(completed.summary[0].text.length, 0)
+          // The model still answered in that turn, and its usage is the request's, of the 40,000 window.
+          assert.isTrue(Arr.some(automatic.inTurn, (u) => u.sessionUpdate === "agent_message_chunk"))
+          for (const usage of Arr.filter(automatic.inTurn, (u) => u.sessionUpdate === "usage_update")) {
+            assert.strictEqual(usage.size, 40_000)
+          }
+
+          // A manual `/compact`: in progress while the command runs, completed with its answer.
+          const manual = yield* turn("/compact")
+          const [started, ended, ...others] = compactions(manual.inTurn)
+          assert.deepStrictEqual(others, [])
+          assert.deepStrictEqual([started.status, ended.status], ["in_progress", "completed"])
+          assert.strictEqual(ended.compactionId, started.compactionId)
+          assert.notStrictEqual(started.compactionId, opened.compactionId)
+          // The command's answer ("Compaction completed. …") stays the agent's message, and is not a summary.
+          assert.isUndefined(ended.summary)
+          const answer = Option.getOrThrow(
+            Arr.findFirst(manual.inTurn, (u) => u.sessionUpdate === "agent_message_chunk")
+          )
+          assert.include(answer.content.text, "Compaction completed")
+          return { sessionId, ids: [opened.compactionId as string, started.compactionId as string] }
+        }).pipe(Effect.scoped)
+
+        // A new lacp and a new App Server on the same home. The local backend's history is what is still
+        // in context: the summary row of the latest compaction (the `/compact`), then the kept messages.
+        const client = yield* serveOn(host)
+        yield* client.request("initialize", initializeHybrid)
+        const replayed = (from: number) =>
+          client.updates.pipe(Effect.map((all) =>
+            Arr.filter(
+              all.slice(from),
+              (u) => u.sessionUpdate !== "available_commands_update" && u.sessionUpdate !== "config_option_update"
+            )
+          ))
+        const resume = { sessionId: live.sessionId, cwd: host.cwd, replayFrom: { type: "start" } }
+        assert.isUndefined((yield* client.request("session/resume", resume)).error)
+        const first = yield* replayed(0)
+        const marker = Option.getOrThrow(Arr.findFirstIndex(first, (u) => u.sessionUpdate === "replay_complete"))
+        // The stored compaction is the replay's first update: completed, with the stored summary, and not
+        // a turn (the only state is the snapshot, idle).
+        const [stored, ...others] = compactions(first)
         assert.deepStrictEqual(others, [])
-        assert.deepStrictEqual([started.status, ended.status], ["in_progress", "completed"])
-        assert.strictEqual(ended.compactionId, started.compactionId)
-        assert.notStrictEqual(started.compactionId, opened.compactionId)
-        // The command's answer ("Compaction completed. …") stays the agent's message, and is not a summary.
-        assert.isUndefined(ended.summary)
-        const answer = Option.getOrThrow(Arr.findFirst(manual.inTurn, (u) => u.sessionUpdate === "agent_message_chunk"))
-        assert.include(answer.content.text, "Compaction completed")
+        assert.strictEqual(first[0], stored)
+        assert.strictEqual(stored.status, "completed")
+        assert.match(stored.compactionId, /^compaction-./)
+        assert.isAbove(stored.summary[0].text.length, 0)
+        assert.deepStrictEqual(
+          Arr.filter(first, (u) => u.sessionUpdate === "state_update"),
+          [{ sessionUpdate: "state_update", state: "idle" }]
+        )
+        // Letta links the stored row to nothing it sent live: the replayed id is neither live id.
+        assert.notInclude(live.ids, stored.compactionId)
+        // The kept messages follow, then the marker, then (to T3 Code, as a finished tool call) the notice.
+        assert.isTrue(Arr.some(first.slice(1, marker), (u) => u.sessionUpdate === "agent_message_chunk"))
+        assert.strictEqual(first[marker + 1].sessionUpdate, "tool_call_update")
+        assert.strictEqual(first[marker + 1].title, "Earlier messages are not shown")
+
+        // Replayed again, into the open session, it is the same compaction.
+        const from = (yield* client.updates).length
+        assert.isUndefined((yield* client.request("session/resume", resume)).error)
+        assert.deepStrictEqual(compactions(yield* replayed(from)), [stored])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     300_000
   )

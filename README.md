@@ -193,6 +193,15 @@ ACP client ──stdio, JSON-RPC (ACP v1 or v2)──▶ lacp ──WebSocket─
   completed with Letta's summary, or failed. T3 Code marks it in the thread ("Context compacted"), and Zed
   shows a compaction in the thread. `/compact` still answers with Letta's text. ACP v1 has no such update, so
   v1 clients see the turn as before. A compaction that happens while no turn is running is not reported.
+- A resumed or loaded session replays the compactions Letta stored in the conversation's history: ACP v2 clients
+  get each as a completed `compaction_update` with its summary, at its place among the messages. On Letta Code's
+  local backend the history is only what is still in the agent's context, so it begins at the latest compaction:
+  the client gets that compaction first, then the kept messages (the first can be an answer whose prompt is gone),
+  and a notice that earlier messages are not shown. Letta Cloud keeps the whole history, so nothing is missing
+  there and each compaction sits where it happened. ACP v1 clients that advertise `session.notices` get the
+  notice; v1 has no compaction update. A compaction seen live and then replayed appears under two ids: Letta
+  gives lacp nothing that links them. T3 Code keeps its own copy of a thread and shows nothing new for a
+  replayed compaction.
 - Background subagents, such as a Codex worker started with the Agent tool, report back in a follow-up turn that
   Letta runs on its own. Clients like T3 Code only show turns they started, so `lacp` keeps a turn open until the
   background subagents it started have reported back, and their report appears in it. Meanwhile the client shows
@@ -256,7 +265,8 @@ A smoke test runs this checkout in a real T3 Code. It installs a T3 Code release
 and drives T3's web UI in your Chrome. It checks that a background subagent's report appears and the turn ends on
 its own, that Stop ends a turn waiting for one, that a stopped thread resumes with its history replayed (each
 prompt shown once, no unsupported row), that Letta's retries show as readable rows, that a compaction shows in the
-turn it happened in (no unsupported row, no run of T3's own), and that only the
+turn it happened in (no unsupported row, no run of T3's own), that the compacted thread resumes with its stored
+compaction replayed (no run of T3's own, no unsupported row, each prompt shown once), and that only the
 threads it prompted (not T3's provider checks) created Letta conversations. Screenshots, `lacp.log` and T3's
 output go to the directory it prints (macOS and Linux):
 

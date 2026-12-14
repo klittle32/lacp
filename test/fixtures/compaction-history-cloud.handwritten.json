@@ -1,0 +1,156 @@
+{
+  "comment": "HAND-WRITTEN, not captured. The shape of a Letta Cloud history as issue #32 describes it (Letta Code 0.34.98, read on 2026-12-13): the whole history is returned, summary rows sit inline at their place in time, ids are message-<uuid>, user rows carry an otid, and compaction_stats have trigger post_step_context_check and no summary_source. Every id, date and text here is made up. Newest first, as conversation_messages_list returns a page.",
+  "success": true,
+  "messages": [
+    {
+      "id": "message-00000000-0000-4000-8000-000000000010",
+      "date": "2026-11-03T10:10:00.000Z",
+      "agent_id": "agent-00000000-0000-4000-8000-000000000001",
+      "conversation_id": "conv-00000000-0000-4000-8000-000000000002",
+      "message_type": "assistant_message",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "Answer 4"
+        }
+      ]
+    },
+    {
+      "id": "message-00000000-0000-4000-8000-000000000009",
+      "date": "2026-11-03T10:09:00.000Z",
+      "agent_id": "agent-00000000-0000-4000-8000-000000000001",
+      "conversation_id": "conv-00000000-0000-4000-8000-000000000002",
+      "message_type": "user_message",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Prompt 4"
+        }
+      ],
+      "otid": "00000000-0000-4000-9000-000000000004"
+    },
+    {
+      "id": "message-00000000-0000-4000-8000-000000000008",
+      "date": "2026-11-03T10:08:00.000Z",
+      "agent_id": "agent-00000000-0000-4000-8000-000000000001",
+      "conversation_id": "conv-00000000-0000-4000-8000-000000000002",
+      "message_type": "summary_message",
+      "summary": "Summary 2",
+      "compaction_stats": {
+        "trigger": "post_step_context_check",
+        "context_tokens_before": 180377,
+        "context_tokens_after": 58102,
+        "context_window": 200000,
+        "messages_count_before": 80,
+        "messages_count_after": 12
+      }
+    },
+    {
+      "id": "message-00000000-0000-4000-8000-000000000007",
+      "date": "2026-11-02T10:07:00.000Z",
+      "agent_id": "agent-00000000-0000-4000-8000-000000000001",
+      "conversation_id": "conv-00000000-0000-4000-8000-000000000002",
+      "message_type": "assistant_message",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "Answer 3"
+        }
+      ]
+    },
+    {
+      "id": "message-00000000-0000-4000-8000-000000000006",
+      "date": "2026-11-02T10:06:00.000Z",
+      "agent_id": "agent-00000000-0000-4000-8000-000000000001",
+      "conversation_id": "conv-00000000-0000-4000-8000-000000000002",
+      "message_type": "user_message",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Prompt 3"
+        }
+      ],
+      "otid": "00000000-0000-4000-9000-000000000003"
+    },
+    {
+      "id": "message-00000000-0000-4000-8000-000000000005",
+      "date": "2026-11-02T10:05:00.000Z",
+      "agent_id": "agent-00000000-0000-4000-8000-000000000001",
+      "conversation_id": "conv-00000000-0000-4000-8000-000000000002",
+      "message_type": "summary_message",
+      "summary": "Summary 1",
+      "compaction_stats": {
+        "trigger": "post_step_context_check",
+        "context_tokens_before": 181234,
+        "context_tokens_after": 60211,
+        "context_window": 200000,
+        "messages_count_before": 40,
+        "messages_count_after": 12
+      }
+    },
+    {
+      "id": "message-00000000-0000-4000-8000-000000000004",
+      "date": "2026-11-02T10:04:00.000Z",
+      "agent_id": "agent-00000000-0000-4000-8000-000000000001",
+      "conversation_id": "conv-00000000-0000-4000-8000-000000000002",
+      "message_type": "assistant_message",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "Answer 2"
+        }
+      ]
+    },
+    {
+      "id": "message-00000000-0000-4000-8000-000000000003",
+      "date": "2026-11-01T10:03:00.000Z",
+      "agent_id": "agent-00000000-0000-4000-8000-000000000001",
+      "conversation_id": "conv-00000000-0000-4000-8000-000000000002",
+      "message_type": "user_message",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Prompt 2"
+        }
+      ],
+      "otid": "00000000-0000-4000-9000-000000000002"
+    },
+    {
+      "id": "message-00000000-0000-4000-8000-000000000002",
+      "date": "2026-11-01T10:02:00.000Z",
+      "agent_id": "agent-00000000-0000-4000-8000-000000000001",
+      "conversation_id": "conv-00000000-0000-4000-8000-000000000002",
+      "message_type": "assistant_message",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "Answer 1"
+        }
+      ]
+    },
+    {
+      "id": "message-00000000-0000-4000-8000-000000000001",
+      "date": "2026-11-01T10:01:00.000Z",
+      "agent_id": "agent-00000000-0000-4000-8000-000000000001",
+      "conversation_id": "conv-00000000-0000-4000-8000-000000000002",
+      "message_type": "user_message",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Prompt 1"
+        }
+      ],
+      "otid": "00000000-0000-4000-9000-000000000001"
+    }
+  ],
+  "has_more": false,
+  "next_before": null
+}

@@ -118,7 +118,10 @@ export interface Session {
   readonly ownMessages: Set<string>
   /** Runs of turns lacp ended itself; their late frames are ignored (a cancellation's fibers). */
   readonly abandonedRuns: Set<string>
-  /** The unrecognized Letta frame and delta types already logged, so each is logged once (frame fiber). */
+  /**
+   * The unrecognized Letta frame, delta and history row types already logged,
+   * so each is logged once (frame fiber; a replay's request fiber for rows).
+   */
   readonly unrecognized: Set<string>
   /**
    * Background subagents that will report back (not silent): running in

@@ -49,7 +49,10 @@ describe("ACP v1 projection", () => {
     for (const notices of [false, true]) {
       const v1 = ProjectV1.makeProjector({ notices })
       assert.deepStrictEqual(v1.project("s", { _tag: "MessageReset", kind: "agent", messageId: "m" }), [])
-      assert.deepStrictEqual(v1.project("s", { _tag: "ReplayComplete", gap: { title: "Cut" } }), [])
+      assert.deepStrictEqual(
+        v1.project("s", { _tag: "ReplayComplete", gap: { severity: "warning", title: "Cut" } }),
+        []
+      )
     }
     assert.deepStrictEqual(p.project("s", { _tag: "Notice", severity: "info", title: "x" }), [])
     const withNotices = ProjectV1.makeProjector({ notices: true })
@@ -102,14 +105,24 @@ describe("ACP v2 projection", () => {
   })
 
   it("ends a replay with the marker, and reports a known gap after it as the client shows notices", () => {
-    const gap = { title: "Older messages are not shown", description: "Only the latest were sent." }
+    const gap = {
+      severity: "warning",
+      title: "Older messages are not shown",
+      description: "Only the latest were sent."
+    } as const
     const features = { echoPrompts: true, noticeIdPrefix: "notice-abc", everyModelOptions: false }
     const presents = ProjectV2.makeProjector({ ...features, notices: true })
     expect(presents.project({ _tag: "ReplayComplete" })).toEqual([{ sessionUpdate: "replay_complete" }])
     expect(presents.project({ _tag: "ReplayComplete", gap })).toEqual([
       { sessionUpdate: "replay_complete" },
-      { sessionUpdate: "notice", severity: "warning", ...gap }
+      { sessionUpdate: "notice", ...gap }
     ])
+    // A gap that is no cause for alarm keeps its severity.
+    expect(presents.project({ _tag: "ReplayComplete", gap: { ...gap, severity: "info" } })[1]).toEqual({
+      sessionUpdate: "notice",
+      ...gap,
+      severity: "info"
+    })
     const t3 = ProjectV2.makeProjector({ ...features, notices: false })
     expect(t3.project({ _tag: "ReplayComplete" })).toEqual([{ sessionUpdate: "replay_complete" }])
     expect(t3.project({ _tag: "ReplayComplete", gap })).toEqual([
@@ -122,6 +135,23 @@ describe("ACP v2 projection", () => {
         status: "completed",
         content: [{ type: "content", content: { type: "text", text: gap.description } }]
       }
+    ])
+  })
+
+  it("says that a replay begins at a compaction on v1 only, where the client presents notices", () => {
+    const begins = {
+      _tag: "ReplayBeginsSummarized",
+      title: "Earlier messages are not shown",
+      description: "Why."
+    } as const
+    // v2 has the replayed compaction and the gap after the marker for it.
+    const features = { echoPrompts: true, noticeIdPrefix: "notice-abc", everyModelOptions: false }
+    for (const notices of [false, true]) {
+      expect(ProjectV2.makeProjector({ ...features, notices }).project(begins)).toEqual([])
+    }
+    expect(ProjectV1.makeProjector({ notices: false }).project("s", begins)).toEqual([])
+    expect(ProjectV1.makeProjector({ notices: true }).project("s", begins)).toEqual([
+      { sessionUpdate: "notice", severity: "info", title: "Earlier messages are not shown", description: "Why." }
     ])
   })
 

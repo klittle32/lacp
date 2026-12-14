@@ -128,7 +128,21 @@ export const SessionEvent = Schema.TaggedUnion({
    * and what follows is live. `gap` says what the replay is known to have
    * left out; the client is told right after the marker.
    */
-  ReplayComplete: { gap: opt(Schema.Struct({ title: Schema.String, description: opt(Schema.String) })) },
+  ReplayComplete: {
+    gap: opt(Schema.Struct({
+      severity: Schema.Literals(["info", "warning"]),
+      title: Schema.String,
+      description: opt(Schema.String)
+    }))
+  },
+  /**
+   * The replay that follows begins where the conversation was compacted: the
+   * messages before it were summarized and are not replayed. It is for a
+   * protocol version that has no compaction update and no end-of-replay
+   * marker to say so; the others are told by the replayed `Compaction` and
+   * by `ReplayComplete.gap`.
+   */
+  ReplayBeginsSummarized: { title: Schema.String, description: opt(Schema.String) },
   ToolCall: { patch: ToolCallPatch },
   Plan: { planId: Schema.String, entries: Schema.Array(PlanEntry) },
   /** Foreground state. `idle` ends a turn (or agent-initiated work). */
@@ -151,9 +165,12 @@ export const SessionEvent = Schema.TaggedUnion({
   Usage: { used: Schema.Int, size: Schema.Int },
   /**
    * A compaction of the conversation's context, upserted by id: the agent
-   * summarized older messages to make room. It is only reported inside a
-   * turn, every reported one reaches a final status before the turn's
-   * `idle`, and an id is never used again. `summary` is the whole summary.
+   * summarized older messages to make room. `summary` is the whole summary.
+   *
+   * A live one is only reported inside a turn, reaches a final status before
+   * the turn's `idle`, and has an id that is never used again. A replayed one
+   * is a stored compaction, at its place in the history: one event,
+   * `completed`, under an id that is the same in every replay.
    */
   Compaction: {
     compactionId: Schema.String,

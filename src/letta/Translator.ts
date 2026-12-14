@@ -30,6 +30,7 @@ import {
   type ControlRequest,
   Delta,
   DELTA_MESSAGE_TYPES,
+  SummaryDelta,
   TextPart,
   type ToolCallDelta,
   type ToolReturnDelta,
@@ -70,7 +71,12 @@ export interface TranslatorContext {
 export interface Translator {
   /** Translates one live `stream_delta.delta`. User-message echoes are returned with their `otid`. */
   readonly delta: (delta: unknown) => ReadonlyArray<TranslatedEvent>
-  /** Translates one history row from `conversation_messages_list`. */
+  /**
+   * Translates one history row from `conversation_messages_list`. A stored
+   * summary row is the compaction it records, completed (see
+   * {@link replayedCompactionId}). A row that gives nothing may be one lacp
+   * does not know: {@link unrecognizedRow} tells.
+   */
   readonly history: (message: unknown) => ReadonlyArray<SessionEvent>
   /** Builds the ACP permission request for a Letta `can_use_tool` control request. */
   readonly permission: (request: ControlRequest["request"]) => {
@@ -95,17 +101,19 @@ export type TranslatedEvent =
   }
   /** A step of a compaction of the conversation's context (see {@link CompactionStep}). */
   | { readonly _tag: "Compaction"; readonly step: CompactionStep }
-  /**
-   * A delta that was dropped: its `message_type` is one lacp does not know, or
-   * (`known`) one it knows whose payload did not decode. Only the type and the
-   * top-level key names are reported, never a value.
-   */
-  | {
-    readonly _tag: "Unrecognized"
-    readonly messageType: Option.Option<string>
-    readonly known: boolean
-    readonly keys: ReadonlyArray<string>
-  }
+  | Unrecognized
+
+/**
+ * A delta or history row that was dropped: its `message_type` is one lacp does
+ * not know, or (`known`) one it knows whose payload did not decode. Only the
+ * type and the top-level key names are reported, never a value.
+ */
+export interface Unrecognized {
+  readonly _tag: "Unrecognized"
+  readonly messageType: Option.Option<string>
+  readonly known: boolean
+  readonly keys: ReadonlyArray<string>
+}
 
 /**
  * What Letta said about a compaction. The translator only names the step:
@@ -151,6 +159,7 @@ const PLAN_ID = "plan"
 
 const decodeDelta = Schema.decodeUnknownOption(Delta)
 const decodeMessageType = Schema.decodeUnknownOption(Schema.Struct({ message_type: Schema.String }))
+const decodeSummaryMessage = Schema.decodeUnknownOption(SummaryDelta)
 const decodeArguments = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
 const isTextPart = Schema.is(TextPart)
 
@@ -207,7 +216,7 @@ const nonEmpty = (text: string | null | undefined): Option.Option<string> =>
 const clip = (text: string) => (text.length > MAX_OUTPUT ? `${Str.slice(text, 0, MAX_OUTPUT)}\n… (truncated)` : text)
 
 /** Reports a delta that did not decode, by its type and key names alone. */
-const unrecognized = (delta: unknown): TranslatedEvent => {
+const unrecognized = (delta: unknown): Unrecognized => {
   const messageType = Option.map(decodeMessageType(delta), (d) => d.message_type)
   return {
     _tag: "Unrecognized",
@@ -216,6 +225,35 @@ const unrecognized = (delta: unknown): TranslatedEvent => {
     keys: topLevelKeys(delta)
   }
 }
+
+/**
+ * The id of a compaction replayed from history, from the id of its stored
+ * summary row. The same row gives the same id in every replay, so a client
+ * that is sent the history twice, or resumes again later, upserts one
+ * compaction. Row ids are unique within a conversation, as ACP asks of a
+ * `compactionId`.
+ *
+ * It is not the id the compaction had live (`Frames.ts` makes that one up):
+ * Letta gives the live deltas and the stored row nothing in common, so a
+ * client that saw a compaction live and is then sent the history holds it
+ * under two ids.
+ */
+export const replayedCompactionId = (rowId: string) => `compaction-${rowId}`
+
+/** Whether a history row is the stored summary of a compaction, with the id a replay needs of it. */
+export const isSummaryRow = (row: unknown): boolean =>
+  Option.exists(decodeSummaryMessage(row), (summary) => Option.isSome(nonEmpty(summary.id)))
+
+/**
+ * What to log of a history row that {@link Translator.history} dropped
+ * because lacp does not know its `message_type` or could not decode it (a
+ * summary row without an id is one). None for a row lacp knows, also when it
+ * replays as nothing.
+ */
+export const unrecognizedRow = (row: unknown): Option.Option<Unrecognized> =>
+  Option.isNone(decodeDelta(row)) || (Option.isSome(decodeSummaryMessage(row)) && !isSummaryRow(row))
+    ? Option.some(unrecognized(row))
+    : Option.none()
 
 export const make = (context: TranslatorContext): Translator => {
   const tools = new Map<string, ToolState>()
@@ -527,10 +565,24 @@ export const make = (context: TranslatorContext): Translator => {
   return {
     delta: translate,
     history: (message) =>
-      Arr.flatMap(
-        translate(message),
-        (item) => (item._tag === "Event" || item._tag === "UserEcho" ? [item.event] : [])
-      ),
+      Option.match(decodeSummaryMessage(message), {
+        onNone: () =>
+          Arr.flatMap(
+            translate(message),
+            (item) => (item._tag === "Event" || item._tag === "UserEcho" ? [item.event] : [])
+          ),
+        // The compaction the row records. Without an id it has none that would last: see `unrecognizedRow`.
+        onSome: (row): ReadonlyArray<SessionEvent> =>
+          Option.match(nonEmpty(row.id), {
+            onNone: () => [],
+            onSome: (id) => [{
+              _tag: "Compaction",
+              compactionId: replayedCompactionId(id),
+              status: "completed",
+              summary: Option.getOrUndefined(Option.map(nonEmpty(row.summary), (text) => [Content.text(text)]))
+            }]
+          })
+      }),
     permission: (request) => {
       const isNew = !tools.has(request.tool_call_id)
       const state = tool(request.tool_call_id, request.tool_name)

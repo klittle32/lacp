@@ -576,13 +576,23 @@ export const EventMessageDelta = Schema.Struct({
 })
 
 /**
- * The summary an automatic compaction put in place of the messages it took
- * out of the context. Its `compaction_stats` are left undecoded on purpose:
- * the token counts are estimates of the messages alone, not the context usage
- * lacp reports, and must never become a usage update.
+ * The summary a compaction put in place of the messages it took out of the
+ * context: a live delta of an automatic compaction, and the row Letta stores
+ * in the conversation's history for every compaction, `/compact` included.
+ * Its `compaction_stats` are left undecoded on purpose: the token counts are
+ * estimates of the messages alone, not the context usage lacp reports, and
+ * must never become a usage update; `trigger` is an open string
+ * (`context_window_limit` and `manual` on the local backend,
+ * `post_step_context_check` on Letta Cloud).
+ *
+ * The `id` of a stored row is stable (`ui-msg-N` on the local backend,
+ * `message-<uuid>` on Letta Cloud). The live delta's `id` is another one, and
+ * the two share nothing else: the stored row has no `run_id`, `seq_id` or
+ * `otid`, and its `date` is not the delta's.
  */
 export const SummaryDelta = Schema.Struct({
   message_type: Schema.Literal("summary_message"),
+  id: optNull(Schema.String),
   summary: optNull(Schema.String)
 })
 

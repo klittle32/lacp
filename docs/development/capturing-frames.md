@@ -11,7 +11,10 @@ Dropped a Letta frame of the unrecognized type "update_memory_sync" (keys: event
 Dropped a Letta delta of the unrecognized message_type "mystery_message" (keys: body, id, message_type)
 Dropped a Letta frame of the known type "turn_finished" that did not decode (keys: error, event_seq, runtime, type)
 Dropped a Letta delta without a message_type (keys: content)
+Dropped a Letta history row of the unrecognized message_type "system_message" (keys: content, date, id, message_type)
 ```
+
+The last line is a stored message that a history replay (`session/load`, `session/resume` with `replayFrom`) read and could not use.
 
 - "unrecognized" means lacp has no schema for that `type` or `message_type`.
 - "known … did not decode" means lacp has a schema and Letta's payload no longer fits it.

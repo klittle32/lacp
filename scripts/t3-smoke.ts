@@ -15,7 +15,12 @@
  *    conversation: T3 must show the compaction in the turn it happened in, with
  *    no "Unsupported ACP update" row and no run of its own for it, and lacp must
  *    have sent every `compaction_update` between a turn's `running` and its `idle`.
- * 6. Only the threads the smoke test prompted may have Letta conversations: the
+ * 6. The compacted thread, stopped and prompted again, so that T3 resumes a
+ *    conversation whose history begins at a compaction: lacp must replay the
+ *    stored compaction as a completed `compaction_update` before
+ *    `replay_complete`, and T3 must resume, answer, start no run of its own,
+ *    show no "Unsupported ACP update" row and show each prompt once.
+ * 7. Only the threads the smoke test prompted may have Letta conversations: the
  *    sessions T3 opens to check its providers must leave nothing in Letta.
  *
  * Letta Code runs on its local backend against the scripted model in
@@ -579,9 +584,123 @@ const compactionCheck = Effect.fnUntraced(function*(
       message: `after ${prompts} prompts the thread shows: ${pipe(text, Str.replace(/\s+/g, " "), Str.slice(-300))}`
     })
   }
-  return "Letta compacted on prompt " + prompts + " of a " + COMPACTION_WINDOW + "-token window; lacp sent "
-    + Arr.join(statuses, ", ") + " inside the turn; T3 showed \"Context compacted\" once in that turn, no run of "
-    + "its own and no unsupported row"
+  return {
+    prompts,
+    result: "Letta compacted on prompt " + prompts + " of a " + COMPACTION_WINDOW + "-token window; lacp sent "
+      + Arr.join(statuses, ", ") + " inside the turn; T3 showed \"Context compacted\" once in that turn, no run of "
+      + "its own and no unsupported row"
+  }
+})
+
+const isCompactionUpdate = (line: string) => Str.includes(line, String.raw`\"sessionUpdate\":\"compaction_update\"`)
+
+/** The lines of lacp's trace log from its last `session/resume` request to that replay's `replay_complete`. */
+const lastReplay = (log: string) => {
+  const lines = Str.split(log, "\n")
+  return pipe(
+    Arr.findLastIndex(lines, (line) => Str.includes(line, String.raw`\"method\":\"session/resume\"`)),
+    Option.map((from) => lines.slice(from + 1)),
+    Option.flatMap((rest) =>
+      pipe(
+        Arr.findFirstIndex(rest, (line) => Str.includes(line, String.raw`\"sessionUpdate\":\"replay_complete\"`)),
+        Option.map((end) => Arr.take(rest, end))
+      )
+    )
+  )
+}
+
+/**
+ * The thread the compaction check left open is stopped mid-turn and prompted
+ * again. T3 closed its session, so it resumes it with a replay, and on the
+ * local backend that history begins at the stored summary of the compaction:
+ * lacp replays it as a completed `compaction_update`, outside any turn. T3
+ * must take it as history: resume, answer, and start no run of its own.
+ */
+const resumeCompactedCheck = Effect.fnUntraced(function*(page: Page, out: string, logFile: string, prompts: number) {
+  const path = yield* Path.Path
+  const fs = yield* FileSystem.FileSystem
+  const step = "a compacted thread resumes"
+  const readLog = fs.readFileString(logFile).pipe(Effect.mapError(fail("read lacp.log")))
+  const logged = (yield* readLog).length
+  const markersBefore = occurrences(yield* threadText(page), "Context compacted")
+  // A turn that waits for its subagent, stopped: T3 closes the session, as in the stop check.
+  yield* sendPrompt(page, step, SPAWN_WORKER)
+  yield* waitForThread(page, "the subagent starts", (text) => /List directory|Tool/.test(text), "3 minutes")
+  yield* Effect.sleep("2 seconds")
+  yield* ui("press Stop", () => page.locator("button[aria-label=\"Stop generation\"]").first().click())
+  const stopped = yield* waitForThread(
+    page,
+    "Stop ends the turn",
+    (text) => Str.includes(text, "Run interrupted"),
+    "5 seconds"
+  )
+  const worked = occurrences(stopped, "Worked for")
+  yield* sendPrompt(page, step, THINK_ALOUD)
+  yield* waitForThread(
+    page,
+    step,
+    (text) => occurrences(text, "Worked for") > worked && Str.includes(text, "Thought about it."),
+    "3 minutes"
+  )
+  // A run T3 started on its own for the replayed compaction would show up now.
+  yield* Effect.sleep("5 seconds")
+  const working = yield* ui(step, () => page.locator("button[aria-label=\"Stop generation\"]").count())
+  const text = yield* threadText(page)
+  yield* screenshot(page, path.join(out, "6-resume-compacted.png"))
+
+  const log = Str.slice(yield* readLog, logged)
+  const replay = lastReplay(log)
+  if (Option.isNone(replay)) {
+    return yield* new SmokeFailed({ step, message: "no session/resume with a replay_complete in lacp.log" })
+  }
+  const replayed = Arr.filter(replay.value, isCompactionUpdate)
+  const ids = Arr.dedupe(
+    Arr.flatMap(
+      replayed,
+      (line) => Option.toArray(Option.fromNullishOr(captured(line, /\\"compactionId\\":\\"([^"\\]+)\\"/)))
+    )
+  )
+  // A replayed id is made from the stored row's id, never the random one of a live compaction.
+  if (
+    replayed.length === 0 ||
+    !Arr.every(replayed, (line) => Str.includes(line, String.raw`\"status\":\"completed\"`)) ||
+    Arr.some(ids, (id) => /^compaction-[0-9a-f]{8}-[0-9a-f]{4}-/.test(id))
+  ) {
+    return yield* new SmokeFailed({
+      step: "lacp replays the stored compaction",
+      message: `${replayed.length} compaction_update in the replay, with the ids ${Arr.join(ids, ", ")}`
+    })
+  }
+  if (Str.includes(text, "Unsupported ACP update")) {
+    return yield* new SmokeFailed({ step, message: "T3 shows an \"Unsupported ACP update\" row" })
+  }
+  const shown = {
+    long: occurrences(text, "Remember this."),
+    stopped: occurrences(text, SPAWN_WORKER),
+    resumed: occurrences(text, THINK_ALOUD)
+  }
+  if (shown.long !== prompts || shown.stopped !== 1 || shown.resumed !== 1) {
+    return yield* new SmokeFailed({
+      step: "T3 shows each prompt once",
+      message: `the thread shows the long prompt ${shown.long} times (sent ${prompts}), the stopped one `
+        + `${shown.stopped} times and the resumed one ${shown.resumed} times`
+    })
+  }
+  // One work log more than before: the resumed prompt's. A run for the replayed compaction would add another.
+  if (working !== 0 || occurrences(text, "Worked for") !== worked + 1) {
+    return yield* new SmokeFailed({
+      step: "T3 starts no run of its own for a replayed compaction",
+      message: `the thread shows: ${pipe(text, Str.replace(/\s+/g, " "), Str.slice(-300))}`
+    })
+  }
+  const live = Arr.filter(Str.split(log, "\n"), isCompactionUpdate).length - replayed.length
+  return `T3 resumed the compacted thread; lacp replayed ${replayed.length} stored compaction as completed (`
+    + `${Arr.join(ids, ", ")}) before replay_complete, and sent ${live} live compaction updates in this step; T3 `
+    + "answered, started no run of its own, showed no unsupported row and each prompt once; \"Context compacted\" "
+    + `shows ${occurrences(text, "Context compacted")} times (${markersBefore} before the resume)`
+    + (Str.includes(text, "Earlier messages are not shown")
+      ? "; the \"Earlier messages are not shown\" row shows"
+      : "; no \"Earlier messages are not shown\" row shows")
 })
 
 /** Counts, in lacp's log, the sessions T3 opened and the Letta conversations they created, which only a prompt may do. */
@@ -697,8 +816,18 @@ const smoke = Effect.gen(function*() {
         lettaEnv
       )
     )
-    // Four threads were prompted; the resumed one keeps its conversation.
-    return [reported, stopped, resumed, retried, compacted, yield* conversationCheck(logFile, 4)]
+    // In the thread the compaction check left open.
+    const resumedCompacted = yield* resumeCompactedCheck(page, out, logFile, compacted.prompts)
+    // Four threads were prompted; the resumed ones keep their conversations.
+    return [
+      reported,
+      stopped,
+      resumed,
+      retried,
+      compacted.result,
+      resumedCompacted,
+      yield* conversationCheck(logFile, 4)
+    ]
   }).pipe(Effect.tapError(() => screenshot(page, path.join(out, "failure.png")).pipe(Effect.ignore)))
   for (const result of results) yield* Console.log(`✓ ${result}`)
   yield* Console.log(`Screenshots, lacp.log, t3.log and model.log are in ${out}`)

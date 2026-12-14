@@ -302,8 +302,14 @@ describe("Translator", () => {
           }
         ]
       )
-      // History rows of a compaction are not replayed as one (issue #32).
-      assert.deepStrictEqual(t.history({ message_type: "summary_message", id: "s3", summary: "Earlier." }), [])
+      // A stored summary row is the compaction it records, under an id made from the row's (issue #32).
+      assert.deepStrictEqual(t.history({ message_type: "summary_message", id: "s3", summary: "Earlier." }), [{
+        _tag: "Compaction",
+        compactionId: "compaction-s3",
+        status: "completed",
+        summary: [{ type: "text", text: "Earlier." }]
+      }])
+      assert.deepStrictEqual(t.history({ message_type: "summary_message", summary: "No id." }), [])
     }))
 
   it.effect("closes open tool calls when a turn ends", () =>

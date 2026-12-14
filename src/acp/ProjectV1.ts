@@ -131,6 +131,11 @@ const makeTurnProjector = (features: ClientFeatures): TurnProjector => {
     ReplayComplete: (): Updates => [],
     // v1 has no compaction update. A v1 client is told nothing: the turn reads as it did before.
     Compaction: (): Updates => [],
+    // The one thing a v1 client is told of a compaction: that a loaded history begins at one.
+    ReplayBeginsSummarized: (e): Updates =>
+      features.notices
+        ? [{ sessionUpdate: "notice", severity: "info", title: e.title, description: e.description }]
+        : [],
     UserMessageChunk: (
       e
     ): Updates => [{ sessionUpdate: "user_message_chunk", content: e.content, messageId: e.messageId }],

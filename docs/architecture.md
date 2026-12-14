@@ -125,10 +125,12 @@ own. It reads one page past the cap, only to tell a history that ends at the cap
 conversation from its start, false when older messages were left out, and there is none when no replay was asked
 for. A session without a conversation replays as complete.
 
-The core emits three kinds of event for a replay. `ProjectV2` puts them on the wire and `ProjectV1` drops the
-last two, so a v1 `session/load` is the chunks and nothing else.
+The core emits these kinds of event for a replay. `ProjectV2` puts them on the wire. `ProjectV1` keeps the
+chunks and tool calls and drops the rest, so a v1 `session/load` of a history without summary rows is the chunks
+and nothing else.
 
-- The translator's history events: message and thought chunks, tool calls.
+- The translator's history events: message and thought chunks, tool calls, and a `Compaction` for each stored
+  summary row (see "Compactions in a replay" below).
 - `MessageReset`, before the first chunk of each message or thought of the replay. On v2 it is that entity's own
   update with the same id and `content: []` (`user_message`, `agent_message`, `agent_thought`), which ACP v2
   requires when a replay rebuilds an entity from chunks. A client that already holds the message, because the
@@ -138,6 +140,14 @@ last two, so a v1 `session/load` is the chunks and nothing else.
   When the replay stopped at the cap it carries the gap, which v2 sends as a warning `notice` right after the
   marker ("Older messages are not shown"), or as a finished tool call to T3 Code (the `noticesAsToolCalls`
   quirk). The marker does not claim that all history was kept; the notice is how a known gap is reported.
+  A history that begins at a compaction is the other known gap (below).
+- `ReplayBeginsSummarized`, before the first row of a history that begins at a compaction. Only v1 puts it on
+  the wire.
+
+A row the translator does not know, or cannot decode, is dropped and logged at debug once per `message_type` per
+session, with its top-level key names and no value: `Dropped a Letta history row of the unrecognized message_type
+"…" (keys: …)`. It is the same log as for a live frame (`noteUnrecognized` in `Frames.ts`). A known row that
+replays as nothing (an empty answer, a stored `event_message`) is not logged.
 
 Whole-message upserts instead of an emptying update plus chunks were considered and not used. A history row is
 not a whole message: one message id can span several rows with tool calls between them, so an upsert per row
@@ -146,8 +156,10 @@ it. Chunks are also what v1 replays, so both versions share one translation of h
 
 A v2 `session/resume` with `replayFrom` therefore sends, in this order:
 
-1. the history, each message emptied and then its chunks (nothing for an empty history);
-2. `replay_complete`, and after it the notice of a cut history;
+1. the history, each message emptied and then its chunks, and each stored compaction as one `compaction_update`
+   at its place (nothing for an empty history);
+2. `replay_complete`, and after it the notice of a known gap: a history cut at the cap, or one that begins at a
+   compaction;
 3. what is not history: the `session_info_update` of a session being opened, then any live events held meanwhile;
 4. the `state_update` snapshot (`AcpServer.ts`);
 5. the response. The session's commands follow it.
@@ -176,6 +188,56 @@ events go out.
 - Anything that must sit between the history and the live events has to be emitted inside `replay`, while the
   gate is held. The marker is: between the resume request's first update and `replay_complete`, every update is
   replayed history.
+
+### Compactions in a replay
+
+Letta stores a `summary_message` row for every compaction, automatic or `/compact`
+(`{ id, date, message_type, summary, compaction_stats }`). The two backends return different histories, both seen
+on Letta Code 0.34.98:
+
+| Backend     | What `conversation_messages_list` returns                                                                                                                                                              |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Local       | Only what is still in the agent's context: the newest summary row, returned as the oldest row, then the kept messages. Earlier messages and earlier summary rows are gone from the read.               |
+| Letta Cloud | The whole history, with every summary row at its place in time. Nothing is missing. Stats have `trigger: "post_step_context_check"` and no `summary_source`. Read with `letta messages list`, not run. |
+
+- **Each stored summary row is one `compaction_update`** on v2: `status: "completed"`, the row's `summary` as the
+  whole summary, at the row's place among the messages and before `replay_complete`. A null or empty summary
+  leaves `summary` out. The row's `compaction_stats` are not decoded: `trigger` is an open string, and the token
+  counts never become usage.
+- **Not through the live rule.** Live compactions are reported only inside a turn (`Frames.onCompaction`).
+  Replayed ones are history: `replay` in `Agent.ts` sends them itself, under the gate, whether a turn is running
+  or not. It does not read or change `Session.compaction`, so a live compaction in progress during a replay ends
+  afterwards under its own id.
+- **`compactionId` is `compaction-<row id>`** (`replayedCompactionId` in `letta/Translator.ts`): `compaction-ui-msg-6`
+  on the local backend, `compaction-message-<uuid>` on Cloud. Row ids are unique in a conversation and stable, so
+  the same row has the same id in every replay and in a later lacp, and a client that is replayed to twice
+  upserts one compaction. A summary row without an id has nothing stable to be known by: it is not replayed, and
+  is logged as a row that did not decode.
+- **A live compaction and its replay have different ids.** The live id is random (`compaction-<UUIDv4>`), because
+  Letta gives the live deltas and the stored row nothing in common: the delta's `id` (`letta-msg-6`) is not the
+  row's (`ui-msg-6`), the row has no `run_id`, `seq_id` or `otid`, and the two `date`s differ. Only
+  `compaction_stats` match, and they identify nothing. A client that saw a compaction live and is then replayed
+  to, in the same session, holds two compactions for it. T3 Code resends its app context once per completed id,
+  so it does so once more after such a resume.
+- **No emptying update.** The rule that a replayed entity is emptied before its chunks is for entities rebuilt
+  from chunks (`compaction_summary_chunk` for this one). lacp sends none: the update carries `summary`, which the
+  schema defines as the complete replacement.
+- **A history that begins at a compaction** is told apart by its rows, not by the backend: the replay reached the
+  start of what Letta returned (it was not cut at the cap) and the first row is a summary row. Then, and only
+  then, the client is told that earlier messages were summarized and are not shown: on v2 by the replayed
+  compaction, which is the replay's first update, and by an `info` notice after `replay_complete` ("Earlier
+  messages are not shown"; a finished tool call to T3 Code). The update alone does not say it: a Cloud history
+  has the same update with the earlier messages in front of it. Nothing is claimed for a history with its
+  summaries inline.
+- **v1** has no compaction update. A history that begins at a compaction gets one `notice` with the same text,
+  before the kept messages, if the client advertised `session.notices`; any other v1 client gets the kept
+  messages only, because v1 has nothing else to say it with that is not a made-up message. Summary rows inside a
+  history give a v1 client nothing, as a live compaction does.
+- **T3 Code** takes a replayed compaction as history: run in `npm run smoke:t3`, it resumed, started no run of
+  its own and showed nothing new for it (no second "Context compacted", no notice row).
+- **With the cap.** A replay is the latest 1,000 rows, summary rows included, so a long Cloud history replays
+  the compactions among those rows and then the warning that older messages are not shown. If the cut happens
+  to fall on a summary row, only that warning is sent: the history did not begin there.
 
 ## Flow of a prompt
 
@@ -259,7 +321,8 @@ what is reported (`onCompaction` in `agent/Frames.ts`) and holds the one compact
   may take an update that arrives while it is idle for new work, and T3 Code starts a run of its own for one. This
   drops a compaction another controller ran, the late frames of a turn that already ended, and one in Letta's own
   background work before that work has shown any output. A compaction in a subagent's stream is never the
-  session's. Nothing is made up from history (issue #32).
+  session's. This rule is for live compactions. The stored ones of a replayed history are sent as history, at any
+  time (see "Compactions in a replay" under "History replay").
 - **What is opened is closed.** `completeTurn` gives a compaction still in progress its final status before the
   `idle`, whichever fiber ends the turn (Letta, a cancel, a dropped connection, a closed session). A turn that
   Letta ended but that stays open for background work closes it when Letta's turn ends. A summarizer that fails
@@ -334,7 +397,7 @@ message) and the time since the turn began: accepted or queued, first output, ap
 background work, cancellation, and the end with its stop reason. The end is logged at info, the steps at debug.
 Prompts and tool input are never logged.
 
-A frame or stream delta that does not decode is dropped, and logged at debug once per type per session
+A frame, stream delta or replayed history row that does not decode is dropped, and logged at debug once per type per session
 (`noteUnrecognized` in `Frames.ts`): `Dropped a Letta frame of the unrecognized type "…" (keys: …)`. The line names
 the type and its top-level keys and no value. It says whether the type is new to lacp or a known type whose payload
 did not decode. [Capturing frames](development/capturing-frames.md) turns such frames into test fixtures.

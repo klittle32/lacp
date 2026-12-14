@@ -154,12 +154,16 @@ const unfinishedCompaction = (stopReason: TurnResult["stopReason"]): CompactionE
  * Reports a step of a compaction (see `Translator.CompactionStep`), if the
  * session is in a turn.
  *
- * A compaction is only ever reported between a turn's `running` and its
+ * A live compaction is only ever reported between a turn's `running` and its
  * `idle`. Outside a turn the step is dropped: nothing here starts a turn, and
  * a client may take an update that arrives while it is idle for new work
  * (T3 Code starts a run of its own for it). That covers a compaction another
  * controller ran, the late frames of a turn that already ended, and Letta's
  * own background work before it has produced any output.
+ *
+ * The compactions a history replay reports do not come through here: they are
+ * stored rows, sent as history by `replay` in `Agent.ts`, under ids of their
+ * own, and they leave `session.compaction` alone.
  */
 const onCompaction = Effect.fnUntraced(function*(deps: Deps, session: Session, step: Translator.CompactionStep) {
   const ofCommand = step._tag === "CommandStarted" || step._tag === "CommandEnded"
@@ -440,14 +444,16 @@ export const interruptApproval = (session: Session, requestId: string): Effect.E
 
 const FRAME = { label: "frame", field: "type" }
 const DELTA = { label: "delta", field: "message_type" }
+/** A stored message, as a history replay reads it. */
+export const HISTORY_ROW = { label: "history row", field: "message_type" }
 
 /**
- * Logs a dropped Letta frame or delta at debug, once per type per session. The
- * line names the type and its top-level keys and never a value: prompts and
- * tool input stay out of the log. A type lacp does not know is told apart from
- * a known type whose payload did not decode.
+ * Logs a dropped Letta frame, delta or history row at debug, once per type per
+ * session. The line names the type and its top-level keys and never a value:
+ * prompts and tool input stay out of the log. A type lacp does not know is
+ * told apart from a known type whose payload did not decode.
  */
-const noteUnrecognized = (
+export const noteUnrecognized = (
   session: Session,
   what: typeof FRAME,
   dropped: { readonly type: Option.Option<string>; readonly known: boolean; readonly keys: ReadonlyArray<string> }

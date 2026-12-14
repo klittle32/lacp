@@ -324,11 +324,48 @@ Letta Code 0.34.98 with its local backend; the frames are in `test/fixtures/comp
   row and no further run. The marker is what this nightly shows; the "Compact context" row of the source reading
   was not seen. Zed was not run.
 
+Done on 2026-12-13 for #32 (the #11 entry above says "Replaying a compaction on resume is #32"; this is it).
+Letta's side was read first, on Letta Code 0.34.98 with its local backend, a throwaway home and the scripted
+model; the stored rows are in `test/fixtures/compaction-history.json`. The Cloud shape is from the read-only
+check recorded on the issue and is tested from a hand-written fixture, not a capture.
+
+- **Stored compactions are replayed.** Each `summary_message` row of the history is one `compaction_update`,
+  `completed`, with the row's summary, at the row's place and before `replay_complete`. It is sent as history,
+  also while the session is idle: the "only inside a turn" rule of #11 is for live compactions, and the replay
+  does not go through it or touch the compaction in progress.
+- **What the local backend stores.** One summary row at a time: a later compaction, `/compact` included
+  (`trigger: "manual"`), replaces the row of the one before. The row is returned as the oldest row though its
+  `date` is later than the kept messages'. Kept messages keep their `ui-msg-N` ids across compactions.
+- **`compactionId` is `compaction-<row id>`**, the same in every replay and in a later lacp. **Live and replayed
+  ids cannot be linked**: the live delta (`letta-msg-6`, with `run_id` and `seq_id`) and the stored row
+  (`ui-msg-6`, with neither, no `otid`, another `date`) share only their `compaction_stats`. A compaction seen
+  live and then replayed in the same session is two compactions to the client.
+- **No emptying update for a compaction.** The spec's rule covers `compaction_summary_chunk`; lacp sends the
+  summary whole, in the update's `summary`, which replaces.
+- **A history that begins at a compaction** (the local backend) also gets an `info` notice after the marker:
+  "Earlier messages are not shown". It is recognised from the rows: a history replayed from its start whose first
+  row is a summary row. Nothing is claimed for a history with its summaries inline (Cloud), or for one cut at
+  the 1,000-row cap, which gets the cap's warning as before.
+- **v1** gets that notice once, before the kept messages, if the client advertised `session.notices`, and
+  otherwise nothing. This differs from the issue's "on v1 and v2": a v1 client without notices has no update that
+  could carry it. v1 output for a history without summary rows is unchanged.
+- **Unrecognized history rows are logged**, once per `message_type` per session, at debug, like live frames.
+- **Differs from the issue:** whether the App Server offers a read that includes evicted messages was not
+  determined (no such command is known to lacp; `messages.jsonl` on disk keeps them, by the issue). Whether
+  `conversation_messages_list` on Cloud returns what `letta messages list` does was not run either.
+- **T3 Code takes it as history and shows nothing new.** `npm run smoke:t3` now stops and resumes the compacted
+  thread, on T3 Code `0.1.17-nightly.20261214.6183`: T3 sent `session/resume` with `replayFrom`, lacp replayed
+  one stored compaction (`compaction-ui-msg-4`, `completed`) as the replay's first update, with no turn running,
+  then the kept messages, `replay_complete` and the notice as a finished tool call. T3 resumed, answered the next
+  prompt, started no run of its own, and showed no "Unsupported ACP update" row and each prompt once. The thread
+  kept the one "Context compacted" marker of the live compaction: T3 showed neither a second marker for the
+  replayed one nor the notice. Zed was not run.
+
 ## Not determined
 
 - Whether Letta's cloud backend returns `otid` on stored rows, and what its assistant ids look like.
-- Whether Letta Code's dedup still holds after its one-hour expiry, whether `ui-msg-N` ids survive compaction,
-  and which ids replayed tool calls carry.
+- Whether Letta Code's dedup still holds after its one-hour expiry, and which ids replayed tool calls carry.
+  (`ui-msg-N` ids do survive a compaction: see the #32 entry under "Settled since".)
 - Whether a prompt Letta queued itself (`disposition: "queued"`) still runs after a cancel. lacp sends
   `abort_message` and nothing removes the input from Letta's queue. Needs a run against real Letta Code.
 - Who has Zed's `acp-beta` flag by server assignment, and how Zed's panel shows an accepted prompt that was
