@@ -572,13 +572,22 @@ const questionCheck = Effect.fnUntraced(function*(page: Page, base: string, out:
   const OWN_ANSWER = "Something else entirely"
   const OWN_ANSWER_HINT = "Type your own answer"
 
-  /** Waits for T3 to show the form; if it does not, says how T3 answered the request instead. */
+  /**
+   * Waits for T3 to show the form; if it does not, says how T3 answered the request instead.
+   *
+   * `asked` is how many questions the thread has had. A nightly that folds an
+   * earlier turn away (0.1.17-nightly.20261214.6235) shows fewer "Asked" rows
+   * than that, so any count from one up to it passes. The earlier form is gone
+   * by then (its place for an own answer is waited away after each answer), and
+   * the log check below counts the requests themselves.
+   */
   const formShows = (step: string, asked: number) =>
     waitForThread(
       page,
       step,
       (text) =>
-        occurrences(text, "Asked; waiting for the answer.") === asked &&
+        occurrences(text, "Asked; waiting for the answer.") >= 1 &&
+        occurrences(text, "Asked; waiting for the answer.") <= asked &&
         Str.includes(text, "Which library should we use?") &&
         Str.includes(text, "Typed effects") && Str.includes(text, "No dependency") &&
         Str.includes(text, OWN_ANSWER_HINT),
