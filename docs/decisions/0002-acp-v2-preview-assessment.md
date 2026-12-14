@@ -441,6 +441,60 @@ backend with a scripted model. The design is in `docs/architecture.md` ("Questio
   `accept {"q1_other":"Something else entirely"}` for a typed one, and the model got each. Each exchange was
   `running`, `requires_action`, `running`, `idle`. Zed was not run.
 
+Done on 2026-12-14 for #12 (the tables above describe lacp before it), against Letta Code 0.34.98 on its local
+backend. The design is in `docs/architecture.md` ("Forking a session"); the tests are
+`test/session-fork.test.ts` and the `session/fork` cases of `test/e2e.test.ts`.
+
+- **`session/fork` is served on v2 and `session.fork` advertised; head forks only.** Letta has a native fork and
+  the App Server exposes it: `{ type: "conversation_fork", request_id, conversation_id, body? }`, answered with
+  `conversation: { id }`. lacp sends it with no body and gives the copy a new `lacp-` session id and a record
+  with `conversationId` and `parentSessionId`. Nothing is copied or replayed on lacp's side.
+- **Both request shapes decode.** T3 Code's alpha.3 request (`sessionId`, `cwd`, `mcpServers`, optional
+  `additionalDirectories`) and beta.7's differ only in optional fields: beta.7 adds `cursorId`, `systemPrompt`
+  and `configOptions`, and requires nothing alpha.3 lacks. `npm run acp:check` lists `session/fork` against the
+  unstable schema with these differences, all intended: `systemPrompt` and `configOptions` are not read (lacp
+  advertises neither `session.systemPrompt` nor `session.options`), `cursorId` is decoded as anything so that it
+  can be refused, and `cursor`, `messageId` and `position` are extra fields decoded for the same reason.
+- **A cut point is `-32602`, never a head fork.** lacp announces no `cursor_update`, so every non-null
+  `cursorId` is invalid by the spec's own rule. A request without one forks the head, as the spec requires.
+  Cut points would need lacp to announce cursors mapped onto Letta's row ids, which stop being valid past a
+  compaction; not built.
+- **The child is live on the response and also resumable.** Its runtime starts before the answer. T3 Code
+  prompts it with no resume; Zed's flow (a resume of the open child with `replayFrom`) replays the copied rows.
+- **A busy source is forked without waiting, and the child inherits no work in progress.** The spec lets an
+  agent reject a fork while foreground work runs; lacp accepts it, because a turn can wait on the user without
+  limit and Letta copies stored rows consistently. Run: during a running turn the child held the turn's prompt
+  and none of its answer, answered its own prompt while the source's turn went on, and each kept its own end.
+  During a pending approval the child started idle with no request, the source's request stayed open and
+  unanswered, and the child's prompt ran.
+- **The extra row Letta adds to a child forked during an approval is its environment reminder.** On the child's
+  first prompt Letta stored a `tool_return_message` for the dangling call (`status: "error"`, "The agent harness
+  automatically closed this stale pending tool call to recover from a client/server state desync …") and one
+  `user_message` with an `otid` of its own whose text is the `<system-reminder>` about the execution
+  environment. A replay shows the call as failed with that text and does not show the reminder. Before that
+  first prompt a replay shows the call as finished, as any call a history leaves open: a known limit.
+- **The source's stored rows do not change.** Read from Letta before the fork and after three prompts to the
+  child, a fork of the fork, and a delete of the child, in a later lacp: equal each time. The child's rows had
+  new ids and the source's prompt under the same `otid`.
+- **A source that never had a prompt** forks into another empty session with the source's chosen model, effort
+  and mode; nothing is sent to Letta. A `lacp-` id that is not open and has no conversation is `-32002`, where
+  `session/resume` opens it as a new session: there is nothing to copy.
+- **A fork that fails after Letta copied leaves no session.** The copy stays in Letta (lacp deletes no
+  conversation, as for #13) and is marked forgotten in lacp, so it is not listed and does not open. If the
+  marker cannot be written it lists under its own conversation id and opens.
+- **Limits.** Memory is shared with the parent (same agent). After a compaction the child starts at the last
+  summary. The child of a closed source does not get the source's permission mode. `parentSessionId` is not
+  sent to clients. Letta's subagent fork also copies the toolset preference and client skills in a separate
+  step, which the bare command does not do; lacp does not either.
+- **T3 Code in the smoke** (`npm run smoke:t3`, T3 Code `0.1.17-nightly.20261214.6214`, its step 10): T3 offered "Fork from
+  this response" on the thread's last response as soon as the capability was advertised and opened a new thread
+  ("Forked from conversation"). It sent `session/fork` with the fork's first prompt, not at the click, in the
+  alpha.3 shape with its own stdio MCP server in `mcpServers` and no cut point, then `session/prompt` for the
+  returned session with no `session/resume`. The fork answered (`running`, `idle`) and showed the source's turn
+  and its own, each prompt once, with no "Unsupported ACP update" row.
+- **Not run:** Zed (its flow is exercised by the tests, from its source), and Letta Cloud (ids, what a child's
+  history read returns, and the summary-first history are from Letta's docs).
+
 ## Not determined
 
 - Whether Letta's cloud backend returns `otid` on stored rows, and what its assistant ids look like.
@@ -452,6 +506,8 @@ backend with a scripted model. The design is in `docs/architecture.md` ("Questio
   never echoed.
 - Which T3 Code release first handled `notice`, and which user action makes Stop send `session/close`.
 - Whether every beta.7 reply decodes against T3 Code's alpha.3 schemas. What lacp sends today does.
+- `session/fork` on Letta Cloud: whether row ids are shared or copied, what a child's history read returns, and
+  whether a child of a compacted conversation starts at the last summary as Letta's docs say.
 - Zed was not run. Its behavior here is read from its source and SDK types.
 
 ## Repeating this review

@@ -100,8 +100,9 @@ session again. Sessions opened on a stored conversation (`session/load`, `sessio
 id) start their runtime at once.
 
 A record is one JSON file, `session-<sessionId>.json`:
-`{ "version": 1, "sessionId", "conversationId"?, "promptIds"?, "deletedAt"? }`
-(`promptIds`: see "Idempotency keys" below; `deletedAt`: see "Deleting a session"), read,
+`{ "version": 1, "sessionId", "conversationId"?, "promptIds"?, "parentSessionId"?, "deletedAt"? }`
+(`promptIds`: see "Idempotency keys" below; `parentSessionId`: see "Forking a session"; `deletedAt`: see
+"Deleting a session"), read,
 upserted and removed through `SessionIds`, and written whole (a temporary file, then a rename). A session opened
 on a conversation id can have a record too, under that id. `conversation-<conversationId>.json` is an index
 entry, `{ sessionId, conversationId }`, from a conversation to the `lacp-` session whose record names it. It
@@ -195,6 +196,86 @@ What a client calls this is not lacp's to choose. T3 Code's session list asks "P
 session?", and Zed's archive has a "Delete Thread" button; with lacp both hide the session and keep the
 conversation. T3 Code also deletes on its own: the session of every provider check (never prompted, so nothing
 is written) and the hidden session of every text-generation call.
+
+## Forking a session
+
+ACP v2 `session/fork` (capability `session.fork`, unstable in the beta.7 schema) makes a new session from an
+existing one. lacp forks **at the head only**: Letta copies the source's conversation as it stands
+(`conversation_fork`, no body), and the copy becomes a session with an id and a record of its own. v1 has no such
+method and its capabilities are unchanged.
+
+- **What Letta does** (run on Letta Code 0.34.98, local backend). The new conversation is on the source's agent,
+  so the two share the agent and its memory and nothing else: a prompt to one leaves the other's stored rows
+  unchanged. Every copied row has a new id; a user row keeps its `otid`, so a prompt has the same message id in
+  both. The new conversation's record does not name its source. Model settings are copied.
+- **The child** (`Agent.forkSession`) gets a new `lacp-` id and a record
+  `{ sessionId, conversationId, parentSessionId }`. The record is the only link between the two: `parentSessionId`
+  is the id the client named, a `lacp-` id or a conversation id. It needs its own id because keyed prompt ids
+  derive from the session id (`PromptKeys.ts`) and Letta does not copy its record of the source's
+  `client_message_id`s: the same key is a new prompt in the child.
+- **Live on the response.** The child's runtime is started before `session/fork` is answered, and the response
+  carries `configOptions` and `availableCommands` and no history. T3 Code prompts the child straight away and
+  never resumes it; Zed resumes it with `replayFrom`, which replays the copied rows like any history
+  (`loadSession` finds the open child). Both paths are tested.
+- **The request** is read leniently (`V2.ForkSessionRequest`): `sessionId` and `cwd` are required, as in both
+  shapes. T3 Code's alpha.3 request adds `mcpServers` and `additionalDirectories`; beta.7 adds `cursorId`,
+  `systemPrompt` and `configOptions`. Omitted and `null` are the same. `systemPrompt` and `configOptions` are
+  for capabilities lacp does not advertise and are not read. `additionalDirectories` is ignored, as on
+  `session/new`.
+- **Cut points are refused.** lacp announces no `cursor_update`, so no `cursorId` can be valid: any non-null
+  `cursorId` is `-32602`, and nothing is forked. The same goes for the fields another draft might put a cut
+  point in (`cursor`, `messageId`, `position`), so a request for an earlier point is never served as a head
+  fork. Letta can cut at one of its own row ids (`message_id`), but only while the row is still in context;
+  mapping cursors onto row ids is not built.
+- **The source** need not be open. A closed one is forked from what Letta stored, under its `lacp-` id or its
+  conversation's id, after a `conversation_retrieve` that confirms it exists. `-32002`, with nothing sent to
+  Letta that copies anything, for: a conversation Letta does not have, a session `session/delete` forgot (under
+  every id of its conversation), and a `lacp-` id that is not open and has no conversation. That last case
+  differs from `session/resume`, which opens such an id as a new empty session: there is nothing to copy.
+- **A source that never had a prompt** (open, no conversation yet) forks into another empty session: nothing is
+  copied or created in Letta, the child takes the model, effort and mode chosen for the source so far, and each
+  gets its own conversation with its first prompt. The child's record holds `parentSessionId` only, until then.
+  Unlike other never-prompted sessions it has a file from the start; deleting it removes the file. A fork that
+  arrives while the source's first prompt is creating the conversation waits for it (the setup lock) and forks
+  that conversation.
+- **A busy source is forked without waiting.** The fork takes the source's session lock (so the source is not
+  opened, closed or deleted meanwhile) but not its turn lock: a turn may be waiting for the user indefinitely.
+  The child is a copy of what Letta has stored at that moment and starts idle. It inherits no pending approval,
+  active tool, queued or held prompt, open question or background work: those live in the source's runtime and
+  in lacp's `Session`, and neither is copied. The source's turn, its permission request and its held prompts are
+  not touched. Run against Letta Code 0.34.98:
+  - _During a running turn_, the child holds the turn's prompt and none of its answer (whatever of the answer
+    Letta had stored would be there too). The source's answer arrives in the source only.
+  - _During a pending approval_, the child holds the `approval_request_message` row with no request behind it.
+    A replay before its first prompt shows that call as finished, because a replay closes every call its rows
+    leave open. On the child's first prompt Letta itself stores a `tool_return_message` for the call ("The agent
+    harness automatically closed this stale pending tool call …", `status: "error"`) and one more
+    `user_message` row with an `otid` of its own, which is its `<system-reminder>` about the environment. A
+    replay then shows the call as failed with that text, and not the reminder, which the translator drops like
+    every reminder row.
+- **Permission mode.** The child's runtime starts in the open source's mode unless one is configured
+  (`LACP_PERMISSION_MODE`), so a fork is never freer than its source. A closed source has no mode to pass on:
+  the child starts as a resumed session does.
+- **After a compaction** the child holds what was in context: on the local backend the copied rows begin at the
+  summary row (run for #12's research), and Letta's docs say the same of Letta Cloud ("shares the same
+  in-context messages"). A replay of the child then begins at that compaction and says so, as for any history
+  that begins at one (see "Compactions in a replay"). The source keeps what it had.
+- **Partial failure.** Letta's `conversation_fork` is not interruptible in lacp and is followed by opening the
+  child; if that fails or the request is cancelled (`$/cancel_request`), `abandonFork` closes what was opened,
+  removes the child's record and marks the copied conversation forgotten, exactly as `session/delete` marks one
+  (`deletedAt` in `session-<conversationId>.json`). The copy therefore stays in Letta, visible to Letta Code and
+  Letta's apps, and lacp neither lists nor opens it: no session is left that a client was not given. lacp
+  deletes no conversation, as decided for #13. If the marker cannot be written either, the copy lists under its
+  own conversation id and opens like any conversation. A fork whose `conversation_fork` times out in lacp may
+  have been made by Letta without lacp learning its id; it then lists the same way. If only the child's record
+  cannot be written, the fork succeeds and holds for the process, as for any session (a later lacp lists the
+  conversation under its own id).
+- **Listing, restart, delete, fork again.** The child lists under its `lacp-` id through its conversation's
+  index entry, resumes in a later lacp from its record, and can be forked and deleted like any session.
+  Deleting a parent or a child does not affect the other: they are different conversations. Fork children are
+  not ACP child sessions (`subagent_update`), so the rule that those cannot be deleted does not apply.
+- **Not exposed.** `parentSessionId` is in the record only. Nothing on the wire names a session's parent, and
+  `session/list` does not report it.
 
 ## History replay
 
@@ -671,6 +752,10 @@ Tool calls are presented with the MCP tool's title and its `readOnlyHint`, throu
   in-test Streamable HTTP server; `test/acp-mcp.test.ts` covers the bridge end to end through the ACP server.
 - `test/e2e.test.ts` runs the same stack against a real Letta Code install with its offline deterministic backend
   (opt-in with `LACP_E2E_LETTA`).
+- `test/session-fork.test.ts` covers `session/fork` on the fake, which answers `conversation_fork` as Letta Code
+  0.34.98 does (a new conversation, copied rows under new ids with the user rows' `otid` kept). The `session/fork`
+  cases of `test/e2e.test.ts` run it against a real Letta Code, one of them with the scripted model's
+  `SLOW_ANSWER`, so that a fork can be made while a turn runs.
 - `test/questions.test.ts` replays the frames of a real question (`test/fixtures/question-frames.json`, through
   `test/helpers/QuestionFrames.ts`) with a test's own questions filled in; `test/question-frames.test.ts` asserts
   what the capture itself shows.

@@ -259,6 +259,29 @@ export class AcpServer extends Context.Service<AcpServer, {
           Features.advertised((c) => ({ ...c, session: { ...c.session, delete: {} } }), [
             Method.handle(V2.DeleteSession, ({ sessionId }) => rpc(agent.deleteSession(sessionId)).pipe(Effect.as({})))
           ]),
+          // Head forks only: the child is a new session on a copy Letta makes of the conversation
+          // (see `Agent.forkSession`). No cursors are announced, so every cut point is refused.
+          Features.advertised((c) => ({ ...c, session: { ...c.session, fork: {} } }), [
+            Method.handle(V2.ForkSession, (params) => {
+              const cutPoint = V2.forkCutPoint(params)
+              if (Option.isSome(cutPoint)) {
+                return Effect.fail(RpcError.invalidParams({
+                  field: cutPoint.value,
+                  reason: "lacp forks a session at its latest position only and announces no cursors to fork at"
+                }))
+              }
+              return Mcp.fromWire(2, params.mcpServers ?? undefined).pipe(
+                Effect.flatMap((mcpServers) =>
+                  rpc(agent.forkSession({ sessionId: params.sessionId, cwd: params.cwd, mcpServers }))
+                ),
+                Effect.map((setup) => ({
+                  sessionId: setup.sessionId,
+                  configOptions: ProjectV2.configOptions(setup.configOptions, everyModel),
+                  availableCommands: ProjectV2.commands(setup.commands)
+                }))
+              )
+            })
+          ]),
           Features.baseline([
             Method.handle(V2.Login, authenticate),
             Method.handle(

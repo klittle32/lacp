@@ -30,6 +30,12 @@
  *    checks on its own: each delete must succeed, none may be of a prompted
  *    thread (those resumed in steps 3 and 7, after the first delete), and lacp
  *    must have forgotten no conversation.
+ * 10. T3's own fork action on a finished thread, and a prompt in the fork (run
+ *     after step 5, before the context window shrinks): T3 must send one
+ *     `session/fork` without a cut point, prompt the returned session with no
+ *     `session/resume`, and show the source's turn and the fork's answer with
+ *     no "Unsupported ACP update" row. The fork must have a record of its own
+ *     with its conversation and its parent, and the source no further prompt.
  *
  * Letta Code runs on its local backend against the scripted model in
  * test/fixtures/scripted-model.mjs, so no Letta account or model provider is
@@ -85,6 +91,7 @@ const SPAWN_WORKER = "SPAWN_WORKER and list the directory"
 const FAIL_ONCE = "FAIL_ONCE and say hello"
 const THINK_ALOUD = "THINK_ALOUD and carry on"
 const ASK_USER = "ASK_USER which library"
+const FORK_PROMPT = "THINK_ALOUD in the fork"
 /** About 4,000 tokens: three of them fill the 40,000-token window the compaction check gives the agent. */
 const LONG_PROMPT = `Remember this. ${Arr.join(Arr.makeBy(2000, (i) => `item-${i}`), " ")}`
 const COMPACTION_WINDOW = 40_000
@@ -209,6 +216,12 @@ const installT3 = Effect.fnUntraced(function*(config: SmokeConfig) {
 })
 
 const CreatedAgent = Schema.fromJsonString(Schema.Struct({ id: Schema.String }))
+
+/** What the fork check reads of a session's record (`src/agent/SessionIds.ts`). */
+const ForkRecord = Schema.fromJsonString(Schema.Struct({
+  conversationId: Schema.optional(Schema.String),
+  parentSessionId: Schema.optional(Schema.String)
+}))
 
 /** T3's settings: this checkout of lacp as a Local ACP command, on Letta's local backend and the scripted model. */
 const t3Settings = (options: {
@@ -830,6 +843,148 @@ const resumeCompactedCheck = Effect.fnUntraced(function*(page: Page, out: string
       : "; no \"Earlier messages are not shown\" row shows")
 })
 
+/**
+ * T3 Code's own fork action ("Fork from this response", on the last response
+ * of a thread) and a prompt in the fork it opens. T3 sends `session/fork` in
+ * its alpha.3 shape with the fork's first prompt, takes the returned session
+ * as live and prompts it with no `session/resume`. The fork must answer, show
+ * the source's turn above its own, and leave the source's session alone.
+ */
+const forkCheck = Effect.fnUntraced(function*(
+  page: Page,
+  base: string,
+  out: string,
+  logFile: string,
+  lettaHome: string
+) {
+  const path = yield* Path.Path
+  const fs = yield* FileSystem.FileSystem
+  const step = "T3 forks a thread and the fork answers"
+  yield* startThread(page, base, THINK_ALOUD)
+  yield* waitForThread(
+    page,
+    "the thread to fork answers",
+    (text) => /Worked for/.test(text) && Str.includes(text, "Thought about it."),
+    "3 minutes"
+  )
+  const source = page.url()
+  const action = page.locator("button[aria-label=\"Fork from this response\"]")
+  if ((yield* ui(step, () => action.count())) === 0) {
+    return yield* new SmokeFailed({
+      step: "T3 offers its fork action",
+      message: "no \"Fork from this response\" button, although lacp advertises session.fork"
+    })
+  }
+  yield* ui("press Fork from this response", () => action.last().click())
+  yield* waitForThread(
+    page,
+    "T3 opens the fork",
+    (text) => Str.includes(text, "Forked from conversation"),
+    "30 seconds"
+  )
+  if (page.url() === source) {
+    return yield* new SmokeFailed({ step: "T3 opens the fork", message: "T3 stayed in the thread that was forked" })
+  }
+  yield* sendPrompt(page, step, FORK_PROMPT)
+  yield* waitForThread(
+    page,
+    step,
+    (text) => occurrences(text, "Thought about it.") === 2 && occurrences(text, "Worked for") === 2,
+    "3 minutes"
+  )
+  // A late row (an unsupported update, a second run) would show by now.
+  yield* Effect.sleep("2 seconds")
+  const text = yield* threadText(page)
+  yield* screenshot(page, path.join(out, "10-fork.png"))
+  if (Str.includes(text, "Unsupported ACP update")) {
+    return yield* new SmokeFailed({ step, message: "T3 shows an \"Unsupported ACP update\" row" })
+  }
+  // Counted by the messages' own buttons, not by their text: until T3 has named a thread, its title is the prompt.
+  const count = (label: string) => ui(step, () => page.locator(`button[aria-label="${label}"]`).count())
+  const shown = {
+    source: Str.includes(text, THINK_ALOUD),
+    fork: Str.includes(text, FORK_PROMPT),
+    messages: yield* count("Copy message"),
+    responses: yield* count("Fork from this response")
+  }
+  if (!shown.source || !shown.fork || shown.messages !== 4 || shown.responses !== 2) {
+    return yield* new SmokeFailed({
+      step,
+      message: `the fork shows ${shown.messages} messages, ${shown.responses} of them responses` +
+        (shown.source ? "" : ", not the source's prompt") + (shown.fork ? "" : ", not its own prompt")
+    })
+  }
+
+  const lines: ReadonlyArray<string> = Str.split(
+    yield* fs.readFileString(logFile).pipe(Effect.mapError(fail("read lacp.log"))),
+    "\n"
+  )
+  const requests = Arr.filter(lines, (line) => Str.includes(line, String.raw`\"method\":\"session/fork\"`))
+  if (requests.length !== 1) {
+    return yield* new SmokeFailed({ step, message: `${requests.length} session/fork requests in lacp.log` })
+  }
+  // T3 forks the head only: its request names no cut point.
+  if (Arr.some(requests, (line) => /\\"(cursorId|cursor|messageId|position)\\"/.test(line))) {
+    return yield* new SmokeFailed({ step, message: "T3's session/fork names a cut point" })
+  }
+  // lacp's own log message, from src/agent/Agent.ts.
+  const forked = Arr.flatMap(lines, (line) => {
+    const ids = / message="Forked session (\S+) into (\S+): Letta conversation (\S+) /.exec(line)
+    const [from, child, conversation] = [ids?.[1], ids?.[2], ids?.[3]]
+    return from === undefined || child === undefined || conversation === undefined
+      ? []
+      : [{ from, child, conversation }]
+  })
+  const [fork, ...others] = forked
+  if (fork === undefined || others.length > 0) {
+    return yield* new SmokeFailed({ step, message: `lacp forked ${forked.length} sessions for one session/fork` })
+  }
+  const of = (method: string, sessionId: string) =>
+    Arr.filter(
+      lines,
+      (line) =>
+        Str.includes(line, String.raw`\"method\":\"${method}\"`) &&
+        Str.includes(line, String.raw`\"sessionId\":\"${sessionId}\"`)
+    ).length
+  const counts = {
+    prompts: of("session/prompt", fork.child),
+    resumes: of("session/resume", fork.child),
+    sourcePrompts: of("session/prompt", fork.from)
+  }
+  if (counts.prompts !== 1 || counts.resumes !== 0 || counts.sourcePrompts !== 1) {
+    return yield* new SmokeFailed({
+      step: "T3 prompts the fork with no resume",
+      message: `${counts.prompts} session/prompt and ${counts.resumes} session/resume for the fork, and ` +
+        `${counts.sourcePrompts} session/prompt for its source`
+    })
+  }
+  const states = pipe(
+    sentUpdates(Arr.join(lines, "\n")),
+    Arr.filter((update) => update.kind === "state_update" && update.session === fork.child),
+    Arr.map((update) => update.state ?? "")
+  )
+  if (Arr.join(states, ",") !== "running,idle") {
+    return yield* new SmokeFailed({ step, message: `the fork's states were ${Arr.join(states, ", ")}` })
+  }
+  // The fork's record: its own conversation, and its parent.
+  const record = yield* fs.readFileString(
+    path.join(lettaHome, ".letta", "lacp", "sessions", `session-${fork.child}.json`)
+  ).pipe(
+    Effect.flatMap(Schema.decodeEffect(ForkRecord)),
+    Effect.mapError(fail("read the fork's session record"))
+  )
+  if (record.conversationId !== fork.conversation || record.parentSessionId !== fork.from) {
+    return yield* new SmokeFailed({
+      step: "the fork has a record of its own",
+      message: `the record names conversation ${record.conversationId} and parent ${record.parentSessionId}`
+    })
+  }
+  return "T3's \"Fork from this response\" opened a fork; with its first prompt T3 sent one session/fork (alpha.3 "
+    + "shape, no cut point), then prompted the returned session with no session/resume; the fork answered "
+    + "(running, idle), showed the source's turn and its own prompt once each and no unsupported row; its record "
+    + "names its own conversation and its parent, and the source got no further prompt"
+})
+
 /** Counts, in lacp's log, the sessions T3 opened and the Letta conversations they created, which only a prompt may do. */
 const conversationCheck = Effect.fnUntraced(function*(logFile: string, prompted: number) {
   const fs = yield* FileSystem.FileSystem
@@ -994,6 +1149,8 @@ const smoke = Effect.gen(function*() {
     const resumed = yield* resumeCheck(page, out, logFile)
     const retried = yield* retryCheck(page, base, out)
     const asked = yield* questionCheck(page, base, out, logFile)
+    // Before the context window shrinks: a fork keeps its source's model settings.
+    const forked = yield* forkCheck(page, base, out, logFile, lettaHome)
     // Last, so that only this thread's conversation gets the small window (the agent's default for new ones).
     const windowSettings = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
       context_window_limit: COMPACTION_WINDOW
@@ -1012,7 +1169,8 @@ const smoke = Effect.gen(function*() {
     )
     // In the thread the compaction check left open.
     const resumedCompacted = yield* resumeCompactedCheck(page, out, logFile, compacted.prompts)
-    // Five threads were prompted; the resumed ones keep their conversations.
+    // Six threads got a conversation with their first prompt; the resumed ones keep theirs. The fork's
+    // conversation is a copy Letta made, not one a first prompt created.
     return [
       reported,
       stopped,
@@ -1021,8 +1179,9 @@ const smoke = Effect.gen(function*() {
       asked,
       compacted.result,
       resumedCompacted,
-      yield* conversationCheck(logFile, 5),
-      yield* deleteCheck(logFile, lettaHome)
+      yield* conversationCheck(logFile, 6),
+      yield* deleteCheck(logFile, lettaHome),
+      forked
     ]
   }).pipe(Effect.tapError(() => screenshot(page, path.join(out, "failure.png")).pipe(Effect.ignore)))
   for (const result of results) yield* Console.log(`✓ ${result}`)

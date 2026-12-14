@@ -17,7 +17,8 @@ as they are in your terminal.
 - **Editor-native experience.** Streaming answers and reasoning, tool calls with diffs and file locations, shell
   commands as terminals, permission prompts (including Letta's "always allow" rules), plans, slash commands
   (including mod commands), model, effort and mode switching, session list / load / resume with history replay,
-  usage. Deleting a session in the editor hides it there and never deletes the Letta conversation.
+  usage. Deleting a session in the editor hides it there and never deletes the Letta conversation. Forking a
+  session (ACP v2) gives a new session on a copy of the conversation, on the same agent.
 
 ## Requirements
 
@@ -183,6 +184,30 @@ ACP client ──stdio, JSON-RPC (ACP v1 or v2)──▶ lacp ──WebSocket─
   - The marker lives in your home directory, so it applies to every editor that runs `lacp` as you on this
     machine.
   - ACP v1 has no `session/delete`, so v1 clients (Zed's stable channel) offer no delete for `lacp`.
+- **Forking a session copies the conversation, not the agent.** When an ACP v2 client forks a session
+  (`session/fork`; T3 Code's "Fork from this response", Zed's v2 preview), Letta Code copies the conversation as
+  it stands and `lacp` opens the copy as a new session with its own id. From there the two go their own ways: a
+  prompt in one never changes the other.
+  - **Memory is shared with the parent.** Both conversations belong to the same Letta agent, so what the agent
+    learns or writes to its memory in one is there in the other. Only the message history is separate.
+  - **Only the latest point can be forked.** A request to fork from an earlier message is refused
+    (`-32602`) and never quietly forks the latest point instead. `lacp` announces no cursors, so a well-behaved
+    client does not ask. T3 Code forks from a thread's last response; asked to fork from an earlier one, it
+    refuses by itself.
+  - **A fork of a compacted conversation starts at the last summary.** Once Letta Code has summarized older
+    messages to make room, the copy holds the summary and the messages after it, not the ones before. The
+    original keeps whatever history it had.
+  - **Work in progress is not copied.** Forking while the agent is working, or waiting for you to approve a
+    tool or answer a question, does not wait and does not disturb the original. The fork starts idle with what
+    was stored at that moment: a tool call that was waiting for approval shows in the fork as failed (Letta
+    Code closes it with a note of its own on the fork's first prompt), and an answer still being written is not
+    there. The fork starts in the original's permission mode.
+  - `lacp` remembers which session a fork came from in the fork's record
+    (`~/.letta/lacp/sessions/session-<id>.json`, `parentSessionId`); Letta keeps no such link. Clients are not
+    told. A fork lists, resumes, forks and deletes like any other session, and deleting one side leaves the other.
+  - If a fork fails after Letta Code made the copy, the copy stays in Letta (nothing is ever deleted there) and
+    `lacp` hides it, as it hides a deleted session.
+  - ACP v1 has no `session/fork`, so v1 clients offer no fork for `lacp`.
 - Tool calls run inside Letta Code, with its permission rules. When Letta needs approval, `lacp` asks the editor
   (`session/request_permission`) and forwards the answer, including "always allow" suggestions.
 - When the agent wants to ask you something (Letta Code's `AskUserQuestion` tool), editors that support ACP v2
@@ -248,7 +273,10 @@ More detail: [docs/architecture.md](docs/architecture.md). Why both ACP versions
 - Client MCP servers using the deprecated SSE transport are skipped (stdio and Streamable HTTP are supported).
   A bridged tool call may take at most 5 minutes, Letta's limit for external tools.
 - Client file-system and terminal capabilities are not used: tools run in Letta Code on your machine.
-- Session forking is not offered.
+- A session can be forked at its latest point only, and only by ACP v2 clients. The fork shares the agent's
+  memory with its parent, and a fork of a compacted conversation starts at the last summary (see "How it
+  works"). `session/fork` is still an unstable part of the ACP v2 draft and may change. On Letta Cloud it was
+  not run: the behavior there is taken from Letta's documentation.
 - Deleting a session hides it in `lacp` and leaves the Letta conversation in place (see "How it works"). A
   client's own wording may promise more: T3 Code's session list asks "Permanently delete native ACP session?",
   and Zed's button says "Delete Thread". Neither removes anything from Letta.
@@ -293,8 +321,9 @@ prompt shown once, no unsupported row), that Letta's retries show as readable ro
 typed answer both reach the model, that a compaction shows in the
 turn it happened in (no unsupported row, no run of T3's own), that the compacted thread resumes with its stored
 compaction replayed (no run of T3's own, no unsupported row, each prompt shown once), that only the
-threads it prompted (not T3's provider checks) created Letta conversations, and that the `session/delete` calls
-T3 makes on its own succeed and forget no conversation. Screenshots, `lacp.log` and T3's
+threads it prompted (not T3's provider checks) created Letta conversations, that the `session/delete` calls
+T3 makes on its own succeed and forget no conversation, and that T3's own "Fork from this response" opens a fork
+that answers its first prompt with no resume and shows the original's turn above it. Screenshots, `lacp.log` and T3's
 output go to the directory it prints (macOS and Linux):
 
 ```sh

@@ -7,6 +7,8 @@
 // - The follow-up turn Letta runs with the subagent's <task-notification> reports.
 // - "FAIL_ONCE" fails the first request for it with HTTP 503 (Letta retries), then answers.
 // - "THINK_ALOUD" answers with reasoning ("Thinking it over.") and then text ("Thought about it.").
+// - "SLOW_ANSWER" answers "Slow answer." after SCRIPTED_MODEL_SLOW_MS (default 3000), so a test can act
+//   while the turn is running.
 // - "ASK_USER" makes the agent ask the user one question with the AskUserQuestion tool, when Letta offers
 //   it ("No question tool was offered." otherwise). After the tool's receipt the agent says it is waiting.
 // - The turn Letta runs for the answer (a <task-notification> with an <ask-user-question-response>)
@@ -99,6 +101,10 @@ const reply = async (body) => {
         function: { name: tool, arguments: JSON.stringify(args) }
       }]
     }]
+  }
+  if (user.includes("SLOW_ANSWER")) {
+    await sleep(Number(process.env.SCRIPTED_MODEL_SLOW_MS ?? 3000))
+    return [{ content: "Slow answer." }]
   }
   if (user.includes("THINK_ALOUD")) {
     return [{ reasoning_content: "Thinking it over." }, { content: "Thought about it." }]

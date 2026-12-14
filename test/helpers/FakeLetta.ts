@@ -35,6 +35,20 @@ export interface FakeLetta {
   waitFor(predicate: (command: Command) => boolean): Effect.Effect<Command>
   /** The conversation `runtime_start` created last (sessions get one with their first prompt). */
   readonly conversation: Effect.Effect<string>
+  /**
+   * Gives a conversation stored messages, oldest first: `conversation_messages_list`
+   * returns them (in one page), and `conversation_fork` copies them.
+   */
+  store(conversationId: string, rows: ReadonlyArray<Record<string, unknown>>): Effect.Effect<void>
+  /** A conversation's stored messages, oldest first. */
+  stored(conversationId: string): Effect.Effect<ReadonlyArray<Record<string, unknown>>>
+  /** Every `conversation_fork` answered so far: the source and the new conversation. */
+  readonly forks: Effect.Effect<ReadonlyArray<Fork>>
+}
+
+export interface Fork {
+  readonly from: string
+  readonly id: string
 }
 
 export interface Gate {
@@ -174,6 +188,9 @@ export const make = Effect.gen(function*() {
   const settings = new Map<string, Record<string, unknown>>()
   const settingsOf = (id: string) => settings.get(id) ?? { reasoning_effort: "medium", context_window_limit: 200_000 }
   const cliCalls = yield* Ref.make<ReadonlyArray<ReadonlyArray<string>>>([])
+  /** Stored messages per conversation, oldest first, for the conversations a test gave some. */
+  const rows = new Map<string, ReadonlyArray<Record<string, unknown>>>()
+  const forks = new Array<Fork>()
 
   const emit = (frame: Record<string, unknown>) =>
     Schema.decodeUnknownEffect(FrameHeader)(frame).pipe(
@@ -248,7 +265,29 @@ export const make = Effect.gen(function*() {
         conversation: { id: c.conversation_id, agent_id: AGENT_ID, model_settings: settingsOf(c.conversation_id) }
       }
     },
-    conversation_messages_list: () => ({ success: true, messages: [], has_more: false, next_before: null }),
+    conversation_messages_list: (command) => ({
+      success: true,
+      messages: Arr.reverse(
+        rows.get((command as Extract<Command, { type: "conversation_messages_list" }>).conversation_id) ?? []
+      ),
+      has_more: false,
+      next_before: null
+    }),
+    // As Letta Code 0.34.98 forks: a new conversation on the same agent with the source's model
+    // settings. Every copied row gets a new id, a user row keeps its `otid`, and the new
+    // conversation's record does not name its source.
+    conversation_fork: (command) => {
+      const from = (command as Extract<Command, { type: "conversation_fork" }>).conversation_id
+      if (from === "missing") return { success: false, error: `Conversation ${from} not found` }
+      const id = `conv-${conversations.next++}`
+      forks.push({ from, id })
+      if (settings.has(from)) settings.set(id, settingsOf(from))
+      const copied = rows.get(from)
+      if (copied !== undefined) {
+        rows.set(id, Arr.map(copied, (row, index) => ({ ...row, id: `${id}-row-${index + 1}` })))
+      }
+      return { success: true, conversation: { id, agent_id: AGENT_ID } }
+    },
     conversation_list: () => ({
       success: true,
       conversations: [
@@ -365,7 +404,10 @@ export const make = Effect.gen(function*() {
     conversation: Effect.suspend(() => {
       const last = conversations.created.at(-1)
       return last === undefined ? Effect.die("no conversation has been created") : Effect.succeed(last)
-    })
+    }),
+    store: (conversationId, stored) => Effect.sync(() => void rows.set(conversationId, stored)),
+    stored: (conversationId) => Effect.sync(() => rows.get(conversationId) ?? []),
+    forks: Effect.sync(() => [...forks])
   }
   return fake
 })

@@ -46,11 +46,13 @@ import * as Commands from "../letta/Commands.ts"
 import * as History from "../letta/History.ts"
 import {
   AbortMessageResponse,
+  ConversationForkResponse,
   ConversationListResponse,
   ConversationRetrieveResponse,
   ExecuteCommandResponse,
   GetCwdMapResponse,
-  InputAccepted
+  InputAccepted,
+  type PermissionMode
 } from "../letta/Protocol.ts"
 import * as Questions from "../letta/Questions.ts"
 import * as Translator from "../letta/Translator.ts"
@@ -59,7 +61,14 @@ import type { McpServerConfig } from "../mcp/Config.ts"
 import { AGENT_NAME, AGENT_TITLE, VERSION } from "../Version.ts"
 import { AgentResolver } from "./AgentResolver.ts"
 import { AcpClient } from "./Client.ts"
-import { type AgentError, PromptCancelled, PromptRejected, SessionNotFound, unavailable } from "./Errors.ts"
+import {
+  type AgentError,
+  AgentUnavailable,
+  PromptCancelled,
+  PromptRejected,
+  SessionNotFound,
+  unavailable
+} from "./Errors.ts"
 import {
   closeCompaction,
   completeTurn,
@@ -79,7 +88,7 @@ import * as PromptKeys from "./PromptKeys.ts"
 import { type StartedRuntime, startRuntime } from "./Runtime.ts"
 import { type Attachment, makeSession, type Session, targetOf, translatorContext } from "./Session.ts"
 import { SessionIds } from "./SessionIds.ts"
-import { configOptions, DEFAULT_PERMISSION_MODE, initialSettings, Settings } from "./Settings.ts"
+import { configOptions, DEFAULT_PERMISSION_MODE, initialSettings, type SessionSettings, Settings } from "./Settings.ts"
 import type { TurnResult } from "./Turn.ts"
 import * as Turn from "./Turn.ts"
 
@@ -252,6 +261,23 @@ export class Agent extends Context.Service<Agent, {
    * not: closed, but still listed and still there to open.
    */
   deleteSession(sessionId: string): Effect.Effect<void, AgentError>
+  /**
+   * Forks a session at its head (`session/fork`): a new session, with an id
+   * of its own, on a copy Letta makes of the source's conversation. The child
+   * is open and takes prompts when this returns; none of the copied history
+   * is emitted, a client replays it with `loadSession`. The source is not
+   * changed and need not be open. An unknown or forgotten source fails with
+   * {@link SessionNotFound}.
+   *
+   * The child is on the source's agent, so the two share its memory. It takes
+   * nothing of the source's work in progress: a turn, an approval or a
+   * question the source waits on stays the source's.
+   */
+  forkSession(input: {
+    readonly sessionId: string
+    readonly cwd: string
+    readonly mcpServers: ReadonlyArray<McpServerConfig>
+  }): Effect.Effect<SessionSetup, AgentError>
   /**
    * The foreground state of a session, for v2 `session/resume` snapshots. It
    * waits its turn at the session's gate to the client, so it is the state
@@ -655,16 +681,19 @@ export class Agent extends Context.Service<Agent, {
         readonly cwd: string
         readonly mcpServers: ReadonlyArray<McpServerConfig>
         readonly replay: boolean
+        /** The permission mode to start in when none is configured: a fork starts in its source's. */
+        readonly mode?: Option.Option<PermissionMode>
       }) =>
         inSessionScope(input, (scope, conn, mcp) =>
           Effect.gen(function*() {
             const stored = yield* storedConversation(conn, input.sessionId, input.conversationId, input.cwd)
+            const mode = Option.orElse(config.permissionMode, () => input.mode ?? Option.none())
             const started = yield* startRuntime(conn, scope, {
               agentId: stored.agentId,
               conversationId: Option.some(input.conversationId),
               cwd: input.cwd,
               tools: yield* mcp.tools,
-              mode: config.permissionMode
+              mode
             })
             const session = yield* makeSession({
               id: input.sessionId,
@@ -673,7 +702,7 @@ export class Agent extends Context.Service<Agent, {
               scope,
               mcp,
               mcpServers: input.mcpServers,
-              settings: initialSettings(started.response, yield* settings.catalog(conn), config.permissionMode),
+              settings: initialSettings(started.response, yield* settings.catalog(conn), mode),
               commands: [],
               path
             })
@@ -1239,6 +1268,148 @@ export class Agent extends Context.Service<Agent, {
         yield* Effect.uninterruptible(Effect.forEach(others, (session) => closeSession(session.id), { discard: true }))
       })
 
+      // --- forking -----------------------------------------------------------
+
+      /**
+       * What a fork starts from; the caller holds the source's lock. No
+       * conversation means a source that is open and never had a prompt.
+       */
+      const forkSource = Effect.fnUntraced(function*(conn: LettaConnection, sessionId: string, cwd: string) {
+        // A deleted session is unknown under every id its conversation has, as for a resume.
+        if (yield* sessionIds.forgotten(sessionId)) return yield* new SessionNotFound({ sessionId })
+        const open = sessions.get(sessionId)
+        if (open !== undefined) {
+          // A first prompt may be creating the conversation right now: the fork is of that one.
+          yield* Semaphore.withPermits(open.setupLock, 1)(Effect.void)
+          return {
+            conversationId: Option.map(open.attachment, (attachment) => attachment.runtime.conversation_id),
+            settings: Option.some(open.settings)
+          }
+        }
+        const conversationId = sessionIds.isProvisional(sessionId)
+          ? yield* sessionIds.conversationOf(sessionId)
+          : Option.some(sessionId)
+        // An id of lacp's that is not open and has no conversation names nothing to copy.
+        if (Option.isNone(conversationId)) return yield* new SessionNotFound({ sessionId })
+        yield* storedConversation(conn, sessionId, conversationId.value, cwd)
+        return { conversationId, settings: Option.none<SessionSettings>() }
+      })
+
+      /**
+       * Undoes a fork that did not finish: the child is closed and its record
+       * removed, so no session is left that the client was not given.
+       *
+       * A conversation Letta already made for it stays in Letta, as every
+       * conversation does: lacp deletes none. It is forgotten here, as
+       * `session/delete` forgets one, so the failed fork does not turn up in
+       * `session/list` under the conversation's own id.
+       */
+      const abandonFork = (childId: string, copy: Option.Option<string>) =>
+        withSessionLock(childId)(closeOpenSession(childId)).pipe(
+          Effect.andThen(sessionIds.remove(childId)),
+          Effect.andThen(Option.match(copy, {
+            onNone: () => Effect.void,
+            onSome: (conversationId) =>
+              sessionIds.forget(conversationId).pipe(
+                Effect.matchEffect({
+                  onSuccess: () =>
+                    Effect.logWarning(
+                      `The fork into Letta conversation ${conversationId} could not be opened as a session: the ` +
+                        "conversation stays in Letta and is hidden from this lacp"
+                    ),
+                  onFailure: (error) =>
+                    Effect.logWarning(
+                      `The fork into Letta conversation ${conversationId} could not be opened as a session, and ` +
+                        `the conversation could not be hidden, so it lists under its own id: ${error.message}`
+                    )
+                })
+              )
+          }))
+        )
+
+      const forkSession = Effect.fn("Agent.forkSession")(function*(input: {
+        readonly sessionId: string
+        readonly cwd: string
+        readonly mcpServers: ReadonlyArray<McpServerConfig>
+      }) {
+        const conn = yield* connection
+        // An id of its own: keyed prompt ids derive from it (PromptKeys.ts), and Letta's
+        // record of the source's prompts is not copied, so the child must not reuse them.
+        const childId = yield* sessionIds.make
+        /** The conversation Letta made for the child, from the moment it exists. */
+        const made = { conversationId: Option.none<string>() }
+        return yield* Effect.gen(function*() {
+          // Under the source's lock: the source is not opened, closed or deleted meanwhile.
+          // Not under its turn lock: a fork never waits for the source's turn, which may be
+          // waiting for the user. Letta copies what it has stored at that moment.
+          const source = yield* withSessionLock(input.sessionId)(Effect.gen(function*() {
+            const from = yield* forkSource(conn, input.sessionId, input.cwd)
+            if (Option.isNone(from.conversationId)) return from
+            const conversationId = from.conversationId.value
+            // Not interruptible: once Letta has made the copy, lacp must know its id to account for it.
+            yield* conn.call(
+              (request_id) => ({ type: "conversation_fork", request_id, conversation_id: conversationId }),
+              ConversationForkResponse,
+              { timeout: "60 seconds" }
+            ).pipe(
+              Effect.mapError(unavailable),
+              Effect.flatMap((response) => {
+                const copy = response.conversation
+                return Predicate.isNullish(copy)
+                  ? Effect.fail(
+                    new AgentUnavailable({
+                      message: response.error ?? `Letta Code did not fork conversation ${conversationId}`,
+                      auth: false
+                    })
+                  )
+                  : Effect.sync(() => {
+                    made.conversationId = Option.some(copy.id)
+                  })
+              }),
+              Effect.uninterruptible
+            )
+            return from
+          }))
+
+          if (Option.isNone(made.conversationId)) {
+            // The source never had a prompt, so there is nothing to copy: the child is a new
+            // session with the model, effort and mode chosen for the source so far.
+            const child = yield* withSessionLock(childId)(openPending({ ...input, sessionId: childId }))
+            if (Option.isSome(source.settings)) {
+              const chosen = source.settings.value
+              child.settings.mode = chosen.mode
+              child.settings.model = chosen.model
+              child.settings.effort = chosen.effort
+              child.settings.contextWindow = chosen.contextWindow
+            }
+            yield* sessionIds.upsert(childId, { parentSessionId: input.sessionId })
+            yield* Effect.logInfo(
+              `Forked session ${input.sessionId}, which has no Letta conversation yet, into the new session ${childId}`
+            )
+            return yield* publish(child, Option.none())
+          }
+
+          const conversationId = made.conversationId.value
+          // The runtime starts before the response: T3 Code prompts the child without resuming it.
+          const { session } = yield* withSessionLock(childId)(openSession({
+            ...input,
+            sessionId: childId,
+            conversationId,
+            replay: false,
+            mode: Option.flatMap(source.settings, (settings) => settings.mode)
+          }))
+          yield* sessionIds.upsert(childId, { conversationId, parentSessionId: input.sessionId })
+          yield* Effect.logInfo(
+            `Forked session ${input.sessionId} into ${childId}: Letta conversation ${conversationId} ` +
+              `(agent ${session.agentId}) is a copy of the source's, which was not changed`
+          )
+          return yield* publish(session, Option.none())
+        }).pipe(
+          // Also when the request is cancelled: until it is answered, nobody has the child's id.
+          Effect.onError(() => Effect.suspend(() => abandonFork(childId, made.conversationId)))
+        )
+      })
+
       return Agent.of({
         warmup: appServer.warmup,
         newSession,
@@ -1249,6 +1420,7 @@ export class Agent extends Context.Service<Agent, {
         setConfigOption,
         closeSession,
         deleteSession,
+        forkSession,
         foreground: (sessionId) => whenLive(sessionId)(Effect.sync(() => sessions.get(sessionId)?.foreground ?? "idle"))
       })
     })

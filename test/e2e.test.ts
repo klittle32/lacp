@@ -1012,4 +1012,324 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     300_000
   )
+
+  // `session/fork`, on Letta Code 0.34.98 with its local backend. Letta copies the conversation
+  // (`conversation_fork`); lacp gives the copy a session id and a record of its own.
+  describe("session/fork", () => {
+    const record = (host: E2eHost, sessionId: string) =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        return yield* fs.readFileString(
+          host.path.join(host.home, ".letta", "lacp", "sessions", `session-${sessionId}.json`)
+        ).pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
+            conversationId: Schema.String,
+            parentSessionId: Schema.optional(Schema.String)
+          }))))
+        )
+      })
+
+    /** Conversations' stored rows, oldest first, read from Letta without lacp's session layer. */
+    const storedRows = (host: E2eHost, conversationIds: ReadonlyArray<string>) =>
+      Effect.gen(function*() {
+        const options = optionsOn(host)
+        const conn = yield* Layer.build(realLetta.pipe(
+          Layer.provide(LacpConfig.layerTest(options.config)),
+          Layer.provide(Host.layerTest(options.host))
+        )).pipe(Effect.flatMap((context) => Context.get(context, LettaAppServer).connection))
+        return yield* Effect.forEach(conversationIds, (conversationId) =>
+          History.pages(conn, conversationId).pipe(
+            Stream.runCollect,
+            Effect.map((pages): ReadonlyArray<any> => Arr.reverse(pages.flat()))
+          ))
+      }).pipe(Effect.scoped)
+
+    /** One prompt and its whole turn. Returns the id of the prompt's message. */
+    const turn = (client: TestClient, sessionId: string, text: string) =>
+      Effect.gen(function*() {
+        const receipt = yield* client.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] })
+        assert.isUndefined(receipt.error)
+        const messageId = receipt.result.messageId as string
+        yield* client.update((u) => u.sessionUpdate === "user_message" && u.messageId === messageId)
+        const from = pipe(
+          yield* client.updates,
+          Arr.findFirstIndex((u) => u.messageId === messageId),
+          Option.getOrElse(() => 0)
+        )
+        yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "idle", from)
+        return messageId
+      })
+
+    const replay = (client: TestClient, host: E2eHost, sessionId: string) =>
+      Effect.gen(function*() {
+        const from = (yield* client.updates).length
+        const resumed = yield* client.request("session/resume", {
+          sessionId,
+          cwd: host.cwd,
+          replayFrom: { type: "start" }
+        })
+        assert.isUndefined(resumed.error)
+        return (yield* client.updates).slice(from)
+      })
+
+    const listed = (client: TestClient) =>
+      client.request("session/list", {}).pipe(
+        Effect.map((reply) => Arr.map(reply.result.sessions as Array<any>, (s) => s.sessionId as string))
+      )
+
+    /** The prompts a replay rebuilt, by message id, in order. */
+    const userIds = (updates: ReadonlyArray<any>) =>
+      pipe(messageIds(updates), Arr.filter((m) => m.kind === "user"), Arr.map((m) => m.messageId))
+
+    it.live(
+      "ACP v2: prompting a fork leaves the source's stored rows unchanged, and the fork resumes in a later lacp",
+      () =>
+        Effect.gen(function*() {
+          const host = yield* makeHost()
+
+          // A source with one finished turn, made by one lacp and left closed.
+          const source = yield* Effect.gen(function*() {
+            const client = yield* serveOn(host)
+            const init = yield* client.request("initialize", initializeHybrid)
+            assert.deepStrictEqual(init.result.capabilities.session.fork, {})
+            const sessionId = (yield* client.request("session/new", { cwd: host.cwd })).result.sessionId as string
+            const messageId = yield* turn(client, sessionId, "hello")
+            return { sessionId, messageId, conversationId: (yield* record(host, sessionId)).conversationId }
+          }).pipe(Effect.scoped)
+          const [before] = yield* storedRows(host, [source.conversationId])
+          assert.isAbove(before?.length ?? 0, 1)
+
+          const child = yield* Effect.gen(function*() {
+            const client = yield* serveOn(host)
+            yield* client.request("initialize", initializeHybrid)
+            // Open, as in a client that forks the thread it shows.
+            assert.isUndefined(
+              (yield* client.request("session/resume", { sessionId: source.sessionId, cwd: host.cwd })).error
+            )
+            const from = (yield* client.updates).length
+            // T3 Code's request: the alpha.3 shape.
+            const forked = yield* client.request("session/fork", {
+              sessionId: source.sessionId,
+              cwd: host.cwd,
+              mcpServers: [],
+              additionalDirectories: []
+            })
+            assert.isUndefined(forked.error)
+            const sessionId = forked.result.sessionId as string
+            assert.match(sessionId, /^lacp-/)
+            assert.notStrictEqual(sessionId, source.sessionId)
+            assert.isArray(forked.result.configOptions)
+            // The response carries no history, and no replay was sent for it.
+            assert.deepStrictEqual(messageIds((yield* client.updates).slice(from)), [])
+            const stored = yield* record(host, sessionId)
+            assert.notStrictEqual(stored.conversationId, source.conversationId)
+            assert.strictEqual(stored.parentSessionId, source.sessionId)
+
+            // No resume: the fork takes prompts straight away, as T3 Code sends them.
+            const prompts = [yield* turn(client, sessionId, "hello"), yield* turn(client, sessionId, "hello")]
+            assert.includeMembers(yield* listed(client), [sessionId, source.sessionId])
+            // Zed's flow: the open fork is resumed with a replay, and holds the source's turn first.
+            const replayed = userIds(yield* replay(client, host, sessionId))
+            assert.deepStrictEqual(replayed, [source.messageId, ...prompts])
+            // The source replays as it was.
+            assert.deepStrictEqual(userIds(yield* replay(client, host, source.sessionId)), [source.messageId])
+            return { sessionId, prompts, conversationId: stored.conversationId }
+          }).pipe(Effect.scoped)
+
+          // Letta itself: the source's rows are the rows it had before the fork, to the byte.
+          const [after, copy] = yield* storedRows(host, [source.conversationId, child.conversationId])
+          assert.deepStrictEqual(after, before)
+          // The copy has rows of its own: new ids, the source's prompt under the same `otid`.
+          const rows = yield* decodeRows(copy)
+          assert.deepStrictEqual(
+            pipe(rows, Arr.filter((row) => Predicate.isString(row.otid)), Arr.map((row) => row.otid)),
+            [source.messageId, ...child.prompts]
+          )
+          assert.isTrue(Arr.every(copy ?? [], (row) => row.conversation_id === child.conversationId))
+
+          // A later lacp, and a new App Server: the fork is listed and resumes under its own id.
+          yield* Effect.gen(function*() {
+            const client = yield* serveOn(host)
+            yield* client.request("initialize", initializeHybrid)
+            assert.includeMembers(yield* listed(client), [child.sessionId, source.sessionId])
+            assert.deepStrictEqual(
+              userIds(yield* replay(client, host, child.sessionId)),
+              [source.messageId, ...child.prompts]
+            )
+            const next = yield* turn(client, child.sessionId, "hello")
+            // A fork of the fork, and a delete of the fork: each is a session like any other.
+            const grandchild = (yield* client.request("session/fork", { sessionId: child.sessionId, cwd: host.cwd }))
+              .result.sessionId as string
+            assert.deepStrictEqual(
+              userIds(yield* replay(client, host, grandchild)),
+              [source.messageId, ...child.prompts, next]
+            )
+            assert.strictEqual((yield* record(host, grandchild)).parentSessionId, child.sessionId)
+            assert.deepStrictEqual((yield* client.request("session/delete", { sessionId: child.sessionId })).result, {})
+            const left = yield* listed(client)
+            assert.notInclude(left, child.sessionId)
+            assert.includeMembers(left, [grandchild, source.sessionId])
+            assert.strictEqual(
+              (yield* client.request("session/fork", { sessionId: child.sessionId, cwd: host.cwd })).error?.code,
+              -32002
+            )
+          }).pipe(Effect.scoped)
+          const [untouched] = yield* storedRows(host, [source.conversationId])
+          assert.deepStrictEqual(untouched, before)
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      300_000
+    )
+
+    it.live(
+      "ACP v2: a fork made while the source waits for an approval inherits no approval, and replays sensibly",
+      () =>
+        Effect.gen(function*() {
+          const host = yield* makeHost()
+          const ids = yield* Effect.gen(function*() {
+            const client = yield* serveOn(host)
+            // The source's approval stays open for the whole test.
+            yield* client.setPermissionPolicy(unanswered)
+            yield* client.request("initialize", initializeHybrid)
+            const sessionId = (yield* client.request("session/new", { cwd: host.cwd })).result.sessionId as string
+            const asked = yield* client.request("session/prompt", {
+              sessionId,
+              prompt: [{ type: "text", text: "please inspect $TRANSCRIPT_PATH" }]
+            })
+            yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "requires_action")
+
+            const forked = yield* client.request("session/fork", { sessionId, cwd: host.cwd })
+            assert.isUndefined(forked.error)
+            const childId = forked.result.sessionId as string
+            // The fork waits for nothing. Its copy of the call is in its history, with no request behind it.
+            const first = yield* replay(client, host, childId)
+            assert.deepStrictEqual(
+              pipe(first, Arr.filter((u) => u.sessionUpdate === "state_update"), Arr.map((u) => u.state)),
+              ["idle"]
+            )
+            assert.deepStrictEqual(userIds(first), [asked.result.messageId])
+            assert.isTrue(Arr.some(first, (u) => u.sessionUpdate === "tool_call_update" && u.status === "pending"))
+
+            const prompt = yield* turn(client, childId, "hello")
+            // One request in all: the source's, still open. The fork raised none and answered none.
+            const requests = yield* client.agentRequests
+            assert.deepStrictEqual(Arr.map(requests, (m) => m.params.sessionId), [sessionId])
+            assert.deepStrictEqual(yield* client.agentNotifications, [])
+
+            // Letta closed the fork's copy of the call itself, with its own note as the result, and
+            // put its environment reminder before the prompt. A replay shows the failed call and the
+            // two prompts: the reminder is not a message of the user's.
+            const second = yield* replay(client, host, childId)
+            assert.deepStrictEqual(userIds(second), [asked.result.messageId, prompt])
+            const closed = Arr.findFirst(second, (u) => u.sessionUpdate === "tool_call_update" && u.status === "failed")
+            assert.isTrue(Option.isSome(closed))
+            assert.match(
+              Option.getOrThrow(closed).content[0].content.text,
+              /automatically closed this stale pending tool call/
+            )
+            assert.isFalse(
+              Arr.some(second, (u) => u.sessionUpdate === "user_message_chunk" && u.content.text.includes("<system-"))
+            )
+            return { childId, prompt, child: (yield* record(host, childId)).conversationId }
+          }).pipe(Effect.scoped)
+
+          // What Letta stored for the fork's first prompt: the tool return it wrote for the dangling
+          // call, one more user row (its environment reminder, under an `otid` of Letta's), then the prompt.
+          const [rows] = yield* storedRows(host, [ids.child])
+          const kinds = Arr.map(rows ?? [], (row) => row.message_type as string)
+          assert.deepStrictEqual(kinds, [
+            "user_message",
+            "approval_request_message",
+            "tool_return_message",
+            "user_message",
+            "user_message",
+            "assistant_message"
+          ])
+          assert.include(rows?.[3].content[0].text, "<system-reminder>")
+          assert.notStrictEqual(rows?.[3].otid, ids.prompt)
+          assert.strictEqual(rows?.[4].otid, ids.prompt)
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      300_000
+    )
+
+    // The deterministic backend answers too fast to fork during a turn; the scripted model can be slow.
+    it.live(
+      "ACP v2: a fork made during a running turn does not wait for it, and holds what Letta had stored",
+      () =>
+        Effect.gen(function*() {
+          const lmStudioUrl = yield* serveScriptedModel(scriptedModel)
+          const host = yield* makeHost({ _tag: "Model", lmStudioUrl })
+          const said = (updates: ReadonlyArray<any>) =>
+            pipe(
+              Arr.filter(updates, (u) => u.sessionUpdate === "agent_message_chunk"),
+              Arr.map((u): string => u.content.text)
+            )
+          const ids = yield* Effect.gen(function*() {
+            const client = yield* serveOn(host)
+            yield* client.request("initialize", initializeHybrid)
+            const sessionId = (yield* client.request("session/new", { cwd: host.cwd })).result.sessionId as string
+            const one = yield* turn(client, sessionId, "THINK_ALOUD one")
+            const slow = (yield* client.request("session/prompt", {
+              sessionId,
+              prompt: [{ type: "text", text: "SLOW_ANSWER two" }]
+            })).result.messageId as string
+            yield* client.update((u) => u.sessionUpdate === "user_message" && u.messageId === slow)
+            const from = pipe(
+              yield* client.updates,
+              Arr.findFirstIndex((u) => u.messageId === slow),
+              Option.getOrElse(() => 0)
+            )
+
+            const forked = yield* client.request("session/fork", { sessionId, cwd: host.cwd })
+            assert.isUndefined(forked.error)
+            const childId = forked.result.sessionId as string
+            // The copy has the running turn's prompt and none of its answer, and the fork is idle.
+            const first = yield* replay(client, host, childId)
+            assert.deepStrictEqual(userIds(first), [one, slow])
+            assert.deepStrictEqual(said(first), ["Thought about it."])
+            assert.deepStrictEqual(
+              pipe(first, Arr.filter((u) => u.sessionUpdate === "state_update"), Arr.map((u) => u.state)),
+              ["idle"]
+            )
+            // The source's turn was still running when the fork was answered and replayed.
+            const sinceSlow = (yield* client.updates).slice(from)
+            assert.notInclude(said(sinceSlow), "Slow answer.")
+            assert.isFalse(Arr.some(sinceSlow, (u) => u.sessionUpdate === "state_update" && u.stopReason !== undefined))
+
+            // The fork's own turn runs while the source's does.
+            const mark = (yield* client.updates).length
+            const next = (yield* client.request("session/prompt", {
+              sessionId: childId,
+              prompt: [{ type: "text", text: "THINK_ALOUD child" }]
+            })).result.messageId as string
+            yield* client.update((u) => u.sessionUpdate === "agent_message_chunk" && u.content.text === "Slow answer.")
+            yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "idle", mark)
+            yield* client.update(
+              (u) => u.sessionUpdate === "agent_message_chunk" && u.content.text === "Thought about it.",
+              mark
+            )
+            yield* Effect.sleep("1 second")
+
+            // Each kept its own end: the source's answer is not in the fork, and the fork's prompt is not in the source.
+            const child = yield* replay(client, host, childId)
+            assert.deepStrictEqual(userIds(child), [one, slow, next])
+            assert.deepStrictEqual(said(child), ["Thought about it.", "Thought about it."])
+            const source = yield* replay(client, host, sessionId)
+            assert.deepStrictEqual(userIds(source), [one, slow])
+            assert.deepStrictEqual(said(source), ["Thought about it.", "Slow answer."])
+            return {
+              prompts: [one, slow, next],
+              source: (yield* record(host, sessionId)).conversationId,
+              child: (yield* record(host, childId)).conversationId
+            }
+          }).pipe(Effect.scoped)
+          const [source, child] = yield* Effect.forEach(
+            yield* storedRows(host, [ids.source, ids.child]),
+            (rows) => Effect.map(decodeRows(rows), Arr.flatMap((row) => Predicate.isString(row.otid) ? [row.otid] : []))
+          )
+          assert.deepStrictEqual(source, Arr.take(ids.prompts, 2))
+          assert.deepStrictEqual(child, ids.prompts)
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      300_000
+    )
+  })
 })

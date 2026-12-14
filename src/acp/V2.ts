@@ -76,6 +76,7 @@ export const AgentCapabilities = Schema.Struct({
     prompt: optNull(Schema.Struct({ image: Marker, audio: Marker, embeddedContext: Marker, _meta: Meta })),
     mcp: optNull(Schema.Struct({ stdio: Marker, http: Marker, _meta: Meta })),
     delete: Marker,
+    fork: Marker,
     additionalDirectories: Marker,
     _meta: Meta
   })),
@@ -218,6 +219,53 @@ export const ListSessions = request("session/list", ListSessionsRequest, ListSes
 export const CloseSession = request("session/close", SessionIdParams, EmptyResponse)
 /** Served only when `session.delete` is advertised (`AcpServer.ts`). */
 export const DeleteSession = request("session/delete", SessionIdParams, EmptyResponse)
+
+/**
+ * `session/fork` (unstable in beta.7). The request is read leniently, so that
+ * T3 Code's alpha.3 shape (`sessionId`, `cwd`, `mcpServers`, optional
+ * `additionalDirectories`) and beta.7's both decode: the two differ only in
+ * optional fields. `systemPrompt` and `configOptions` belong to capabilities
+ * lacp does not advertise and are not read.
+ *
+ * A cut point is decoded as anything at all, only to be refused: lacp forks
+ * the head and announces no cursors, so no `cursorId` is valid (`-32602`).
+ * {@link forkCutPoint} also covers the fields another draft might carry one
+ * in, so a request for an earlier point is never served as a head fork.
+ */
+export const ForkSessionRequest = Schema.Struct({
+  sessionId: Schema.String,
+  cwd: Schema.String,
+  additionalDirectories: optNull(Schema.Array(Schema.String)),
+  mcpServers: optNull(McpServers),
+  cursorId: optNull(Schema.Unknown),
+  cursor: optNull(Schema.Unknown),
+  messageId: optNull(Schema.Unknown),
+  position: optNull(Schema.Unknown),
+  _meta: Meta
+})
+
+/** The field of a fork request that asks for a point before the head, if any. Omitted and `null` ask for none. */
+export const forkCutPoint = (request: typeof ForkSessionRequest.Type): Option.Option<string> =>
+  Predicate.isNotNullish(request.cursorId)
+    ? Option.some("cursorId")
+    : Predicate.isNotNullish(request.cursor)
+    ? Option.some("cursor")
+    : Predicate.isNotNullish(request.messageId)
+    ? Option.some("messageId")
+    : Predicate.isNotNullish(request.position)
+    ? Option.some("position")
+    : Option.none()
+
+/** The new session is live on the response, which carries none of the copied history. */
+export const ForkSessionResponse = Schema.Struct({
+  sessionId: Schema.String,
+  configOptions: opt(Schema.Array(SessionConfigOption)),
+  availableCommands: opt(Schema.Array(AvailableCommand)),
+  _meta: Meta
+})
+
+/** Served only when `session.fork` is advertised (`AcpServer.ts`). */
+export const ForkSession = request("session/fork", ForkSessionRequest, ForkSessionResponse)
 
 export const SetSessionConfigOption = request(
   "session/set_config_option",

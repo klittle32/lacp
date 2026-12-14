@@ -155,6 +155,21 @@ export const Command = Schema.Union([
     request_id: Schema.String,
     conversation_id: Schema.String
   }),
+  /**
+   * Copies a conversation into a new one on the same agent. Without a body it
+   * copies all of it (what is still in context, after a compaction).
+   * `message_id` is a cut point (one of Letta's row ids), which lacp never sends.
+   */
+  Schema.Struct({
+    type: Schema.Literal("conversation_fork"),
+    request_id: Schema.String,
+    conversation_id: Schema.String,
+    body: opt(Schema.Struct({
+      agent_id: opt(Schema.String),
+      hidden: opt(Schema.Boolean),
+      message_id: opt(Schema.String)
+    }))
+  }),
   Schema.Struct({
     type: Schema.Literal("conversation_update"),
     request_id: Schema.String,
@@ -292,6 +307,10 @@ export const UpdateModelResponse = response({
 
 export const ConversationListResponse = response({ conversations: Schema.Array(Conversation) })
 export const ConversationRetrieveResponse = response({ conversation: Schema.NullOr(Conversation) })
+/** The new conversation of a `conversation_fork`. Its record does not name the conversation it was copied from. */
+export const ConversationForkResponse = response({
+  conversation: optNull(Schema.Struct({ id: Schema.String }))
+})
 
 /** A conversation's model settings as Letta stores them, every key kept, to send back with one changed. */
 export const ConversationModelSettingsResponse = response({

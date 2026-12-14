@@ -55,6 +55,12 @@ const Fields = Schema.Struct({
    */
   promptIds: Schema.optionalKey(Schema.Array(Schema.String)),
   /**
+   * The session this one was forked from (`session/fork`), under the id the
+   * client named. Letta keeps no link between the two conversations, so this
+   * is the only record of it.
+   */
+  parentSessionId: Schema.optionalKey(Schema.String),
+  /**
    * When `session/delete` forgot the conversation this record is filed under
    * (an ISO time). Only its presence counts: the conversation is then not
    * listed, and no session id of it opens.
