@@ -927,7 +927,9 @@ ACP clients may pass MCP servers to `session/new`, `session/load` and `session/r
 client: Letta Code has no way to attach a server to one runtime, but it does accept controller-owned _external
 tools_.
 
-1. `acp/Mcp.ts` decodes the version-specific entries; SSE servers and malformed entries are skipped.
+1. `acp/Mcp.ts` decodes the version-specific entries; SSE servers, servers offered over ACP (`type: "acp"`, not
+   advertised: decision 0002, #16) and malformed entries are skipped, each with a warning that names the server and
+   the transport and none of its other fields.
 2. While the Letta connection is prepared, `Bridge.connectAll` connects every server concurrently, each in its own
    scope forked from the session's (so closing the session stops the servers). The MCP client reuses the JSON-RPC
    peer over an MCP transport and answers `ping` and `roots/list` (the session's working directory). A server that

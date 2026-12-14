@@ -216,7 +216,7 @@ Kept separate from the work above. Each needs its own decision.
 
 | Issue                      | Schema   | What changed in this review                                                                                                                    |
 | -------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| #16 MCP over ACP           | unstable | T3 Code switches to it as soon as `session.mcp.acp` is advertised, with alpha.3 shapes. Zed has no handler.                                    |
+| #16 MCP over ACP           | unstable | T3 Code switches to it as soon as `session.mcp.acp` is advertised, with alpha.3 shapes. Zed has no handler. Decided: no (see "Settled since"). |
 | #17 child sessions         | stable   | Both clients handle `subagent_update`. Zed offers no capability to detect, so the choice is by client name or protocol version. Related to R6. |
 | #18 `tool_call/cancel`     | stable   | Advertised per tool call, through `capabilities` on `tool_call_update`. Only Zed sends it.                                                     |
 | #19 `terminal/cancel`      | stable   | Same, per terminal.                                                                                                                            |
@@ -711,6 +711,59 @@ entry above on one point: the image is not left out without a word. The model is
   The scripted model now serves `mock-vision-model` next to `mock-model`.
 - **Not run:** Letta Cloud, a real provider, Zed, the TUI. Revisit when `list_models` carries a model's input
   types: refusing as for audio would then be a small change in `Prompt.supported`.
+
+Decided on 2026-12-14 for #16, MCP over ACP: **no**. lacp does not advertise `session.mcp.acp`, sends no `mcp/*`
+method, and skips a server offered only this way with a warning that names it. Nothing a user gets changed.
+"Run" below is `npm run smoke:t3`, twice, on T3 Code `0.1.17-nightly.20261214.6214` (lacp's trace log); "read"
+is the pinned sources of the evidence files, the schema in `schemas/acp/v2/`, and the RFD page
+(<https://agentclientprotocol.com/rfds/mcp-over-acp>, as served on 2026-12-14).
+
+- **No tool is gained (run and read).** T3 Code has one server of its own, `t3-code`, and offers it one way at
+  a time: over ACP if the agent advertises it, else over HTTP for the flavors that opt in, else over stdio
+  (`AcpSessionRuntime.ts:2411-2429`). All three reach the same endpoint: the stdio entry is T3's own
+  `acp-mcp-bridge` command, and the ACP handlers post each message to that endpoint over HTTP
+  (`mcpOverAcpBridge.ts`). Run: T3 sent the stdio entry on 10 of 11 `session/new` (its provider check sends
+  none), on both `session/resume` and on the `session/fork`, lacp connected it every time and bridged its five
+  tools (`delegate_task`, `orchestrator_capabilities`, `task_status`, `tool_call`, `tool_search`), no entry
+  was skipped and no `mcp/*` frame went either way. The user's own servers ride along as stdio or HTTP entries
+  in every list (`adapter.ts:1326-1384`). Zed passes stdio and HTTP servers only and has no `mcp/*` handler
+  (`v2.rs:655-699`, read again for this). So no client offers a server that lacp cannot already reach.
+- **T3 Code's draft is not the current one (read).** T3 speaks alpha.3: the agent sends `mcp/connect
+  { serverId }` and gets a `connectionId`, sends `mcp/message { connectionId, method, params }` and gets the
+  bare MCP result, and ends with `mcp/disconnect`. An MCP error comes back as an ACP `-32603`. beta.7 has
+  `mcp/message` only, `{ serverId, requestId, method, params, sessionId?, toolCallId? }`, answered `{ result }`
+  or `{ error }`, with ACP errors kept for the binding (`-32602`, `-32002`, `-32004`, `-32603`, `-32800`) and
+  cancellation by `$/cancel_request`. The RFD says of the earlier drafts that they "are not compatibility
+  commitments". The server entry (`{ type: "acp", name, serverId }`) and the capability (`session.mcp.acp`)
+  are the same in both, and a client's `initialize` request says nothing about the transport.
+- **So advertising it would take T3 Code's tools away.** T3 would send the ACP entry in place of the stdio
+  one. A beta.7 `mcp/message` has no `connectionId`, which T3's decoder requires, and an alpha.3 `mcp/connect`
+  is an unknown method to a beta.7 client. Either way the five tools that work today would be gone, and the
+  only way to tell the two drafts apart is the client's name and version.
+- **The current draft is also another MCP (read, the RFD).** It targets MCP `2026-07-28` and is stateless: no
+  `initialize`, each request carries its protocol version and capabilities, tool list changes come through a
+  long-lived `subscriptions/listen` request, and a provider sends no requests of its own, so no `roots/list`.
+  lacp's MCP client (`src/mcp/McpClient.ts`) is the stateful one: `initialize`, `notifications/tools/list_changed`,
+  `roots/list`. A third entry in `src/mcp/Transports.ts` would not be enough; it would need a second client.
+- **What it would cost besides.** Requests bound to the owning session (`sessionId`, and the `toolCallId` lacp
+  shows); a registration that lives as long as the ACP connection while lacp's servers live as long as a
+  session, across close, resume, fork and an App Server restart; outer cancellation mapped onto
+  `Frames.interruptMcpCall`; Letta's 5 minute limit per external tool; and one registration per server name when
+  a client offers the same server twice (lacp has no duplicate-name check, R11).
+- **What lacp does with such an entry (run on the fake, `test/mcp-over-acp.test.ts`).** It is skipped, on v1 and
+  v2, on new, resume and fork; the session opens with its other servers; the client is sent no `mcp/*` method.
+  The warning was reworded: `Skipping MCP server "t3-code": MCP over ACP (transport "acp") is not supported;
+  lacp connects stdio and http servers`. **The old warning printed the whole skipped entry**, so an SSE or
+  malformed entry put its `headers` and `env` in the log at the default level. Now a skipped entry is named by
+  server and transport only. Still short of the spec: beta.7 wants `-32602` for an unsupported transport (R11).
+- **The fixture** is `test/fixtures/t3-mcp-negotiation.json`: the `initialize` exchange and the server entry as
+  run, and both drafts' ACP shapes as read. Sanitized by hand (bearer token, install path, port); every bearer
+  token in both trace logs was then searched for in the working tree, with no match.
+- **Not run:** Zed, T3 Code's ACP path (nothing advertises the capability to it here), and any beta.7 provider.
+- **What would change this:** a client that offers a server over ACP only, with no stdio or HTTP entry for the
+  same tools (an in-process server), on a draft lacp can tell from its `initialize`; or the transport leaving
+  unstable. Until then the capability stays unadvertised, which `test/acp-server.test.ts` and
+  `test/mcp-over-acp.test.ts` hold.
 
 ## Not determined
 

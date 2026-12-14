@@ -347,7 +347,8 @@ More detail: [docs/architecture.md](docs/architecture.md). Why both ACP versions
 
 ### Known limitations
 
-- Client MCP servers using the deprecated SSE transport are skipped (stdio and Streamable HTTP are supported).
+- Client MCP servers using the deprecated SSE transport, or offered over ACP itself (`type: "acp"`, unstable in
+  ACP v2), are skipped (stdio and Streamable HTTP are supported).
   A bridged tool call may take at most 5 minutes, Letta's limit for external tools.
 - Client file-system and terminal capabilities are not used: tools run in Letta Code on your machine.
 - One tool call or one shell command cannot be stopped on its own (ACP v2 `tool_call/cancel` and

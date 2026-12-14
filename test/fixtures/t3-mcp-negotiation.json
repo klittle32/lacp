@@ -1,0 +1,83 @@
+{
+  "about": "How T3 Code and lacp negotiate MCP servers on ACP v2, for issue #16 (MCP over ACP). `observed` was captured from lacp's trace log of `npm run smoke:t3` on 2026-12-14 (T3 Code 0.1.17-nightly.20261214.6214, lacp 0.5.0). `read` was not seen on the wire: it is what T3 Code's source (pingdotgg/t3code at 81734545) sends once an agent advertises `session.mcp.acp`, and what ACP 2.0.0-beta.7 defines. Sanitized by hand: the bearer token, the install path and the port are placeholders, and request ids and trace ids are left out.",
+  "observed": {
+    "initialize": {
+      "request": {
+        "protocolVersion": 2,
+        "info": { "name": "t3-code", "version": "0.0.0" },
+        "capabilities": {
+          "session": { "promptSuggestions": {} },
+          "elicitation": { "form": {}, "url": {} }
+        },
+        "clientCapabilities": {
+          "fs": { "readTextFile": false, "writeTextFile": false },
+          "terminal": false,
+          "session": { "promptSuggestions": {}, "notices": {}, "compaction": {} },
+          "elicitation": { "form": {}, "url": {} }
+        },
+        "clientInfo": { "name": "t3-code", "version": "0.0.0" }
+      },
+      "response": {
+        "protocolVersion": 2,
+        "info": { "name": "lacp", "title": "Letta Code", "version": "0.5.0" },
+        "capabilities": {
+          "session": {
+            "prompt": { "image": {}, "embeddedContext": {} },
+            "mcp": { "stdio": {}, "http": {} },
+            "delete": {},
+            "fork": {},
+            "additionalDirectories": {}
+          },
+          "auth": { "status": {} }
+        },
+        "authMethods": []
+      }
+    },
+    "mcpServers": [
+      {
+        "type": "stdio",
+        "name": "t3-code",
+        "command": "<t3-install>/t3",
+        "args": ["acp-mcp-bridge"],
+        "env": [
+          { "name": "ELECTRON_RUN_AS_NODE", "value": "1" },
+          { "name": "T3_ACP_MCP_ENDPOINT", "value": "http://127.0.0.1:<port>/mcp" },
+          { "name": "T3_ACP_MCP_AUTHORIZATION", "value": "Bearer <redacted>" },
+          { "name": "T3_ACP_MCP_TOOL_EXPOSURE", "value": "deferred-proxy" }
+        ]
+      }
+    ],
+    "sentOn": { "session/new": 10, "session/resume": 2, "session/fork": 1 },
+    "toolsBridged": ["delegate_task", "orchestrator_capabilities", "task_status", "tool_call", "tool_search"],
+    "mcpMethodFrames": 0
+  },
+  "read": {
+    "t3CodeWithAcpAdvertised": {
+      "mcpServers": [{ "type": "acp", "name": "t3-code", "serverId": "t3-code" }],
+      "draft": "2.0.0-alpha.3",
+      "agentToClient": {
+        "mcp/connect": { "request": { "serverId": "t3-code" }, "response": { "connectionId": "<uuid>" } },
+        "mcp/message": {
+          "request": { "connectionId": "<uuid>", "method": "tools/list", "params": {} },
+          "response": { "tools": [] }
+        },
+        "mcp/disconnect": { "request": { "connectionId": "<uuid>" }, "response": {} }
+      }
+    },
+    "beta7": {
+      "mcpServers": [{ "type": "acp", "name": "t3-code", "serverId": "t3-code" }],
+      "agentToClient": {
+        "mcp/message": {
+          "request": {
+            "serverId": "t3-code",
+            "requestId": "<caller-made>",
+            "method": "tools/list",
+            "params": {},
+            "sessionId": "<session>"
+          },
+          "response": { "result": { "tools": [] } }
+        }
+      }
+    }
+  }
+}
