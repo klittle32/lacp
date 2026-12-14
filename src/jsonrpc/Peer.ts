@@ -101,8 +101,8 @@ export const makePeer = Effect.fnUntraced(function*(
   const sendLine = (message: Outgoing) =>
     encodeLine(message).pipe(
       Effect.tap((line) => Effect.logTrace(`${label} ->`, line)),
-      Effect.mapError(() => RpcError.internal("Failed to encode outgoing JSON-RPC message")),
-      Effect.flatMap((line) => transport.send(line))
+      Effect.flatMap((line) => transport.send(line)),
+      Effect.mapError(() => RpcError.internal("Failed to encode outgoing JSON-RPC message"))
     )
 
   const write = (message: Outgoing) =>
