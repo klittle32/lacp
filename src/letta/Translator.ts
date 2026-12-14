@@ -176,9 +176,32 @@ export const commandOfResult = (event: SessionEvent): Option.Option<string> =>
     ? Option.some(Str.slice(event.messageId, COMMAND_RESULT.length))
     : Option.none()
 
+/** Frame one JSON object, leaving validation to the schema. An inner
+ * object can itself occupy a whole fragment. Only the outer one is input. */
+interface ArgumentStream {
+  readonly pieces: Array<string>
+  depth: number
+  quoted: boolean
+  escaped: boolean
+}
+
+const newArgumentStream = (): ArgumentStream => ({ pieces: [], depth: 0, quoted: false, escaped: false })
+
+const append = (stream: ArgumentStream, fragment: string) => {
+  stream.pieces.push(fragment)
+  for (const char of fragment) {
+    if (stream.escaped) stream.escaped = false
+    else if (stream.quoted && char === "\\") stream.escaped = true
+    else if (char === "\"") stream.quoted = !stream.quoted
+    else if (!stream.quoted && char === "{") stream.depth++
+    else if (!stream.quoted && char === "}") stream.depth--
+  }
+  return !stream.quoted && stream.depth <= 0
+}
+
 interface ToolState {
   name: string
-  rawArguments: string
+  arguments: ArgumentStream
   input: Option.Option<unknown>
   hunks: ReadonlyMap<string, ReadonlyArray<DiffHunk>>
   started: boolean
@@ -398,7 +421,7 @@ export const make = (context: TranslatorContext): Translator => {
     if (state === undefined) {
       state = {
         name: name ?? "tool",
-        rawArguments: "",
+        arguments: newArgumentStream(),
         input: Option.none(),
         hunks: new Map(),
         started: false,
@@ -453,15 +476,9 @@ export const make = (context: TranslatorContext): Translator => {
   /** Merges an argument fragment; returns whether the parsed input changed. */
   const mergeArguments = (state: ToolState, fragment: string | null | undefined): boolean => {
     if (fragment === undefined || fragment === null || fragment === "") return false
-    const whole = decodeArguments(fragment)
-    if (Option.isSome(whole)) {
-      // A delivery that parses alone is the complete value (a final message or history row).
-      state.rawArguments = fragment
-      state.input = whole
-      return true
-    }
-    state.rawArguments += fragment
-    const parsed = decodeArguments(state.rawArguments)
+    if (!append(state.arguments, fragment)) return false
+    const parsed = decodeArguments(Arr.join(state.arguments.pieces, ""))
+    state.arguments = newArgumentStream()
     if (Option.isSome(parsed)) {
       state.input = parsed
       return true
@@ -498,6 +515,8 @@ export const make = (context: TranslatorContext): Translator => {
 
   const onToolStart = (delta: typeof ClientToolStart.Type): Array<SessionEvent> => {
     const state = tool(delta.tool_call_id, delta.tool_name ?? undefined)
+    // A tool start carries a snapshot, even if its stream was cut short.
+    state.arguments = newArgumentStream()
     mergeArguments(state, delta.tool_args)
     state.started = true
     const events: Array<SessionEvent> = [{
@@ -533,6 +552,7 @@ export const make = (context: TranslatorContext): Translator => {
       }]
     }
     state.finished = true
+    state.arguments = newArgumentStream()
     const events: Array<SessionEvent> = []
     const presented = Option.getOrElse(state.presented, () => presentation(state))
     if (Option.isSome(state.terminal)) {
@@ -741,6 +761,7 @@ export const make = (context: TranslatorContext): Translator => {
     permission: (request) => {
       const isNew = !tools.has(request.tool_call_id)
       const state = tool(request.tool_call_id, request.tool_name)
+      state.arguments = newArgumentStream()
       state.input = Option.some(request.input)
       state.hunks = Tools.hunksByFile(request.diffs)
       const patch: ToolCallPatch = { ...describe(request.tool_call_id, state), status: "pending" }

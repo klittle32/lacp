@@ -1,6 +1,6 @@
 import { NodePath } from "@effect/platform-node"
 import { assert, describe, expect, it } from "@effect/vitest"
-import { Array as Arr, Effect, Option, Path, Schema } from "effect"
+import { Array as Arr, Effect, Option, Path, Schema, String as Str } from "effect"
 import * as Translator from "../src/letta/Translator.ts"
 
 const make = Effect.gen(function*() {
@@ -55,6 +55,48 @@ describe("Translator", () => {
         rawInput: { file_path: "src/index.ts", offset: 10, limit: 5 },
         status: "pending"
       })
+    }))
+
+  it.effect("every split of a nested argument produces exactly one complete input", () =>
+    Effect.gen(function*() {
+      const t = yield* make
+      const input = { outer: [{ item: "x\"}\\{☃" }] }
+      const value = yield* Schema.encodeEffect(Json)(input)
+      for (let i = 1; i < value.length; i++) {
+        for (let j = i; j < value.length; j++) {
+          const id = `${i}-${j}`
+          const push = (part: string) => events(t.delta({
+            message_type: "tool_call_message",
+            id,
+            tool_call: { tool_call_id: id, name: "test", arguments: part }
+          }))
+          const parts = [Str.slice(value, 0, i), Str.slice(value, i, j), Str.slice(value, j)]
+          const patches = Arr.flatMap(parts, push)
+          assert.deepStrictEqual(
+            Arr.flatMap(
+              patches,
+              (e) => e._tag === "ToolCall" && e.patch.rawInput !== undefined ? [e.patch.rawInput] : []
+            ),
+            [input]
+          )
+        }
+      }
+    }))
+
+  it.effect("a tool start supersedes an incomplete stream with its full arguments", () =>
+    Effect.gen(function*() {
+      const t = yield* make
+      t.delta({
+        message_type: "tool_call_message",
+        id: "x",
+        tool_call: { tool_call_id: "c", name: "Read", arguments: "{\"file_path\":\"par" }
+      })
+      const [started] = events(t.delta({
+        message_type: "client_tool_start",
+        tool_call_id: "c",
+        tool_args: "{\"file_path\":\"final\"}"
+      }))
+      assert.deepStrictEqual(started?._tag === "ToolCall" && started.patch.rawInput, { file_path: "final" })
     }))
 
   it.effect("completes tools with their output and status", () =>
