@@ -166,7 +166,8 @@ const setup = Effect.gen(function*() {
     error: Option.none(),
     began: 0,
     trace: yield* TurnTrace.begin(session.id),
-    streamed: false
+    streamed: false,
+    cancelRequested: false
   })
   session.foreground = "running"
 

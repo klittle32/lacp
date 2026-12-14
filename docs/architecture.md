@@ -550,7 +550,8 @@ has nothing to abort and never reports the end of the turn, the turn is ended lo
 the turn's late output and end are dropped. A queued input (Letta still finishing earlier work) only counts as
 started once Letta dequeues or echoes it, so a `turn_finished` for the earlier work cannot end the new turn. These
 rules are the turn's phases in `src/agent/Turn.ts`: Submitted (sent, not yet acknowledged), Queued, Running, and
-Held (waiting for background work).
+Held (waiting for background work). A Submitted turn is not cancelled until Letta has answered its `input` (see
+"A prompt interrupted while it is inserted").
 
 ### Compactions
 
@@ -730,11 +731,12 @@ Output of no run opens nothing.
 
 A prompt that arrives during a turn is _held_: it waits for the turn lock and is not sent to Letta until the turn
 has ended. Each session counts the cancellations that cover held prompts (`heldCancellations`). A prompt notes the
-count when it arrives and checks it once it has the lock and again just before its `input` goes to Letta; if the
-count moved, it fails with `PromptCancelled`, which is JSON-RPC error `-32800`, and Letta never sees it. A prompt
-that arrives after the cancel notes the new count, so it waits for the cancelled turn's `idle` and then runs. The
-check is never made after the `input` is sent: an inserted prompt is not answered with an error. Held prompts are
-answered once the cancelled turn has ended, in the order they arrived.
+count when it arrives (before it waits for anything, the session included) and checks it once it has the lock and
+again just before its `input` goes to Letta; if the count moved, it fails with `PromptCancelled`, which is JSON-RPC
+error `-32800`, and Letta never sees it. A prompt that arrives after the cancel notes the new count, so it waits
+for the cancelled turn's `idle` and then runs. The check is never made after the `input` is sent: an inserted
+prompt is not answered with an error. Held prompts are answered once the cancelled turn has ended, in the order
+they arrived.
 
 - v2 `session/cancel` covers held prompts, as ACP v2 requires. That includes a cancel with no turn running: the
   first prompt of a session holds the lock while Letta creates its conversation, and it and the prompts behind it
@@ -747,6 +749,42 @@ answered once the cancelled turn has ended, in the order they arrived.
   v1 client got no answer.
 
 A prompt Letta queued itself (`disposition: "queued"`) is inserted, not held, and none of this applies to it.
+
+### A prompt interrupted while it is inserted
+
+A prompt can be stopped at any point between its arrival and its receipt: by `$/cancel_request` of its own
+request, by `session/cancel`, or by `session/close`. What happens depends on whether Letta can have the prompt.
+
+| the prompt is                                                | `$/cancel_request` of its request        | `session/cancel`                      |
+| ------------------------------------------------------------ | ---------------------------------------- | ------------------------------------- |
+| waiting for the session (it is opened again, or replayed)    | withdrawn: `-32800`, Letta never sees it | v2: `-32800`, never sent. v1: it runs |
+| held behind another turn                                     | withdrawn                                | v2: `-32800`, never sent. v1: it runs |
+| waiting for its conversation, or reading the session's roots | withdrawn                                | v2: `-32800`, never sent. v1: it runs |
+| on its way to Letta (`input` sent, no receipt yet)           | inserted, then its turn is cancelled     | inserted, then its turn is cancelled  |
+| inserted (receipt in hand)                                   | v1: its turn is cancelled                | its turn is cancelled                 |
+
+The fourth row is the one that needs a rule. Letta has been sent the prompt and may already run it, and lacp
+cannot take it back, so the prompt is treated as inserted from the moment its `input` is sent:
+
+- **Nothing interrupts the insertion.** `Agent.prompt` is not interruptible from the moment it begins the turn
+  until it has the turn's handle: the `input` call, the idempotency record, the "told" directories, the
+  `user_message` and `running`. Before that it is interruptible only where the table says "withdrawn". An
+  interrupt in between used to leave a turn Letta ran with nobody to end it, and the session stayed `running`.
+- **A cancel waits for Letta's answer.** A turn that is `Submitted` is not ended by `Agent.cancel`: the cancel is
+  noted on the turn (`cancelRequested`) and applied when the receipt arrives. Ending it earlier reported an `idle`
+  for a turn that had no `running`, and the receipt then reported `running` with nothing left to end it.
+- **Accepted:** the prompt is inserted as usual (`user_message`, `running`, its key recorded), then cancelled as
+  any accepted turn is: `abort_message`, and `idle` with `cancelled`. v2 answers the prompt with its receipt
+  after a `session/cancel`, since an inserted prompt is not answered with an error. A request that was itself
+  cancelled is answered `-32800` on both versions, and `PromptHandle.cancel` then cancels its turn. That cancel
+  is of the one request: prompts held behind it are kept, on v2 too.
+- **Refused, or a duplicate:** there is no turn. The prompt is answered with Letta's refusal, or as the retry a
+  duplicate is, or `-32800` if its request was cancelled. Nothing is reported and nothing is aborted.
+- **The turn ended meanwhile** (the session closed and stopped waiting, or the connection dropped): the client has
+  its `idle`. A late receipt reports nothing more; Letta is asked to stop the turn it took.
+
+A cancelled request is answered once its handler has finished, so the `-32800` of a prompt that was on its way to
+Letta follows the receipt, after the turn's `user_message` and `running`.
 
 ### Idempotency keys
 
@@ -786,6 +824,8 @@ What each attempt after the first gets:
 - after the first one failed (Letta refused it, `-32800` for a cancel or close while held, a withdrawn request):
   attempts that were already waiting get that same error. The key is then unused, and the next attempt is a new
   first one.
+- after the first one's request was cancelled while its `input` was on its way and Letta accepted it: the key is
+  used, although that request was answered `-32800`. A retry gets the `messageId` and runs nothing.
 - with a different prompt under the same key: the first one's `messageId`. lacp does not compare contents.
 
 A cancelled turn does not free its key: the prompt was inserted, so a retry returns its id and runs nothing.

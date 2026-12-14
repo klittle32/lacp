@@ -456,6 +456,107 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 180_000)
 
+  // Issue #36. On a real Letta Code the time between the `input` and its receipt is a millisecond or
+  // two and cannot be held open, so no test can be sure to land a cancel in it (the tests on the fake
+  // Letta do that, in prompt-interruption.test.ts). This sends the cancel right behind the prompt, which
+  // puts it in or next to that window, and checks what must hold wherever it lands: the prompt is
+  // answered, the turn Letta took ends cancelled without its answer, and the next prompt runs.
+  it.live(
+    "ACP v2: a prompt cancelled the moment it is sent leaves the session idle and ready for the next one",
+    () =>
+      Effect.gen(function*() {
+        const lmStudioUrl = yield* serveScriptedModel(scriptedModel)
+        const host = yield* makeHost({ _tag: "Model", lmStudioUrl })
+        const client = yield* serveOn(host)
+        yield* client.request("initialize", initializeHybrid)
+        const sessionId = (yield* client.request("session/new", { cwd: host.cwd })).result.sessionId as string
+        const isIdle = (u: any) => u.sessionUpdate === "state_update" && u.state === "idle"
+        // The conversation exists after this turn, so the next prompt goes straight to Letta.
+        yield* client.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "THINK_ALOUD one" }] })
+        yield* client.update(isIdle)
+        // Every update of the first turn is recorded once the server has answered this.
+        yield* client.dispatched
+
+        const from = (yield* client.updates).length
+        const slow = yield* client.start("session/prompt", {
+          sessionId,
+          prompt: [{ type: "text", text: "SLOW_ANSWER two" }]
+        })
+        yield* client.notify("session/cancel", { sessionId })
+        const answer = yield* slow.response
+        if (answer.error === undefined) {
+          // Letta was sent the prompt: it is inserted, and its turn ends cancelled.
+          assert.isString(answer.result.messageId)
+          assert.strictEqual((yield* client.update(isIdle, from)).stopReason, "cancelled")
+        } else {
+          // The cancel came before the prompt was sent: Letta never got it.
+          assert.strictEqual(answer.error.code, -32800)
+        }
+
+        const next = yield* client.request("session/prompt", {
+          sessionId,
+          prompt: [{ type: "text", text: "THINK_ALOUD three" }]
+        })
+        yield* client.update((u) => u.sessionUpdate === "user_message" && u.messageId === next.result.messageId)
+        const mark = pipe(
+          yield* client.updates,
+          Arr.findFirstIndex((u) => u.messageId === next.result.messageId),
+          Option.getOrElse(() => 0)
+        )
+        yield* client.update((u) => isIdle(u) && u.stopReason === "end_turn", mark)
+        const said = pipe(
+          (yield* client.updates).slice(from),
+          Arr.filter((u) => u.sessionUpdate === "agent_message_chunk"),
+          Arr.map((u): string => u.content.text)
+        )
+        assert.include(said, "Thought about it.")
+        assert.notInclude(said, "Slow answer.")
+        assert.strictEqual(yield* client.agent.foreground(sessionId), "idle")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    180_000
+  )
+
+  // The same for the report in #36 itself: a v1 prompt whose request is cancelled right behind it.
+  it.live(
+    "ACP v1: a prompt whose request is cancelled the moment it is sent leaves the session idle and ready",
+    () =>
+      Effect.gen(function*() {
+        const lmStudioUrl = yield* serveScriptedModel(scriptedModel)
+        const host = yield* makeHost({ _tag: "Model", lmStudioUrl })
+        const client = yield* serveOn(host)
+        yield* client.request("initialize", initializeV1)
+        const sessionId = (yield* client.request("session/new", { cwd: host.cwd, mcpServers: [] })).result
+          .sessionId as string
+        const prompt = (value: string) => ({ sessionId, prompt: [{ type: "text", text: value }] })
+        assert.deepStrictEqual((yield* client.request("session/prompt", prompt("THINK_ALOUD one"))).result, {
+          stopReason: "end_turn"
+        })
+
+        const from = (yield* client.updates).length
+        const slow = yield* client.start("session/prompt", prompt("SLOW_ANSWER two"))
+        yield* client.notify("$/cancel_request", { requestId: slow.id })
+        assert.strictEqual((yield* slow.response).error?.code, -32800)
+        // The turn Letta took, if it took one, ends without waiting for the slow answer.
+        yield* client.agent.foreground(sessionId).pipe(
+          Effect.repeat({ until: (state) => state === "idle", schedule: Schedule.spaced("20 millis") }),
+          Effect.timeout("2 seconds")
+        )
+
+        assert.deepStrictEqual((yield* client.request("session/prompt", prompt("THINK_ALOUD three"))).result, {
+          stopReason: "end_turn"
+        })
+        const said = pipe(
+          (yield* client.updates).slice(from),
+          Arr.filter((u) => u.sessionUpdate === "agent_message_chunk"),
+          Arr.map((u): string => u.content.text)
+        )
+        assert.include(said, "Thought about it.")
+        assert.notInclude(said, "Slow answer.")
+        assert.strictEqual(yield* client.agent.foreground(sessionId), "idle")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    180_000
+  )
+
   // ACP v2 wants a replayed message to carry the id it had live: a user message the `messageId` of its
   // prompt receipt, also after the agent restarts. lacp sends that id to Letta as `client_message_id`
   // and replays `otid ?? id`, so this holds only while Letta Code stores the one as the other.

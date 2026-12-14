@@ -192,6 +192,12 @@ export interface PromptHandle {
   readonly messageId: string
   /** Completes when the turn ends (never fails). */
   readonly completion: Effect.Effect<TurnResult>
+  /**
+   * Cancels the prompt's turn, if it is still the session's turn: what the
+   * withdrawal of the prompt's own request comes to once Letta has the
+   * prompt. Prompts held behind the turn are kept, since they are other requests.
+   */
+  readonly cancel: Effect.Effect<void>
 }
 
 export interface SessionSummary {
@@ -243,6 +249,14 @@ export class Agent extends Context.Service<Agent, {
   >
   /**
    * Inserts a prompt. Resolves once Letta accepted it; `completion` resolves when the turn ends.
+   *
+   * Interrupting it withdraws the prompt while that is still possible: while
+   * it waits for the session, for the turn before it, or for its conversation.
+   * From the moment the prompt is sent to Letta it is not interruptible, and
+   * returns the handle of the turn Letta took. A caller that can be
+   * interrupted (`$/cancel_request`) therefore runs it uninterruptibly, and
+   * applies an interrupt that arrived meanwhile with the handle's `cancel`.
+   * A caller that does not still leaves the turn owned: it ends as usual.
    *
    * With an idempotency `key`, a prompt is inserted once per session and key:
    * a later attempt with the same key gets the first one's answer, and no
@@ -922,6 +936,7 @@ export class Agent extends Context.Service<Agent, {
           runs: new Set(),
           preexisting: new Set(session.backgroundSubagents),
           phase: state.accepted ? Turn.Phase.Running() : Turn.Phase.Submitted({ started: false, early: Option.none() }),
+          cancelRequested: false,
           error: Option.none(),
           began: trace.received,
           trace,
@@ -936,6 +951,9 @@ export class Agent extends Context.Service<Agent, {
         return turn
       })
 
+      /** Whether `turn` is still the session's turn: nothing has ended it. */
+      const owns = (session: Session, turn: Turn.Turn) => Option.exists(session.turn, (current) => current === turn)
+
       /**
        * The client's handle on a turn that has begun. The turn lock follows the
        * turn, not the request: it is released when the turn ends, so a turn
@@ -945,7 +963,11 @@ export class Agent extends Context.Service<Agent, {
         Deferred.await(turn.done).pipe(
           Effect.ensuring(release),
           Effect.forkIn(session.scope),
-          Effect.as<PromptHandle>({ messageId: turn.clientMessageId, completion: Deferred.await(turn.done) })
+          Effect.as<PromptHandle>({
+            messageId: turn.clientMessageId,
+            completion: Deferred.await(turn.done),
+            cancel: Effect.suspend(() => owns(session, turn) ? cancel(session.id, "keep") : Effect.void)
+          })
         )
 
       const runCommand = Effect.fnUntraced(function*(
@@ -1032,7 +1054,8 @@ export class Agent extends Context.Service<Agent, {
        */
       const alreadyInserted = (messageId: string): PromptHandle => ({
         messageId,
-        completion: Effect.succeed({ stopReason: "end_turn", error: Option.none() })
+        completion: Effect.succeed({ stopReason: "end_turn", error: Option.none() }),
+        cancel: Effect.void
       })
 
       /**
@@ -1040,6 +1063,12 @@ export class Agent extends Context.Service<Agent, {
        * of a prompt that came with an idempotency key. `received` is the
        * session's count of held cancellations when the prompt arrived. `trace`
        * is the prompt's diagnostics: the turn takes it over, and ends it.
+       *
+       * The caller runs it uninterruptibly (see {@link prompt}). The waits a
+       * prompt can be withdrawn from are made interruptible here, one by one.
+       * Everything from the turn's beginning to its handle is not: an
+       * interrupt in there would leave a turn Letta may run with no owner,
+       * which never ends for the client.
        */
       const insertTraced = Effect.fnUntraced(function*(
         session: Session,
@@ -1072,7 +1101,7 @@ export class Agent extends Context.Service<Agent, {
           yield* unlessCancelled
           const before = session.attachment
           yield* TurnTrace.openWait(trace, "setup")
-          const attachment = yield* materialize(session)
+          const attachment = yield* Effect.interruptible(materialize(session))
           // Only a conversation that was created, or attached again after a restart, was waited for.
           if (Option.exists(before, (current) => current === attachment)) TurnTrace.dropWait(trace, "setup")
           else yield* TurnTrace.closeWait(trace, "setup")
@@ -1084,9 +1113,6 @@ export class Agent extends Context.Service<Agent, {
             return yield* runCommand(session, attachment, blocks, command.value, keyed, release, trace)
           }
 
-          const turn = yield* beginTurn(session, trace, { accepted: false, messageId: keyed })
-          const clientMessageId = turn.clientMessageId
-          session.ownMessages.add(clientMessageId)
           /**
            * Letta did not take the prompt: the turn never began. Other work of Letta's may have
            * streamed while the prompt was on its way, and its end was kept for the turn
@@ -1094,7 +1120,7 @@ export class Agent extends Context.Service<Agent, {
            */
           const withdraw = Effect.suspend(() => {
             const early = turn.phase._tag === "Submitted" ? turn.phase.early : Option.none()
-            session.turn = Option.none()
+            if (owns(session, turn)) session.turn = Option.none()
             session.ownMessages.delete(clientMessageId)
             return Option.isSome(early) ? onTurnFinished(deps, session, early.value) : Effect.void
           })
@@ -1104,7 +1130,8 @@ export class Agent extends Context.Service<Agent, {
               onSome: (told) => told.length === 0
             })
             ? Option.none()
-            : Option.some(yield* Workspace.listing(fs, path, session.cwd, session.roots))
+            // Reading the directories is the last thing a prompt can be withdrawn during.
+            : Option.some(yield* Effect.interruptible(Workspace.listing(fs, path, session.cwd, session.roots)))
           const reminder = Option.flatMap(listing, (list) => Workspace.notice(session.cwd, list, session.toldRoots))
           const content = Option.match(reminder, {
             onNone: () => toLettaContent(blocks),
@@ -1112,6 +1139,11 @@ export class Agent extends Context.Service<Agent, {
           })
           // The model may ask the user questions only where the client can be asked them.
           const tools = Questions.toolSelection(yield* deps.asksQuestions)
+          // The last look: nothing below waits for anything before the prompt is on its way.
+          yield* unlessCancelled
+          const turn = yield* beginTurn(session, trace, { accepted: false, messageId: keyed })
+          const clientMessageId = turn.clientMessageId
+          session.ownMessages.add(clientMessageId)
           yield* TurnTrace.step(trace, "submitted")
           yield* logTurn(session, "Sending the prompt to Letta")
           const accepted = yield* attachment.connection.call(
@@ -1162,6 +1194,19 @@ export class Agent extends Context.Service<Agent, {
               "Info"
             )
           }
+          if (!owns(session, turn)) {
+            // The turn was ended while the prompt was on its way: the session closed, or the connection
+            // dropped. The client has been told so, and is told nothing of a turn after that. Letta
+            // has the prompt all the same, so it is asked to stop, and the turn's handle is its end.
+            yield* logTurn(session, "Letta accepted a prompt whose turn had ended meanwhile; asking it to stop", "Info")
+            session.ownMessages.delete(clientMessageId)
+            yield* attachment.connection.call(
+              (request_id) => ({ type: "abort_message", request_id, runtime: attachment.runtime }),
+              AbortMessageResponse,
+              { timeout: "10 seconds" }
+            ).pipe(Effect.ignore, Effect.forkIn(layerScope))
+            return yield* handleOf(session, turn, release)
+          }
           const early = turn.phase._tag === "Submitted" ? turn.phase.early : Option.none()
           Turn.accept(turn, accepted.disposition === "queued")
           trace.disposition = Option.some(turn.phase._tag === "Queued" ? "queued" : "started")
@@ -1176,7 +1221,10 @@ export class Agent extends Context.Service<Agent, {
           yield* setForeground(deps, session, "running")
           // With nothing ahead of it in Letta's queue, an early turn_finished can only be ours.
           if (Option.isSome(early) && Turn.started(turn)) yield* onTurnFinished(deps, session, early.value)
-          return yield* handleOf(session, turn, release)
+          const handle = yield* handleOf(session, turn, release)
+          // A cancel that came before Letta's answer waited for it (see `cancel`).
+          if (turn.cancelRequested) yield* handle.cancel
+          return handle
         }).pipe(Effect.onError(() => release))
       })
 
@@ -1230,15 +1278,19 @@ export class Agent extends Context.Service<Agent, {
         content: ReadonlyArray<ContentBlock>,
         key: Option.Option<string> = Option.none()
       ) {
-        const session = yield* getSession(sessionId)
+        // Noted as the prompt arrives, before it waits for a session that is being opened again or
+        // replayed: a cancel from here on covers this prompt.
+        const arrived = sessions.get(sessionId)
+        const noted = arrived?.heldCancellations
+        const session = yield* Effect.interruptible(getSession(sessionId))
         // Before the key is looked at and before anything is held or sent: a prompt lacp cannot pass on
         // whole is not inserted, and its key stays unused.
         const blocks = yield* Result.match(supported(content), {
           onFailure: (contentType) => Effect.fail(new UnsupportedContent({ contentType })),
           onSuccess: (accepted) => Effect.succeed(accepted)
         })
-        // Noted on arrival, before anything that takes time: a cancel from here on covers this prompt.
-        const received = session.heldCancellations
+        // A session opened anew meanwhile counts from its own beginning.
+        const received = session === arrived && noted !== undefined ? noted : session.heldCancellations
         if (Option.isNone(key)) return yield* insert(session, blocks, key, received)
         // An attempt with a key this session has seen gets the first attempt's answer, also
         // while that one is still held. Waiting for it can be cancelled like a held prompt.
@@ -1258,7 +1310,7 @@ export class Agent extends Context.Service<Agent, {
               : Deferred.done(answer, exit)
           })
         )
-      })
+      }, Effect.uninterruptible)
 
       const cancel = Effect.fn("Agent.cancel")(function*(sessionId: string, held: "keep" | "reject") {
         const session = sessions.get(sessionId)
@@ -1275,6 +1327,15 @@ export class Agent extends Context.Service<Agent, {
           return
         }
         const turn = session.turn.value
+        // Letta has not answered the prompt's `input` yet, so nobody knows whether there is a turn
+        // to cancel. Ending it now would report the end of a turn that was never reported as
+        // begun, and Letta's answer would then begin it again. The cancel waits for the answer:
+        // an accepted turn is cancelled right after it began, a refused prompt has none.
+        if (turn.phase._tag === "Submitted") {
+          turn.cancelRequested = true
+          yield* logTurn(session, "Cancelling the turn once Letta has answered its prompt")
+          return
+        }
         // Only waiting for background work: stop waiting (the work itself carries on in Letta).
         if (Turn.waitingForBackground(turn)) {
           yield* completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() }, "cancel")

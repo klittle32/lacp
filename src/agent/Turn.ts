@@ -43,6 +43,11 @@ export interface Turn {
   /** Background subagents already running when the turn began; the turn does not wait for them. */
   readonly preexisting: ReadonlySet<string>
   phase: Phase
+  /**
+   * A cancel arrived while the turn was `Submitted`. It is applied once Letta
+   * has answered the `input`: only then is it known whether there is a turn.
+   */
+  cancelRequested: boolean
   /** An error Letta reported in the turn's stream, for its end. */
   error: Option.Option<string>
   /** When the turn's prompt arrived, in epoch milliseconds; its log reports times from here. */

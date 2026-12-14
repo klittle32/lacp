@@ -169,20 +169,25 @@ export class AcpServer extends Context.Service<AcpServer, {
           [
             Method.handle(
               V1.Prompt,
-              Effect.fnUntraced(function*({ prompt, sessionId }) {
-                const handle = yield* rpc(agent.prompt(sessionId, prompt))
-                const result = yield* handle.completion.pipe(
-                  Effect.onInterrupt(() => agent.cancel(sessionId, "keep"))
+              // `$/cancel_request` interrupts this. While the prompt can still be withdrawn,
+              // `Agent.prompt` lets it; once the prompt is on its way to Letta it finishes
+              // inserting it, and the interrupt is seen here, with the turn's handle in hand,
+              // so the turn Letta took is cancelled instead of left running with no owner.
+              ({ prompt, sessionId }) =>
+                Effect.uninterruptibleMask((restore) =>
+                  Effect.gen(function*() {
+                    const handle = yield* rpc(agent.prompt(sessionId, prompt))
+                    const result = yield* restore(handle.completion).pipe(Effect.onInterrupt(() => handle.cancel))
+                    if (result.stopReason === "error") {
+                      const error = Option.getOrElse(
+                        result.error,
+                        () => ({ code: ErrorCode.InternalError, message: "Letta Code failed" })
+                      )
+                      return yield* RpcError.of(error.code, error.message)
+                    }
+                    return { stopReason: result.stopReason }
+                  })
                 )
-                if (result.stopReason === "error") {
-                  const error = Option.getOrElse(
-                    result.error,
-                    () => ({ code: ErrorCode.InternalError, message: "Letta Code failed" })
-                  )
-                  return yield* RpcError.of(error.code, error.message)
-                }
-                return { stopReason: result.stopReason }
-              })
             ),
             // v1 has no rule for prompts sent during a turn, and its clients may queue a
             // follow-up that way and expect it to run: a v1 cancel ends the running turn only.
@@ -300,13 +305,19 @@ export class AcpServer extends Context.Service<AcpServer, {
             [
               Method.handle(V2.Prompt, ({ idempotencyKey, prompt, sessionId }) =>
                 // Once inserted, a v2 prompt must not be answered with an error, so the
-                // receipt is produced uninterruptibly. Waiting for the session's previous
-                // turn stays interruptible (see Agent.prompt), so it can be cancelled.
+                // receipt is produced uninterruptibly. What the prompt waits for before it is
+                // sent stays interruptible (see Agent.prompt), so it can be withdrawn.
                 // A retry of a key gets the receipt of the key's first prompt; the key
                 // itself is never sent back.
-                rpc(agent.prompt(sessionId, prompt, Option.fromNullishOr(idempotencyKey))).pipe(
-                  Effect.map((handle) => ({ messageId: handle.messageId })),
-                  Effect.uninterruptible
+                //
+                // A `$/cancel_request` that lands while the prompt is on its way to Letta has
+                // been answered `-32800` by the peer already. The turn Letta took is then
+                // cancelled, so the client is not left with a turn it believes it withdrew.
+                Effect.uninterruptibleMask((restore) =>
+                  rpc(agent.prompt(sessionId, prompt, Option.fromNullishOr(idempotencyKey))).pipe(
+                    Effect.tap((handle) => restore(Effect.void).pipe(Effect.onInterrupt(() => handle.cancel))),
+                    Effect.map((handle) => ({ messageId: handle.messageId }))
+                  )
                 )),
               // v2: a cancel also covers the prompts received before it that are not inserted
               // yet. They are answered with -32800 and never reach Letta.
