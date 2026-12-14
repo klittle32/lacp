@@ -14,7 +14,8 @@
     "**/node_modules",
     "**/.repos",
     "**/dist",
-    "**/*.tsbuildinfo"
+    "**/*.tsbuildinfo",
+    "schemas/acp/v2/*.json"
   ],
   "plugins": [
     "./node_modules/@dprint/typescript/plugin.wasm",

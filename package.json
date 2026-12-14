@@ -39,7 +39,8 @@
     "diagnostics": "effect-tsgo diagnostics --project tsconfig.json",
     "verify": "npm run check && npm run lint && npm test && npm run build",
     "smoke:t3": "node scripts/t3-smoke.ts",
-    "capture:frames": "node scripts/capture-frames.ts"
+    "capture:frames": "node scripts/capture-frames.ts",
+    "acp:check": "node scripts/acp-check.ts"
   },
   "devDependencies": {
     "@dprint/json": "0.28.3",

@@ -98,6 +98,7 @@ npm run verify     # check, lint, test, and build
 LACP_E2E_LETTA="$(command -v letta)" npm test   # also run end-to-end tests against a real Letta Code
 npm run smoke:t3   # drive this checkout in a real T3 Code nightly (Chrome; see scripts/t3-smoke.ts)
 npm run capture:frames -- trace.log frames.json   # sanitized Letta frames from a trace log (docs/development/capturing-frames.md)
+npm run acp:check  # how src/acp/V2.ts differs from the upstream ACP v2 schema in schemas/acp/v2/; reports, never fails (docs/development/acp-schema-review.md)
 ```
 
 A task is not done until `npm run verify` passes.
