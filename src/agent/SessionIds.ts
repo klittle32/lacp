@@ -115,6 +115,8 @@ export class SessionIds extends Context.Service<SessionIds, {
   readonly conversationOf: (sessionId: string) => Effect.Effect<Option.Option<string>>
   /** The provisional session id a conversation was created for, if any. */
   readonly sessionOf: (conversationId: string) => Effect.Effect<Option.Option<string>>
+  /** Listing data for a Letta conversation, absent when deleted. */
+  readonly listing: (conversationId: string) => Effect.Effect<Option.Option<SessionRecord>>
   /** Records that a provisional session now has a conversation. */
   readonly record: (sessionId: string, conversationId: string) => Effect.Effect<void>
   /** A session's record. None if it has none, or if its file cannot be read, is corrupt, or is a newer lacp's. */
@@ -193,7 +195,7 @@ export class SessionIds extends Context.Service<SessionIds, {
         const temporary = `${file}.${yield* crypto.uuidV4()}.tmp`
         yield* fs.writeFileString(temporary, text).pipe(
           Effect.andThen(fs.rename(temporary, file)),
-          Effect.tapError(() => Effect.ignore(fs.remove(temporary)))
+          Effect.onError(() => Effect.ignore(fs.remove(temporary)))
         )
       })
 
@@ -220,6 +222,10 @@ export class SessionIds extends Context.Service<SessionIds, {
         if (!safe(sessionId)) return Option.none<Stored>()
         const file = fileOf("session", sessionId)
         const stored = yield* readFile(file, decodeStored)
+        // An upsert, forget or removal may have won while this cold read
+        // was in flight. Never overwrite its record or its reverse index.
+        const current = records.get(sessionId)
+        if (current !== undefined) return current
         if (Option.isNone(stored)) return stored
         if (stored.value.sessionId !== sessionId) {
           yield* warnOnce(file, `Ignoring the session record ${file}: it is for session ${stored.value.sessionId}`)
@@ -321,6 +327,17 @@ export class SessionIds extends Context.Service<SessionIds, {
         return Option.contains(conversation, conversationId) ? sessionId : Option.none<string>()
       })
 
+      const listing = Effect.fn("SessionIds.listing")(function*(conversationId: string) {
+        // The tombstone always lives under the conversation's own id.
+        // Share this read with the roots lookup, including a cold miss.
+        if (dropped.has(conversationId)) return Option.none<SessionRecord>()
+        const own = yield* load(conversationId)
+        if (Option.exists(own, (record) => record.deletedAt !== undefined)) return Option.none<SessionRecord>()
+        const alias = yield* sessionOf(conversationId)
+        if (Option.isSome(alias)) return yield* load(alias.value)
+        return Option.some<SessionRecord>(Option.getOrElse(own, () => ({ sessionId: conversationId })))
+      })
+
       const isProvisional = (sessionId: string) => Str.startsWith(sessionId, PREFIX)
 
       /** The conversation a session id stands for: the one its record names, else itself unless lacp issued it. */
@@ -393,6 +410,7 @@ export class SessionIds extends Context.Service<SessionIds, {
         isProvisional,
         conversationOf,
         sessionOf,
+        listing,
         record: (sessionId, conversationId) => Effect.asVoid(upsert(sessionId, { conversationId })),
         read: load,
         upsert,

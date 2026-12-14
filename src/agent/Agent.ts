@@ -962,42 +962,31 @@ export class Agent extends Context.Service<Agent, {
           Effect.orElseSucceed((): Record<string, string> => ({}))
         )
         // A conversation `session/delete` forgot is still in Letta, and is not listed here.
-        const kept = yield* Effect.filter(
-          Arr.filter(response.conversations, (c) => c.archived !== true),
-          (c) => Effect.map(sessionIds.forgotten(c.id), (forgotten) => !forgotten)
-        )
+        const requested = Option.map(input.cwd, (dir) => path.resolve(dir))
         const summaries = yield* Effect.forEach(
-          kept,
-          (c) =>
-            // A conversation created for a session lacp opened first is listed under that session's id.
-            Effect.gen(function*() {
-              const id = Option.getOrElse(yield* sessionIds.sessionOf(c.id), () => c.id)
-              const open = sessions.get(id)
-              const mapped = cwdMap[`conversation:${c.id}`] ?? open?.cwd
-              // An open session's roots are the ones it has now; a closed one's are those it was last opened with.
-              const roots = open?.roots ?? Option.match(yield* sessionIds.read(id), {
-                onNone: (): ReadonlyArray<string> => [],
-                onSome: (record) => record.additionalDirectories ?? []
-              })
-              return {
-                sessionId: id,
-                cwd: mapped ?? host.cwd,
-                mapped: mapped !== undefined,
-                title: Option.fromNullishOr(c.summary ?? c.description).pipe(Option.filter((t) => t !== "")),
-                updatedAt: Option.fromNullishOr(c.last_message_at ?? c.updated_at ?? c.created_at),
-                additionalDirectories: roots
-              }
+          Arr.filter(response.conversations, (c) => c.archived !== true),
+          Effect.fnUntraced(function*(c) {
+            const record = yield* sessionIds.listing(c.id)
+            if (Option.isNone(record)) return Option.none<SessionSummary>()
+            const id = record.value.sessionId
+            const open = sessions.get(id)
+            const mapped = cwdMap[`conversation:${c.id}`] ?? open?.cwd
+            if (Option.isSome(requested) && (mapped === undefined || path.resolve(mapped) !== requested.value)) {
+              return Option.none<SessionSummary>()
+            }
+            return Option.some<SessionSummary>({
+              sessionId: id,
+              cwd: mapped ?? host.cwd,
+              title: Option.fromNullishOr(c.summary ?? c.description).pipe(Option.filter((t) => t !== "")),
+              updatedAt: Option.fromNullishOr(c.last_message_at ?? c.updated_at ?? c.created_at),
+              additionalDirectories: open?.roots ?? record.value.additionalDirectories ?? []
             })
+          }),
+          { concurrency: 6 }
         )
         const last = response.conversations.at(-1)
         return {
-          sessions: pipe(
-            summaries,
-            Arr.filter((s) =>
-              Option.isNone(input.cwd) || (s.mapped && path.resolve(s.cwd) === path.resolve(input.cwd.value))
-            ),
-            Arr.map(({ mapped: _mapped, ...summary }): SessionSummary => summary)
-          ),
+          sessions: Arr.getSomes(summaries),
           nextCursor: response.conversations.length >= limit && last !== undefined
             ? Option.some(last.id)
             : Option.none()
