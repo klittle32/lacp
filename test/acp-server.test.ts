@@ -90,6 +90,8 @@ describe("ACP v1 sessions", () => {
       // Until the first prompt there is no runtime to report its commands, so the built-ins stand in.
       const builtins = yield* client.update((u) => u.sessionUpdate === "available_commands_update")
       assert.include(builtins.availableCommands.map((c: any) => c.name), "compact")
+      // `type` on a command entry is v2's; v1 entries have none.
+      assert.isTrue(builtins.availableCommands.every((c: any) => c.type === undefined))
       assert.isUndefined(
         pipe(
           yield* Ref.get(fake.commands),
@@ -446,16 +448,21 @@ describe("ACP v1 sessions", () => {
 describe("ACP v2 sessions", () => {
   it.live("returns availableCommands and v2 config options from session/new", () =>
     Effect.gen(function*() {
-      const { created } = yield* setupV2(yield* Fake.make)
+      const { client, created } = yield* setupV2(yield* Fake.make)
       assert.deepStrictEqual(created.result.configOptions.map((o: any) => o.configId), [
         "model",
         "reasoning_effort",
         "mode"
       ])
       assert.deepStrictEqual(created.result.availableCommands[1], {
+        type: "command",
         name: "compact",
         description: "Summarize the conversation to free up context"
       })
+      // A v2 client drops a command entry without its `type`, in the response and in the update alike.
+      const update = yield* client.update((u: any) => u.sessionUpdate === "available_commands_update")
+      assert.isAbove(update.availableCommands.length, 0)
+      assert.isTrue(update.availableCommands.every((c: any) => c.type === "command"))
     }))
 
   it.live("answers session/prompt on insertion and ends the turn with state_update", () =>
@@ -616,6 +623,8 @@ describe("ACP v2 sessions", () => {
         "reasoning_effort",
         "mode"
       ])
+      assert.isAbove(resumed.result.availableCommands.length, 0)
+      assert.isTrue(resumed.result.availableCommands.every((c: any) => c.type === "command"))
       const updates = yield* client.updates
       assert.deepStrictEqual(updates.slice(0, 2), [
         { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Earlier answer" } },

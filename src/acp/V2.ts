@@ -171,7 +171,9 @@ export const SessionConfigOption = Schema.Union([
 ])
 export type SessionConfigOption = typeof SessionConfigOption.Type
 
+/** A slash command. `type` is required since 2.0.0-alpha.10: a client drops an entry without it. */
 export const AvailableCommand = Schema.Struct({
+  type: Schema.Literal("command"),
   name: Schema.String,
   description: Schema.String,
   input: optNull(Schema.Struct({ type: Schema.Literal("text"), ...AvailableCommandInput.fields })),

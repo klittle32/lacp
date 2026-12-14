@@ -180,7 +180,7 @@ describe("ACP v2 projection", () => {
       ProjectV2.project({ _tag: "AvailableCommands", commands: [{ name: "c", description: "d", hint: "h" }] }),
       [{
         sessionUpdate: "available_commands_update",
-        availableCommands: [{ name: "c", description: "d", input: { type: "text", hint: "h" } }]
+        availableCommands: [{ type: "command", name: "c", description: "d", input: { type: "text", hint: "h" } }]
       }]
     )
   })

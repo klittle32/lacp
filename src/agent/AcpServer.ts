@@ -19,7 +19,7 @@ import * as V1 from "../acp/V1.ts"
 import * as V2 from "../acp/V2.ts"
 import { LacpConfig } from "../Config.ts"
 import type { ClientProfile } from "../domain/ClientProfile.ts"
-import type { Command, ConfigOption } from "../domain/Events.ts"
+import type { ConfigOption } from "../domain/Events.ts"
 import { ErrorCode, RpcError } from "../jsonrpc/JsonRpc.ts"
 import * as Method from "../jsonrpc/Method.ts"
 import { JsonRpcPeer } from "../jsonrpc/Peer.ts"
@@ -75,13 +75,6 @@ const v1Options = (options: ReadonlyArray<ConfigOption>) => ({
   configOptions: ProjectV1.configOptions(options),
   modes: ProjectV1.modeState(options)
 })
-
-const commandsV2 = (commands: ReadonlyArray<Command>) =>
-  Arr.map(commands, (c) => ({
-    name: c.name,
-    description: c.description,
-    input: c.hint === undefined ? undefined : { type: "text" as const, hint: c.hint }
-  }))
 
 export class AcpServer extends Context.Service<AcpServer, {
   /** Serves ACP on the peer's transport until the client disconnects. */
@@ -226,7 +219,7 @@ export class AcpServer extends Context.Service<AcpServer, {
                 Effect.map((setup) => ({
                   sessionId: setup.sessionId,
                   configOptions: ProjectV2.configOptions(setup.configOptions, everyModel),
-                  availableCommands: commandsV2(setup.commands)
+                  availableCommands: ProjectV2.commands(setup.commands)
                 }))
               )),
             Method.handle(V2.ResumeSession, (params) => {
@@ -246,7 +239,7 @@ export class AcpServer extends Context.Service<AcpServer, {
                 Effect.tap((setup) => snapshot(setup.sessionId)),
                 Effect.map((setup) => ({
                   configOptions: ProjectV2.configOptions(setup.configOptions, everyModel),
-                  availableCommands: commandsV2(setup.commands)
+                  availableCommands: ProjectV2.commands(setup.commands)
                 }))
               )
             })

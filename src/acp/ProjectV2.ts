@@ -10,6 +10,7 @@ import { Array as Arr, pipe, String as Str } from "effect"
 import { Base64 } from "effect/encoding"
 import * as ClientProfile from "../domain/ClientProfile.ts"
 import {
+  type Command,
   type ConfigOption,
   type DiffHunk,
   type PermissionRequest,
@@ -81,6 +82,15 @@ const content = ToolContent.match({
   Terminal: (item): V2.ToolCallContent => ({ type: "terminal", terminalId: item.terminalId })
 })
 
+/** Command entries, in session setup responses and `available_commands_update`. */
+export const commands = (commands: ReadonlyArray<Command>): Array<typeof V2.AvailableCommand.Type> =>
+  Arr.map(commands, (c) => ({
+    type: "command",
+    name: c.name,
+    description: c.description,
+    input: c.hint === undefined ? undefined : { type: "text", hint: c.hint }
+  }))
+
 export const toolCall = (patch: ToolCallPatch): V2.ToolCallUpdate => ({
   toolCallId: patch.toolCallId,
   name: patch.name,
@@ -122,11 +132,7 @@ export const project = SessionEvent.match({
   ): Updates => [{ sessionUpdate: "plan_update", plan: { type: "items", planId: e.planId, entries: e.entries } }],
   AvailableCommands: (e): Updates => [{
     sessionUpdate: "available_commands_update",
-    availableCommands: Arr.map(e.commands, (c) => ({
-      name: c.name,
-      description: c.description,
-      input: c.hint === undefined ? undefined : { type: "text" as const, hint: c.hint }
-    }))
+    availableCommands: commands(e.commands)
   }],
   ConfigOptions: (
     e
