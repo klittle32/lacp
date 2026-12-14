@@ -28,7 +28,7 @@ import {
   String as Str
 } from "effect"
 import type { LacpConfig } from "../Config.ts"
-import type { PermissionDecision, SessionEvent } from "../domain/Events.ts"
+import type { CompactionStatus, PermissionDecision, SessionEvent } from "../domain/Events.ts"
 import type { Frame } from "../letta/AppServer.ts"
 import * as Commands from "../letta/Commands.ts"
 import {
@@ -57,6 +57,8 @@ import * as Turn from "./Turn.ts"
 export interface Deps {
   readonly config: Pick<LacpConfig["Service"], "waitForBackground" | "backgroundGrace">
   readonly client: AcpClient["Service"]
+  /** A new random UUID, for the ids lacp makes up (compactions). */
+  readonly uuid: Effect.Effect<string>
 }
 
 const decodeRuntimeFrame = Schema.decodeUnknownOption(RuntimeFrame)
@@ -77,6 +79,121 @@ export const setForeground = (deps: Deps, session: Session, state: "running" | "
     session.foreground = state
     return emit(deps, session, { _tag: "State", state })
   })
+
+// ---------------------------------------------------------------------------
+// Compactions
+// ---------------------------------------------------------------------------
+
+/** How a compaction ended. */
+export interface CompactionEnd {
+  readonly status: Exclude<CompactionStatus, "in_progress">
+  readonly summary?: string | undefined
+  readonly error?: string | undefined
+}
+
+/**
+ * A compaction's id. Letta gives a compaction no id of its own (the ids of
+ * its event and summary deltas are not stored), so lacp makes one up: random,
+ * so that no session, lacp process or resumed conversation uses it twice.
+ * Clients keep compactions per thread, across lacp's restarts.
+ */
+const newCompactionId = (deps: Deps) => Effect.map(deps.uuid, (uuid) => `compaction-${uuid}`)
+
+const compactionEnded = (compactionId: string, end: CompactionEnd): SessionEvent => ({
+  _tag: "Compaction",
+  compactionId,
+  status: end.status,
+  summary: end.summary === undefined ? undefined : [{ type: "text", text: end.summary }],
+  error: end.error
+})
+
+/**
+ * Tells the client a compaction is in progress, unless it was told of one
+ * that has not ended: Letta compacts one thing at a time, so that is the same
+ * compaction. The caller is inside a turn.
+ */
+export const openCompaction = Effect.fnUntraced(function*(deps: Deps, session: Session) {
+  const compactionId = yield* newCompactionId(deps)
+  // Nothing runs between this check and the claim: the id is made first.
+  if (Option.isSome(session.compaction)) return
+  session.compaction = Option.some(compactionId)
+  yield* emit(deps, session, { _tag: "Compaction", compactionId, status: "in_progress" })
+})
+
+/** Reports how the compaction in progress ended. With none in progress there is nothing to report. */
+export const closeCompaction = (deps: Deps, session: Session, end: CompactionEnd) =>
+  Effect.suspend(() => {
+    const open = session.compaction
+    if (Option.isNone(open)) return Effect.void
+    session.compaction = Option.none()
+    return emit(deps, session, compactionEnded(open.value, end))
+  })
+
+/**
+ * Reports a compaction Letta finished: the one in progress, or, when Letta
+ * announced none, a compaction that is reported once, as completed.
+ */
+const completeCompaction = Effect.fnUntraced(function*(deps: Deps, session: Session, summary: Option.Option<string>) {
+  const fresh = yield* newCompactionId(deps)
+  const compactionId = Option.getOrElse(session.compaction, () => fresh)
+  session.compaction = Option.none()
+  yield* emit(
+    deps,
+    session,
+    compactionEnded(compactionId, { status: "completed", summary: Option.getOrUndefined(summary) })
+  )
+})
+
+/** The end of a compaction whose turn ended first: Letta never said how it went. */
+const unfinishedCompaction = (stopReason: TurnResult["stopReason"]): CompactionEnd =>
+  stopReason === "cancelled"
+    ? { status: "cancelled" }
+    : { status: "failed", error: "The turn ended before Letta Code reported the result of the compaction." }
+
+/**
+ * Reports a step of a compaction (see `Translator.CompactionStep`), if the
+ * session is in a turn.
+ *
+ * A compaction is only ever reported between a turn's `running` and its
+ * `idle`. Outside a turn the step is dropped: nothing here starts a turn, and
+ * a client may take an update that arrives while it is idle for new work
+ * (T3 Code starts a run of its own for it). That covers a compaction another
+ * controller ran, the late frames of a turn that already ended, and Letta's
+ * own background work before it has produced any output.
+ */
+const onCompaction = Effect.fnUntraced(function*(deps: Deps, session: Session, step: Translator.CompactionStep) {
+  const ofCommand = step._tag === "CommandStarted" || step._tag === "CommandEnded"
+  // A `/compact` lacp runs itself is reported from its call and its answer (`runCommand` in Agent.ts).
+  if (ofCommand && session.localCommand) return
+  if (session.foreground === "idle") {
+    if (Option.isNone(session.turn)) {
+      yield* Effect.logDebug(`Dropped a Letta compaction report (${step._tag}): no turn is running`).pipe(
+        Effect.annotateLogs({ session: session.id })
+      )
+      return
+    }
+    // The turn of a prompt Letta has not acknowledged yet: like its other output, this follows `running`.
+    yield* setForeground(deps, session, "running")
+  }
+  switch (step._tag) {
+    case "Started":
+    case "CommandStarted": {
+      yield* openCompaction(deps, session)
+      break
+    }
+    case "Summarized": {
+      yield* completeCompaction(deps, session, step.summary)
+      break
+    }
+    case "CommandEnded": {
+      yield* closeCompaction(
+        deps,
+        session,
+        step.success ? { status: "completed" } : { status: "failed", error: Option.getOrUndefined(step.output) }
+      )
+    }
+  }
+})
 
 // ---------------------------------------------------------------------------
 // Turns
@@ -115,7 +232,7 @@ const startTurn = (session: Session, turn: Turn.Turn) =>
     return queued ? logTurn(session, "Letta started the queued prompt") : Effect.void
   })
 
-/** Ends the session's turn: closes its tool calls, reports idle, resolves its handle. */
+/** Ends the session's turn: closes its tool calls and its compaction, reports idle, resolves its handle. */
 export const completeTurn = Effect.fnUntraced(function*(deps: Deps, session: Session, result: TurnResult) {
   const ended = `${result.stopReason}${
     Option.match(result.error, { onNone: () => "", onSome: (error) => ` (${error.message})` })
@@ -130,6 +247,8 @@ export const completeTurn = Effect.fnUntraced(function*(deps: Deps, session: Ses
       result.stopReason === "cancelled" ? "cancelled" : result.stopReason === "error" ? "error" : "end_turn"
     )
   )
+  // What was reported as in progress gets its final status before the turn's idle.
+  yield* closeCompaction(deps, session, unfinishedCompaction(result.stopReason))
   session.foreground = "idle"
   yield* emit(deps, session, {
     _tag: "State",
@@ -221,6 +340,8 @@ export const onTurnFinished = Effect.fnUntraced(function*(deps: Deps, session: S
     if (turn.value.phase._tag !== "Held") {
       yield* logTurn(session, "Keeping the turn open until its background work reports back", "Info")
     }
+    // Letta's own turn is over, so a compaction it left unreported will not be reported any more.
+    yield* closeCompaction(deps, session, unfinishedCompaction(stopReason))
     turn.value.phase = Turn.Phase.Held({ result, followUp: false })
     return
   }
@@ -362,6 +483,10 @@ const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame:
     switch (item._tag) {
       case "Unrecognized": {
         yield* noteUnrecognized(session, DELTA, { type: item.messageType, known: item.known, keys: item.keys })
+        continue
+      }
+      case "Compaction": {
+        yield* onCompaction(deps, session, item.step)
         continue
       }
       case "SubagentsReported": {

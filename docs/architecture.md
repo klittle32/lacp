@@ -30,7 +30,7 @@ src/
 │   ├── Features.ts       a feature pairs an advertised capability with its handlers; a surface is their sum
 │   ├── Agent.ts          the core service: opening sessions, their runtimes and the public operations (turns, history)
 │   ├── Session.ts        the session record (which fiber mutates each field), its translator and MCP tool updates
-│   ├── Frames.ts         a runtime's frames → events, approvals, turn ends (held turns, grace), over an explicit `Deps`
+│   ├── Frames.ts         a runtime's frames → events, approvals, compactions, turn ends (held turns, grace), over an explicit `Deps`
 │   ├── Operations.ts     a session's in-flight MCP tool calls and approval requests, by Letta's `request_id`
 │   ├── Runtime.ts        `runtime_start` for a conversation: lacp's client info and flags, frames subscribed first
 │   ├── Turn.ts           a turn's phase (Submitted, Queued, Running, Held) and its transitions
@@ -189,11 +189,13 @@ events go out.
    - v1 awaits `handle.completion` and answers with the stop reason.
 3. The session's frame fiber (`agent/Frames.ts`) decodes App Server frames for its conversation (`RuntimeFrame`)
    and routes them by type (`Match`):
-   - `stream_delta` → `Translator` → events (message/thought chunks, tool-call upserts, terminals, plans, usage);
+   - `stream_delta` → `Translator` → events (message/thought chunks, tool-call upserts, terminals, plans, usage),
+     and the steps of a compaction (see "Compactions" below);
    - `control_request` → a permission request to the client, answered back as an `approval_response`. Each one is
      kept under its `request_id`; interrupting one (`Frames.interruptApproval`) cancels the client's request and
      answers Letta with a denial. No ACP method reaches these interrupts yet;
-   - `turn_finished` → remaining tool calls are closed, `State(idle, stopReason)` is emitted and the turn resolves.
+   - `turn_finished` → remaining tool calls and a compaction still in progress are closed, `State(idle, stopReason)`
+     is emitted and the turn resolves.
      If the turn started background subagents that are still running (`update_subagent_state`, not silent) or a
      `task_notification` is queued (`update_queue`), the result is held instead: the subagent's report comes in a
      follow-up turn Letta runs on its own, which streams into the still-open turn, and that turn's end resolves it
@@ -216,6 +218,54 @@ the turn's late output and end are dropped. A queued input (Letta still finishin
 started once Letta dequeues or echoes it, so a `turn_finished` for the earlier work cannot end the new turn. These
 rules are the turn's phases in `src/agent/Turn.ts`: Submitted (sent, not yet acknowledged), Queued, Running, and
 Held (waiting for background work).
+
+### Compactions
+
+Letta compacts a conversation's context when it nears the model's window, and on `/compact`. Every mode summarizes
+older messages; the default one (`sliding_window`) keeps the recent ones as they are. A v2 client is told with
+`compaction_update`, an upsert by `compactionId`. A v1 client is told nothing, because ACP v1 has no such update:
+its turn reads as it did before, and `/compact` still answers with the command's text.
+
+`letta/Translator.ts` names what Letta said (`CompactionStep`) and keeps no state for it. The session decides
+what is reported (`onCompaction` in `agent/Frames.ts`) and holds the one compaction that is in progress
+(`Session.compaction`).
+
+| Letta sends                                                         | Step                              | The client gets                                                                                        |
+| ------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `event_message` with `event_type: "compaction"`                     | `Started`                         | `in_progress`, under a new id. Nothing if one is already in progress.                                  |
+| `summary_message`                                                   | `Summarized`                      | `completed` with the whole summary, under the id in progress, or under a new id if none was announced. |
+| `/compact` through lacp: the `execute_command` call, and its answer | none (`runCommand` in `Agent.ts`) | `in_progress` when the command is sent, then `completed`, or `failed` with Letta's error as `error`.   |
+| `slash_command_start` / `slash_command_end` for `compact`           | `CommandStarted`, `CommandEnded`  | Nothing for lacp's own command, which the row above reports. Otherwise `in_progress` and the end.      |
+| the end of the turn, with one still in progress                     | none (`completeTurn`)             | `cancelled` if the turn was cancelled, else `failed`, before the turn's `idle`.                        |
+
+- **Two updates for an automatic compaction, always.** On the local backend the event and the summary arrive
+  within a millisecond or two, after the summary exists, so `in_progress` is followed at once by `completed`.
+  On Letta Cloud the event may come before the summarizing. One rule covers both, with no timer and no update
+  held back, and the spec's upsert makes the pair equal to a single `completed`.
+- **Every update carries `status`.** The schema makes it a patch field, but T3 Code's decoder (alpha.3) requires
+  it. `summary` and `error` are left out when there is nothing to say.
+- **The summary is sent whole**, in the `completed` update, never as `compaction_summary_chunk`: Letta sends it in
+  one piece. It summarizes messages of the session the client was shown.
+- **`/compact` keeps its text answer** as the agent's message ("Compaction completed. …", which ends with the
+  summary). It is Letta's wording, not a protocol field, so lacp does not cut a summary out of it, and sending it
+  twice would repeat it. The update for a manual compaction therefore has no `summary`.
+- **Ids** are `compaction-<UUIDv4>`, made by lacp when it first reports a compaction. Letta gives a compaction no
+  id: the ids of its two deltas are not stored and differ in a replay. A random id is unique in the session and
+  also across lacp processes and resumes, which matters because clients keep compactions per thread (T3 Code
+  resends its app context once per completed id).
+- **Only inside a turn.** A step is reported when the session is between a turn's `running` and its `idle`. In the
+  turn of a prompt Letta has not acknowledged yet, `running` is sent first, as for any other output. With no turn,
+  the step is dropped and logged at debug (`Dropped a Letta compaction report (…): no turn is running`): a client
+  may take an update that arrives while it is idle for new work, and T3 Code starts a run of its own for one. This
+  drops a compaction another controller ran, the late frames of a turn that already ended, and one in Letta's own
+  background work before that work has shown any output. A compaction in a subagent's stream is never the
+  session's. Nothing is made up from history (issue #32).
+- **What is opened is closed.** `completeTurn` gives a compaction still in progress its final status before the
+  `idle`, whichever fiber ends the turn (Letta, a cancel, a dropped connection, a closed session). A turn that
+  Letta ended but that stays open for background work closes it when Letta's turn ends. A summarizer that fails
+  sends no compaction frame at all, so lacp reports no failed compaction for it.
+- **`compaction_stats` is not decoded.** Its token counts are estimates of the messages alone and are not the
+  context usage lacp reports from `usage_statistics`, so they never become a `usage_update`.
 
 A prompt that arrives during a turn is _held_: it waits for the turn lock and is not sent to Letta until the turn
 has ended. Each session counts the cancellations that cover held prompts (`heldCancellations`). A prompt notes the

@@ -242,10 +242,68 @@ describe("Translator", () => {
         }),
         [{ _tag: "Event", event: notice }]
       )
+      // Another lifecycle event is not output.
       assert.deepStrictEqual(
-        t.delta({ message_type: "event_message", id: "e2", event_type: "compaction", event_data: {} }),
+        t.delta({ message_type: "event_message", id: "e2", event_type: "heartbeat", event_data: {} }),
         []
       )
+    }))
+
+  it.effect("names the steps of a compaction, and leaves the ids and the reporting to the session", () =>
+    Effect.gen(function*() {
+      const t = yield* make
+      const step = (delta: Record<string, unknown>) => t.delta(delta)
+      assert.deepStrictEqual(
+        step({ message_type: "event_message", id: "e2", event_type: "compaction", event_data: {} }),
+        [{ _tag: "Compaction", step: { _tag: "Started" } }]
+      )
+      assert.deepStrictEqual(
+        step({
+          message_type: "event_message",
+          id: "letta-msg-7",
+          event_type: "compaction",
+          event_data: { trigger: "context_window_limit" },
+          run_id: "local-run-4",
+          seq_id: 1
+        }),
+        [{ _tag: "Compaction", step: { _tag: "Started" } }]
+      )
+      // The stats are estimates of the messages alone: no usage comes of them.
+      assert.deepStrictEqual(
+        step({
+          message_type: "summary_message",
+          id: "letta-msg-8",
+          summary: "Earlier, the user asked for a listing.",
+          compaction_stats: { context_tokens_before: 12335, context_tokens_after: 6017, context_window: 40000 }
+        }),
+        [{
+          _tag: "Compaction",
+          step: { _tag: "Summarized", summary: Option.some("Earlier, the user asked for a listing.") }
+        }]
+      )
+      assert.deepStrictEqual(step({ message_type: "summary_message", id: "s2" }), [
+        { _tag: "Compaction", step: { _tag: "Summarized", summary: Option.none() } }
+      ])
+      assert.deepStrictEqual(step({ message_type: "slash_command_start", command_id: "compact", input: "/compact" }), [
+        { _tag: "Compaction", step: { _tag: "CommandStarted" } }
+      ])
+      assert.deepStrictEqual(step({ message_type: "slash_command_start", command_id: "init" }), [])
+      assert.deepStrictEqual(
+        step({ message_type: "slash_command_end", command_id: "compact", output: "Failed", success: false }),
+        [
+          { _tag: "Compaction", step: { _tag: "CommandEnded", success: false, output: Option.some("Failed") } },
+          {
+            _tag: "Event",
+            event: {
+              _tag: "AgentMessageChunk",
+              messageId: "command-compact",
+              content: { type: "text", text: "Failed" }
+            }
+          }
+        ]
+      )
+      // History rows of a compaction are not replayed as one (issue #32).
+      assert.deepStrictEqual(t.history({ message_type: "summary_message", id: "s3", summary: "Earlier." }), [])
     }))
 
   it.effect("closes open tool calls when a turn ends", () =>

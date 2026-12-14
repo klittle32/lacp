@@ -256,6 +256,9 @@ export const Cancel = notification("session/cancel", SessionIdParams)
 export const ToolCallStatus = Schema.Literals(["pending", "in_progress", "completed", "failed", "cancelled"])
 export type ToolCallStatus = typeof ToolCallStatus.Type
 
+export const CompactionStatus = Schema.Literals(["in_progress", "completed", "failed", "cancelled"])
+export type CompactionStatus = typeof CompactionStatus.Type
+
 export const DiffChange = Schema.Union([
   Schema.Struct({
     operation: Schema.Literals(["add", "delete", "modify"]),
@@ -410,6 +413,19 @@ export const SessionUpdate = Schema.Union([
     severity: Schema.String,
     title: Schema.String,
     description: optNull(Schema.String),
+    _meta: Meta
+  }),
+  /**
+   * A context compaction, upserted by `compactionId`. The schema makes
+   * `status` a patch field, but lacp sends it on every update: T3 Code's
+   * decoder (ACP v2 alpha.3) requires it.
+   */
+  Schema.Struct({
+    sessionUpdate: Schema.Literal("compaction_update"),
+    compactionId: Schema.String,
+    status: optNull(CompactionStatus),
+    summary: optNull(Schema.Array(ContentBlock)),
+    error: optNull(Schema.String),
     _meta: Meta
   }),
   Schema.Struct({ sessionUpdate: Schema.Literal("replay_complete"), _meta: Meta })

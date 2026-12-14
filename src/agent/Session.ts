@@ -141,6 +141,13 @@ export interface Session {
    */
   foreground: "idle" | "running" | "requires_action"
   readonly deviceStatus: Deferred.Deferred<void>
+  /**
+   * The compaction the client was told is in progress, by its id: set by the
+   * fiber that reports its start (the frame fiber, or a `/compact` command's
+   * request fiber), cleared by the one that reports its final status (those,
+   * or a turn-ending fiber). Always none while the session is idle.
+   */
+  compaction: Option.Option<string>
   /** The turn runs a slash command locally (request fiber; reset by the turn-ending fibers). */
   localCommand: boolean
   /**
@@ -237,6 +244,7 @@ export const makeSession = Effect.fnUntraced(function*(input: SessionInput) {
     turn: Option.none(),
     foreground: "idle",
     deviceStatus: yield* Deferred.make<void>(),
+    compaction: Option.none(),
     localCommand: false,
     approvals: 0,
     mcp: input.mcp

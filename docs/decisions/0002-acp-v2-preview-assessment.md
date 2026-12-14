@@ -293,6 +293,37 @@ Done on 2026-12-13 for #14 and #31, which closes R2, R5 and R8 (the tables above
   messages, chunks and `replay_complete`, and the thread showed each prompt once, no "Unsupported ACP update"
   row, and the next answer.
 
+Done on 2026-12-13 for #11 (the tables above describe lacp before it). Letta's side was researched first, on
+Letta Code 0.34.98 with its local backend; the frames are in `test/fixtures/compaction-frames.json`.
+
+- **`compaction_update` is sent** to v2 clients, inside a turn only. An automatic compaction is `in_progress` on
+  Letta's `compaction` event and `completed`, with the whole summary, on its `summary_message`. A `/compact` run
+  through lacp is `in_progress` when the command is sent and `completed` or `failed` on its answer. No
+  `compaction_summary_chunk`: Letta sends the summary in one piece.
+- **Always closed.** A compaction still in progress when its turn ends becomes `failed`, or `cancelled` for a
+  cancelled turn, before the `idle`. Ids are `compaction-<UUIDv4>`, made by lacp: Letta has none.
+- **Never while idle**, which settles the issue's last criterion against T3 Code: a compaction Letta reports with
+  no turn running is dropped with a debug log, so no client starts a run for it. The cost is that a compaction
+  by another controller, or in Letta's background work before it shows output, is not reported.
+- **Differs from the issue:** the issue expected one final update and asked for a failure signal. lacp sends two
+  updates for an automatic compaction (one rule for Letta's local and cloud timing). A summarizer that fails
+  sends no compaction frame, so no failed compaction is reported for it. The token counts in `compaction_stats`
+  are message-only estimates and never become a `usage_update`. Replaying a compaction on resume is #32.
+- **v1 clients get nothing new.** ACP v1 has no compaction update in lacp's schema; `/compact` answers with its
+  text as before.
+- **T3 Code needs `status` on every update.** Its alpha.3 decoder makes `status` required
+  (`effect-acp/src/_generated/schema.gen.ts`, `CompactionUpdate`, at the commit in `0002-evidence/t3.md`), where
+  beta.7 makes it a patch field. lacp always sends it, so no client quirk was added. `failed` and `cancelled`
+  both show as failed there.
+- Run on Letta Code 0.34.98 (local backend, scripted model, a 40,000-token window): an automatic compaction and
+  a `/compact`, in `test/e2e.test.ts`. `/compact` answers "Compaction completed. Message buffer length reduced
+  from N to M." followed by the summary; that text stays the agent's message and the update has no summary.
+- **T3 Code shows it and starts no run.** `npm run smoke:t3` now makes Letta compact a thread, on T3 Code
+  `0.1.17-nightly.20261214.6183`: lacp sent `in_progress` and `completed` between the turn's `running` and
+  `idle`, and the thread showed one "Context compacted" marker before the answer, no "Unsupported ACP update"
+  row and no further run. The marker is what this nightly shows; the "Compact context" row of the source reading
+  was not seen. Zed was not run.
+
 ## Not determined
 
 - Whether Letta's cloud backend returns `otid` on stored rows, and what its assistant ids look like.

@@ -117,7 +117,11 @@ const setup = Effect.gen(function*() {
         )
       })
   })
-  const deps: Frames.Deps = { config: { waitForBackground: false, backgroundGrace: Duration.millis(10) }, client }
+  const deps: Frames.Deps = {
+    config: { waitForBackground: false, backgroundGrace: Duration.millis(10) },
+    client,
+    uuid: Effect.succeed("00000000-0000-4000-8000-000000000000")
+  }
   const mcp = yield* Bridge.connectAll([holdServer], {
     roots: [cwd],
     clientInfo: { name: "lacp-test", version: "0.0.0" }

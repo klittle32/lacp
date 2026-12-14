@@ -540,6 +540,16 @@ export const CommandEnd = Schema.Struct({
   success: opt(Schema.Boolean)
 })
 
+/**
+ * The start of a slash command the App Server runs (`execute_command`); its
+ * {@link CommandEnd} follows. `/compact` is the one lacp reads it for.
+ */
+export const CommandStart = Schema.Struct({
+  message_type: Schema.Literal("slash_command_start"),
+  command_id: Schema.String,
+  input: opt(Schema.String)
+})
+
 export const RetryDelta = Schema.Struct({
   message_type: Schema.Literal("retry"),
   message: Schema.String,
@@ -547,15 +557,33 @@ export const RetryDelta = Schema.Struct({
   max_attempts: opt(Schema.Int)
 })
 
-/** Lifecycle events of the local backend; a `retry` carries what a `retry` delta does. */
+/**
+ * Lifecycle events of the local backend. A `retry` carries what a `retry`
+ * delta does. A `compaction` says Letta compacts the conversation's context:
+ * on the local backend it arrives once the summary exists, right before the
+ * {@link SummaryDelta}.
+ */
 export const EventMessageDelta = Schema.Struct({
   message_type: Schema.Literal("event_message"),
   event_type: Schema.String,
   event_data: optNull(Schema.Struct({
     message: opt(Schema.String),
     attempt: opt(Schema.Int),
-    max_attempts: opt(Schema.Int)
+    max_attempts: opt(Schema.Int),
+    /** What made Letta compact, e.g. `context_window_limit`. */
+    trigger: optNull(Schema.String)
   }))
+})
+
+/**
+ * The summary an automatic compaction put in place of the messages it took
+ * out of the context. Its `compaction_stats` are left undecoded on purpose:
+ * the token counts are estimates of the messages alone, not the context usage
+ * lacp reports, and must never become a usage update.
+ */
+export const SummaryDelta = Schema.Struct({
+  message_type: Schema.Literal("summary_message"),
+  summary: optNull(Schema.String)
 })
 
 export const LoopErrorDelta = Schema.Struct({
@@ -586,9 +614,11 @@ export const Delta = Schema.Union([
   ToolReturnDelta,
   ClientToolStart,
   ClientToolEnd,
+  CommandStart,
   CommandEnd,
   RetryDelta,
   EventMessageDelta,
+  SummaryDelta,
   LoopErrorDelta,
   ErrorDelta,
   UsageDelta

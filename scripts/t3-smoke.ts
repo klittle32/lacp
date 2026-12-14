@@ -11,7 +11,11 @@
  *    without an "Unsupported ACP update" row or a doubled prompt, and answer.
  * 4. A model request that fails once: Letta's retry must show as a readable row,
  *    not as T3's "Unsupported ACP update".
- * 5. Only the threads the smoke test prompted may have Letta conversations: the
+ * 5. Long prompts on a small context window, so that Letta compacts the
+ *    conversation: T3 must show the compaction in the turn it happened in, with
+ *    no "Unsupported ACP update" row and no run of its own for it, and lacp must
+ *    have sent every `compaction_update` between a turn's `running` and its `idle`.
+ * 6. Only the threads the smoke test prompted may have Letta conversations: the
  *    sessions T3 opens to check its providers must leave nothing in Letta.
  *
  * Letta Code runs on its local backend against the scripted model in
@@ -67,6 +71,9 @@ const PROVIDER = "lacp smoke"
 const SPAWN_WORKER = "SPAWN_WORKER and list the directory"
 const FAIL_ONCE = "FAIL_ONCE and say hello"
 const THINK_ALOUD = "THINK_ALOUD and carry on"
+/** About 4,000 tokens: three of them fill the 40,000-token window the compaction check gives the agent. */
+const LONG_PROMPT = `Remember this. ${Arr.join(Arr.makeBy(2000, (i) => `item-${i}`), " ")}`
+const COMPACTION_WINDOW = 40_000
 /** How long the scripted subagent works: long enough to stop it, like a real worker. */
 const WORKER_MS = 8000
 
@@ -314,6 +321,15 @@ const finishSetup = (page: Page) =>
 const openT3 = (page: Page, base: string) =>
   ui("open T3 Code", () => page.goto(base)).pipe(Effect.retry({ times: 3, schedule: Schedule.spaced("1 second") }))
 
+/** Types a prompt into the composer and sends it. A long one is inserted at once, as a paste would be. */
+const sendPrompt = (page: Page, step: string, prompt: string) =>
+  ui(step, () => page.locator("[data-testid=\"composer-editor\"]").first().click()).pipe(
+    Effect.andThen(
+      ui(step, () => prompt.length > 500 ? page.keyboard.insertText(prompt) : page.keyboard.type(prompt))
+    ),
+    Effect.andThen(ui(step, () => page.keyboard.press("Enter")))
+  )
+
 /** Opens a new thread on the lacp provider with the scripted model and sends `prompt`. */
 const startThread = (page: Page, base: string, prompt: string) => {
   const step = "start a thread on lacp with the scripted model"
@@ -333,9 +349,7 @@ const startThread = (page: Page, base: string, prompt: string) => {
     )
     // This nightly leaves the model picker open over the composer.
     yield* ui(step, () => page.keyboard.press("Escape"))
-    yield* ui(step, () => page.locator("[data-testid=\"composer-editor\"]").first().click())
-    yield* ui(step, () => page.keyboard.type(prompt))
-    yield* ui(step, () => page.keyboard.press("Enter"))
+    yield* sendPrompt(page, step, prompt)
   })))
 }
 
@@ -454,6 +468,122 @@ const retryCheck = Effect.fnUntraced(function*(page: Page, base: string, out: st
   }"`
 })
 
+/** The first capture of `pattern` in `line`. */
+const captured = (line: string, pattern: RegExp) => Option.getOrUndefined(Option.fromNullishOr(pattern.exec(line)?.[1]))
+
+/** The state and compaction updates lacp sent, in order, as its trace log quotes them. */
+const sentUpdates = (log: string) =>
+  Arr.flatMap(Str.split(log, "\n"), (line) => {
+    const kind = captured(line, /\\"sessionUpdate\\":\\"(state_update|compaction_update)\\"/)
+    const session = captured(line, /\\"sessionId\\":\\"([^"\\]+)\\"/)
+    if (kind === undefined || session === undefined) return []
+    return [{
+      kind,
+      session,
+      state: captured(line, /\\"state\\":\\"([a-z_]+)\\"/),
+      status: captured(line, /\\"status\\":\\"([a-z_]+)\\"/),
+      compactionId: captured(line, /\\"compactionId\\":\\"([^"\\]+)\\"/)
+    }]
+  })
+
+/**
+ * Letta compacts a conversation that outgrew a small context window. T3 shows
+ * the compaction in the turn it happened in, starts no run of its own for it,
+ * and shows no unsupported row. lacp reported it inside a turn only.
+ */
+const compactionCheck = Effect.fnUntraced(function*(
+  page: Page,
+  base: string,
+  out: string,
+  logFile: string,
+  shrinkWindow: Effect.Effect<unknown, SmokeFailed, ChildProcessSpawner.ChildProcessSpawner>
+) {
+  const path = yield* Path.Path
+  const fs = yield* FileSystem.FileSystem
+  const step = "a compaction shows in its turn"
+  const updates = fs.readFileString(logFile).pipe(Effect.mapError(fail("read lacp.log")), Effect.map(sentUpdates))
+  const compactions = Effect.map(updates, Arr.filter((u) => u.kind === "compaction_update"))
+  const before = (yield* compactions).length
+  yield* shrinkWindow
+  // A turn that only answers has no work log in T3, so the turns are counted by the idles lacp sent.
+  const idles = Effect.map(updates, (all) => Arr.filter(all, (u) => u.kind === "state_update" && u.state === "idle"))
+  const idleBefore = (yield* idles).length
+  /** Waits for the thread's `n`th turn to end, and for T3 to show its answer. */
+  const turnEnds = (n: number) =>
+    idles.pipe(
+      Effect.repeat({ schedule: Schedule.spaced("500 millis"), until: (all) => all.length >= idleBefore + n }),
+      Effect.timeoutOrElse({
+        duration: "3 minutes",
+        orElse: () => new SmokeFailed({ step: `turn ${n} of the long conversation ends`, message: "timed out" })
+      }),
+      Effect.andThen(Effect.sleep("2 seconds"))
+    )
+  yield* startThread(page, base, LONG_PROMPT)
+  yield* turnEnds(1)
+  // Letta compacts once the next request would not fit: with these prompts, on the third.
+  let prompts = 1
+  while (prompts < 8 && (yield* compactions).length === before) {
+    prompts += 1
+    yield* sendPrompt(page, step, LONG_PROMPT)
+    yield* turnEnds(prompts)
+  }
+  // A run T3 started on its own for the compaction would show up now.
+  yield* Effect.sleep("5 seconds")
+  const working = yield* ui(step, () => page.locator("button[aria-label=\"Stop generation\"]").count())
+  const text = yield* threadText(page)
+  yield* screenshot(page, path.join(out, "5-compaction.png"))
+  /** T3 marks a completed compaction in the thread, at the point of the turn where it happened. */
+  const markers = occurrences(text, "Context compacted")
+
+  const statuses = Arr.map((yield* compactions).slice(before), (u) => u.status ?? "none")
+  if (statuses.length === 0) {
+    return yield* new SmokeFailed({ step, message: `Letta did not compact in ${prompts} long prompts` })
+  }
+  // Every compaction update lacp sent, in any thread: after that session's `running`, before its `idle`.
+  const states = new Map<string, string>()
+  const open = new Set<string>()
+  for (const update of yield* updates) {
+    if (update.kind === "state_update") {
+      if (update.state === "idle" && open.has(update.session)) {
+        return yield* new SmokeFailed({ step, message: "lacp sent an idle with a compaction still in progress" })
+      }
+      states.set(update.session, update.state ?? "unknown")
+      continue
+    }
+    const state = states.get(update.session) ?? "not in a turn"
+    if (state !== "running" && state !== "requires_action") {
+      return yield* new SmokeFailed({ step, message: `lacp sent a compaction_update while the session was ${state}` })
+    }
+    if (update.status === undefined) {
+      return yield* new SmokeFailed({ step, message: "lacp sent a compaction_update without a status" })
+    }
+    if (update.status === "in_progress") open.add(update.session)
+    else open.delete(update.session)
+  }
+  if (!Arr.contains(statuses, "completed") || Arr.contains(statuses, "failed")) {
+    return yield* new SmokeFailed({ step, message: `the compaction's statuses were ${Arr.join(statuses, ", ")}` })
+  }
+  if (Str.includes(text, "Unsupported ACP update")) {
+    return yield* new SmokeFailed({ step, message: "T3 shows an \"Unsupported ACP update\" row" })
+  }
+  if (markers !== 1) {
+    return yield* new SmokeFailed({
+      step: "T3 records one compaction",
+      message: `the thread shows "Context compacted" ${markers} times`
+    })
+  }
+  // The turns only answered, so none has a work log. A run T3 started for the compaction would be working or have one.
+  if (working !== 0 || Str.includes(text, "Worked for") || occurrences(text, "Remember this.") !== prompts) {
+    return yield* new SmokeFailed({
+      step: "T3 starts no run of its own for a compaction",
+      message: `after ${prompts} prompts the thread shows: ${pipe(text, Str.replace(/\s+/g, " "), Str.slice(-300))}`
+    })
+  }
+  return "Letta compacted on prompt " + prompts + " of a " + COMPACTION_WINDOW + "-token window; lacp sent "
+    + Arr.join(statuses, ", ") + " inside the turn; T3 showed \"Context compacted\" once in that turn, no run of "
+    + "its own and no unsupported row"
+})
+
 /** Counts, in lacp's log, the sessions T3 opened and the Letta conversations they created, which only a prompt may do. */
 const conversationCheck = Effect.fnUntraced(function*(logFile: string, prompted: number) {
   const fs = yield* FileSystem.FileSystem
@@ -504,18 +634,20 @@ const smoke = Effect.gen(function*() {
   const logFile = path.join(out, "lacp.log")
   const modelUrl = `http://127.0.0.1:${modelPort}/v1`
   // lacp never creates agents, so the smoke test makes its own with `letta`, as a user would.
+  const letta = Option.getOrElse(config.lettaPath, () => "letta")
+  const lettaEnv = {
+    HOME: lettaHome,
+    LMSTUDIO_BASE_URL: modelUrl,
+    LETTA_BASE_URL: "http://127.0.0.1:9",
+    DISABLE_AUTOUPDATER: "1",
+    LETTA_CODE_TELEM: "0",
+    DO_NOT_TRACK: "1"
+  }
   const agent = yield* run(
     "create a Letta agent",
-    Option.getOrElse(config.lettaPath, () => "letta"),
+    letta,
     ["--backend", "local", "agents", "create", "--name", "lacp-smoke", "--model", "lmstudio/mock-model"],
-    {
-      HOME: lettaHome,
-      LMSTUDIO_BASE_URL: modelUrl,
-      LETTA_BASE_URL: "http://127.0.0.1:9",
-      DISABLE_AUTOUPDATER: "1",
-      LETTA_CODE_TELEM: "0",
-      DO_NOT_TRACK: "1"
-    }
+    lettaEnv
   )
   const agentId = yield* Schema.decodeEffect(CreatedAgent)(agent).pipe(
     Effect.mapError((error) => new SmokeFailed({ step: "create a Letta agent", message: error.message }))
@@ -549,8 +681,24 @@ const smoke = Effect.gen(function*() {
     // In the thread the stop check left open.
     const resumed = yield* resumeCheck(page, out, logFile)
     const retried = yield* retryCheck(page, base, out)
-    // Three threads were prompted; the resumed one keeps its conversation.
-    return [reported, stopped, resumed, retried, yield* conversationCheck(logFile, 3)]
+    // Last, so that only this thread's conversation gets the small window (the agent's default for new ones).
+    const windowSettings = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+      context_window_limit: COMPACTION_WINDOW
+    }).pipe(Effect.mapError(fail("give the agent a small context window")))
+    const compacted = yield* compactionCheck(
+      page,
+      base,
+      out,
+      logFile,
+      run(
+        "give the agent a small context window",
+        letta,
+        ["--backend", "local", "model", "set", "--agent", agentId.id, "--model-settings", windowSettings],
+        lettaEnv
+      )
+    )
+    // Four threads were prompted; the resumed one keeps its conversation.
+    return [reported, stopped, resumed, retried, compacted, yield* conversationCheck(logFile, 4)]
   }).pipe(Effect.tapError(() => screenshot(page, path.join(out, "failure.png")).pipe(Effect.ignore)))
   for (const result of results) yield* Console.log(`✓ ${result}`)
   yield* Console.log(`Screenshots, lacp.log, t3.log and model.log are in ${out}`)

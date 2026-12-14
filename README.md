@@ -188,6 +188,11 @@ ACP client ──stdio, JSON-RPC (ACP v1 or v2)──▶ lacp ──WebSocket─
   - Modes are Letta Code's permission modes.
 - Slash commands are the App Server's commands plus those contributed by your mods. Until a new session's first
   prompt starts its runtime, it offers Letta's built-in commands.
+- When Letta compacts a conversation's context (it summarizes older messages when the context nears the model's
+  window, or on `/compact`), ACP v2 clients get a `compaction_update` in the turn it happens in: in progress, then
+  completed with Letta's summary, or failed. T3 Code marks it in the thread ("Context compacted"), and Zed
+  shows a compaction in the thread. `/compact` still answers with Letta's text. ACP v1 has no such update, so
+  v1 clients see the turn as before. A compaction that happens while no turn is running is not reported.
 - Background subagents, such as a Codex worker started with the Agent tool, report back in a follow-up turn that
   Letta runs on its own. Clients like T3 Code only show turns they started, so `lacp` keeps a turn open until the
   background subagents it started have reported back, and their report appears in it. Meanwhile the client shows
@@ -250,7 +255,8 @@ A smoke test runs this checkout in a real T3 Code. It installs a T3 Code release
 `~/.cache/lacp/t3-smoke`), adds `lacp` as a Local ACP command on Letta Code's local backend with a scripted model,
 and drives T3's web UI in your Chrome. It checks that a background subagent's report appears and the turn ends on
 its own, that Stop ends a turn waiting for one, that a stopped thread resumes with its history replayed (each
-prompt shown once, no unsupported row), that Letta's retries show as readable rows, and that only the
+prompt shown once, no unsupported row), that Letta's retries show as readable rows, that a compaction shows in the
+turn it happened in (no unsupported row, no run of T3's own), and that only the
 threads it prompted (not T3's provider checks) created Letta conversations. Screenshots, `lacp.log` and T3's
 output go to the directory it prints (macOS and Linux):
 

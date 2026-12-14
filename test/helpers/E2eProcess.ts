@@ -45,3 +45,27 @@ export const createAgent = (letta: string | undefined, env: Record<string, strin
   assert.strictEqual(made.status, 0, made.stderr)
   return Effect.runSync(Schema.decodeEffect(CreatedAgent)(made.stdout)).id
 }
+
+/**
+ * Gives an agent a small context window, so that a few long prompts make
+ * Letta Code compact the conversation.
+ */
+export const setContextWindow = (
+  letta: string | undefined,
+  env: Record<string, string>,
+  cwd: string,
+  agentId: string,
+  tokens: number
+) => {
+  const settings = Effect.runSync(
+    Schema.encodeEffect(Schema.fromJsonString(Schema.Struct({ context_window_limit: Schema.Int })))({
+      context_window_limit: tokens
+    })
+  )
+  const set = spawnSync(
+    letta ?? "letta",
+    ["--backend", "local", "model", "set", "--agent", agentId, "--model-settings", settings],
+    { cwd, env, encoding: "utf8" }
+  )
+  assert.strictEqual(set.status, 0, set.stderr)
+}

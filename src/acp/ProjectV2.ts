@@ -170,6 +170,14 @@ export const project = SessionEvent.match({
   ): Updates => [{ sessionUpdate: "config_option_update", configOptions: configOptions(e.options, false) }],
   SessionInfo: (e): Updates => [{ sessionUpdate: "session_info_update", title: e.title, updatedAt: e.updatedAt }],
   Usage: (e): Updates => [{ sessionUpdate: "usage_update", used: e.used, size: e.size }],
+  // The status goes out every time, never as an omitted patch field: T3 Code's decoder requires it.
+  Compaction: (e): Updates => [{
+    sessionUpdate: "compaction_update",
+    compactionId: e.compactionId,
+    status: e.status,
+    summary: e.summary,
+    error: e.error
+  }],
   Notice: (e): Updates => [notice(e)]
 })
 

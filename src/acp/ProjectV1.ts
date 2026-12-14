@@ -129,6 +129,8 @@ const makeTurnProjector = (features: ClientFeatures): TurnProjector => {
     // v1 has neither: `session/load` replays chunks only, and its response ends the replay.
     MessageReset: (): Updates => [],
     ReplayComplete: (): Updates => [],
+    // v1 has no compaction update. A v1 client is told nothing: the turn reads as it did before.
+    Compaction: (): Updates => [],
     UserMessageChunk: (
       e
     ): Updates => [{ sessionUpdate: "user_message_chunk", content: e.content, messageId: e.messageId }],

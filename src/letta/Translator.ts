@@ -26,6 +26,7 @@ import type {
 import {
   type ClientToolStart,
   type CommandEnd,
+  type CommandStart,
   type ControlRequest,
   Delta,
   DELTA_MESSAGE_TYPES,
@@ -92,6 +93,8 @@ export type TranslatedEvent =
     readonly terminal: boolean
     readonly clientMessageIds: ReadonlyArray<string>
   }
+  /** A step of a compaction of the conversation's context (see {@link CompactionStep}). */
+  | { readonly _tag: "Compaction"; readonly step: CompactionStep }
   /**
    * A delta that was dropped: its `message_type` is one lacp does not know, or
    * (`known`) one it knows whose payload did not decode. Only the type and the
@@ -103,6 +106,24 @@ export type TranslatedEvent =
     readonly known: boolean
     readonly keys: ReadonlyArray<string>
   }
+
+/**
+ * What Letta said about a compaction. The translator only names the step:
+ * whether it is reported, and under which id, is the session's to decide
+ * (`Frames.onCompaction`), because a compaction is only reported inside a turn.
+ *
+ * - `Started`: the `compaction` event. Letta compacts on its own, in a run.
+ * - `Summarized`: the `summary_message` that ends an automatic compaction.
+ * - `CommandStarted`, `CommandEnded`: the lifecycle of the `/compact` command.
+ */
+export type CompactionStep =
+  | { readonly _tag: "Started" }
+  | { readonly _tag: "Summarized"; readonly summary: Option.Option<string> }
+  | { readonly _tag: "CommandStarted" }
+  | { readonly _tag: "CommandEnded"; readonly success: boolean; readonly output: Option.Option<string> }
+
+/** Letta's command that compacts the conversation on request. */
+export const COMPACT_COMMAND = "compact"
 
 interface ToolState {
   name: string
@@ -179,6 +200,9 @@ const retryNotice = (retry: {
     : `Retrying (attempt ${retry.attempt}${retry.max_attempts === undefined ? "" : `/${retry.max_attempts}`})`,
   description: retry.message
 })
+
+const nonEmpty = (text: string | null | undefined): Option.Option<string> =>
+  Option.filter(Option.fromNullishOr(text), Str.isNonEmpty)
 
 const clip = (text: string) => (text.length > MAX_OUTPUT ? `${Str.slice(text, 0, MAX_OUTPUT)}\n… (truncated)` : text)
 
@@ -449,10 +473,20 @@ export const make = (context: TranslatorContext): Translator => {
         return []
       },
       tool_return_message: (d) => events(onToolReturn(d)),
-      slash_command_end: (d) => commandOutput(d),
+      slash_command_start: (d) => commandStart(d),
+      slash_command_end: (d) => [...commandEnd(d), ...commandOutput(d)],
       command_end: (d) => commandOutput(d),
       retry: (d) => [event(retryNotice(d))],
-      event_message: (d) => d.event_type === "retry" ? [event(retryNotice(d.event_data ?? {}))] : [],
+      event_message: (d): ReadonlyArray<TranslatedEvent> =>
+        d.event_type === "retry"
+          ? [event(retryNotice(d.event_data ?? {}))]
+          : d.event_type === "compaction"
+          ? [{ _tag: "Compaction", step: { _tag: "Started" } }]
+          : [],
+      summary_message: (d): ReadonlyArray<TranslatedEvent> => [{
+        _tag: "Compaction",
+        step: { _tag: "Summarized", summary: nonEmpty(d.summary) }
+      }],
       loop_error: (d) => [{
         _tag: "LoopError",
         message: d.message,
@@ -464,12 +498,23 @@ export const make = (context: TranslatorContext): Translator => {
           _tag: "Notice",
           severity: "error",
           title: d.message,
-          description: Option.getOrUndefined(Option.filter(Option.fromNullishOr(d.detail), Str.isNonEmpty))
+          description: Option.getOrUndefined(nonEmpty(d.detail))
         })
       ],
       usage_statistics: (d) => events(usage(d))
     })
   )
+
+  const commandStart = (d: typeof CommandStart.Type): ReadonlyArray<TranslatedEvent> =>
+    d.command_id === COMPACT_COMMAND ? [{ _tag: "Compaction", step: { _tag: "CommandStarted" } }] : []
+
+  const commandEnd = (d: typeof CommandEnd.Type): ReadonlyArray<TranslatedEvent> =>
+    d.command_id === COMPACT_COMMAND
+      ? [{
+        _tag: "Compaction",
+        step: { _tag: "CommandEnded", success: d.success !== false, output: nonEmpty(d.output) }
+      }]
+      : []
 
   const commandOutput = (d: typeof CommandEnd.Type): ReadonlyArray<TranslatedEvent> =>
     d.output === undefined || d.output === ""

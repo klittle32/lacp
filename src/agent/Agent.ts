@@ -58,7 +58,17 @@ import { AGENT_NAME, AGENT_TITLE, VERSION } from "../Version.ts"
 import { AgentResolver } from "./AgentResolver.ts"
 import { AcpClient } from "./Client.ts"
 import { type AgentError, PromptCancelled, PromptRejected, SessionNotFound, unavailable } from "./Errors.ts"
-import { completeTurn, consume, type Deps, logTurn, onTurnFinished, setForeground, watch } from "./Frames.ts"
+import {
+  closeCompaction,
+  completeTurn,
+  consume,
+  type Deps,
+  logTurn,
+  onTurnFinished,
+  openCompaction,
+  setForeground,
+  watch
+} from "./Frames.ts"
 import { plainText, slashCommand, toLettaContent } from "./Prompt.ts"
 import * as PromptKeys from "./PromptKeys.ts"
 import { type StartedRuntime, startRuntime } from "./Runtime.ts"
@@ -261,10 +271,10 @@ export class Agent extends Context.Service<Agent, {
         requestPermission: (sessionId, request) =>
           whenLive(sessionId)(Effect.void).pipe(Effect.andThen(client.requestPermission(sessionId, request)))
       })
-      /** What the frame handlers (Frames.ts) need from here. */
-      const deps: Deps = { config, client: live }
-
       const uuid = crypto.uuidV4()
+
+      /** What the frame handlers (Frames.ts) need from here. */
+      const deps: Deps = { config, client: live, uuid }
 
       const connection = appServer.connection.pipe(Effect.mapError(unavailable))
 
@@ -787,6 +797,9 @@ export class Agent extends Context.Service<Agent, {
         yield* logTurn(session, `Running the /${command.name} command`)
         yield* emit(session, { _tag: "UserMessage", messageId, content: prompt })
         yield* setForeground(deps, session, "running")
+        // `/compact` is a compaction with a real start and end: the command's call and its answer.
+        const compacting = command.name === Translator.COMPACT_COMMAND
+        if (compacting) yield* openCompaction(deps, session)
         const handle = yield* handleOf(session, turn, release)
         yield* Effect.gen(function*() {
           const result = yield* attachment.connection.call(
@@ -803,6 +816,13 @@ export class Agent extends Context.Service<Agent, {
           // A command that outlived its (cancelled) turn has nothing left to report.
           if (!Option.exists(session.turn, (current) => current === turn)) return
           const output = result._tag === "Success" ? result.success.output ?? "" : result.failure.message
+          if (compacting) {
+            yield* closeCompaction(
+              deps,
+              session,
+              result._tag === "Success" ? { status: "completed" } : { status: "failed", error: output }
+            )
+          }
           if (output !== "") {
             yield* emit(session, { _tag: "AgentMessageChunk", messageId: yield* uuid, content: Content.text(output) })
           }

@@ -108,6 +108,9 @@ export type Command = typeof Command.Type
 export const ErrorInfo = Schema.Struct({ code: Schema.Int, message: Schema.String })
 export type ErrorInfo = typeof ErrorInfo.Type
 
+export const CompactionStatus = Schema.Literals(["in_progress", "completed", "failed", "cancelled"])
+export type CompactionStatus = typeof CompactionStatus.Type
+
 export const SessionEvent = Schema.TaggedUnion({
   /** A user prompt was inserted into the conversation (the live echo of `session/prompt`). */
   UserMessage: { messageId: Schema.String, content: Schema.Array(ContentBlock) },
@@ -146,6 +149,18 @@ export const SessionEvent = Schema.TaggedUnion({
   ConfigOptions: { options: Schema.Array(ConfigOption) },
   SessionInfo: { title: opt(Schema.String), updatedAt: opt(Schema.String) },
   Usage: { used: Schema.Int, size: Schema.Int },
+  /**
+   * A compaction of the conversation's context, upserted by id: the agent
+   * summarized older messages to make room. It is only reported inside a
+   * turn, every reported one reaches a final status before the turn's
+   * `idle`, and an id is never used again. `summary` is the whole summary.
+   */
+  Compaction: {
+    compactionId: Schema.String,
+    status: CompactionStatus,
+    summary: opt(Schema.Array(ContentBlock)),
+    error: opt(Schema.String)
+  },
   Notice: {
     severity: Schema.Literals(["info", "warning", "error"]),
     title: Schema.String,
