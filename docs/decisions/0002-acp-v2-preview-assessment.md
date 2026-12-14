@@ -495,6 +495,43 @@ backend. The design is in `docs/architecture.md` ("Forking a session"); the test
 - **Not run:** Zed (its flow is exercised by the tests, from its source), and Letta Cloud (ids, what a child's
   history read returns, and the summary-first history are from Letta's docs).
 
+Settled on 2026-12-14 for #33, with no change to what lacp sends: after a manual `/compact` no honest context
+size exists, so the client's meter keeps the value from before until the next turn. Run on Letta Code 0.34.98
+(local backend, throwaway home, scripted model, a 40,000-token window, a raw App Server connection), and read in
+the installed package's source (`letta.js`).
+
+- **No frame carries one.** A `/compact` through `execute_command` produced `slash_command_start`,
+  `slash_command_end` and `execute_command_response`, and nothing else: no `usage_statistics`, no
+  `summary_message`, no status frame. The answer holds the two message counts and the summary. `turn_finished`
+  carried no `usage` in any turn, and `update_device_status` and `update_loop_status` have no token field.
+- **`compaction_stats` is another quantity.** After `/compact` it is only on the stored `summary_message` row
+  (`trigger`, `context_tokens_before`, `context_tokens_after`, `context_window`, `messages_count_before`,
+  `messages_count_after`, `summary_source`). By the source both token fields are characters / 4 over the
+  messages alone (text, thinking, tool-call names and arguments, a fixed figure per image); `after` is the
+  summary's length / 4 plus the kept messages. Neither counts the system prompt, memory or tools. Run with
+  `/compact all`: `usage_statistics.context_tokens` was 30,454 before, the row said 9,778 before and 1 after, and
+  the next model call reported 21,105.
+- **Not derived either.** `before - (stats before - stats after)` would mix a provider's token count with a
+  character estimate, and Letta can recompile the system prompt after a compaction. lacp would be inventing it.
+- **No request returns it.** `conversation_retrieve` and `agent_retrieve`, read right after a model call and
+  again after the compaction, hold no token count (`llm_config.context_window` is the window, not the usage).
+  The App Server has no context command: `execute_command` with `context` answers "Unknown command: context".
+  The TUI's `/context` breakdown is `GET /v1/agents/{id}/context` on Letta's REST API, which the local backend
+  does not serve and the App Server does not expose.
+- **Letta Code's own meter is stale the same way.** The TUI shows `lastContextTokens`, set only from a
+  `usage_statistics` chunk. Its `/compact` handler does not touch it, and `/context` uses the same number as its
+  total.
+- **An automatic compaction is not stale.** Letta compacts before the model request that would overflow, and
+  that request's `usage_statistics` follows the summary in the same turn (`test/e2e.test.ts` asserts the order,
+  and that a `/compact` turn has no `usage_update`).
+- **"Unknown" was not sent.** ACP v2 beta.7 lets `usage_update` clear `used` with `null`. T3 Code's alpha.3
+  decoder requires a number there and has no fallback for a known update type, so it would drop the update with
+  a warning and show the old value anyway (`effect-acp/src/_generated/schema.gen.ts`, `UsageUpdate`, at the
+  commit in `0002-evidence/t3.md`; read, not run). ACP v1 requires `used`. Zed was not checked. Worth another
+  look when T3 Code takes patch fields.
+- **Not run:** Letta Cloud. By the source the compaction runs on the server there, and the command's answer is
+  built from the same three fields.
+
 ## Not determined
 
 - Whether Letta's cloud backend returns `otid` on stored rows, and what its assistant ids look like.

@@ -954,6 +954,10 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
           for (const usage of Arr.filter(automatic.inTurn, (u) => u.sessionUpdate === "usage_update")) {
             assert.strictEqual(usage.size, 40_000)
           }
+          // That usage comes after the compaction, so the client's meter is not left at the old value (#33).
+          const usageAt = Arr.findLastIndex(automatic.inTurn, (u) => u.sessionUpdate === "usage_update")
+          const completedAt = Arr.findFirstIndex(automatic.inTurn, (u) => u === completed)
+          assert.isAbove(Option.getOrThrow(usageAt), Option.getOrThrow(completedAt))
 
           // A manual `/compact`: in progress while the command runs, completed with its answer.
           const manual = yield* turn("/compact")
@@ -968,6 +972,10 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
             Arr.findFirst(manual.inTurn, (u) => u.sessionUpdate === "agent_message_chunk")
           )
           assert.include(answer.content.text, "Compaction completed")
+          // No usage follows a `/compact`: no model call does, and Letta sends no context size without one.
+          // The meter keeps the value from before until the next turn (#33). If Letta starts sending one, this
+          // fails, and lacp should pass it on.
+          assert.deepStrictEqual(Arr.filter(manual.all, (u) => u.sessionUpdate === "usage_update"), [])
           return { sessionId, ids: [opened.compactionId as string, started.compactionId as string] }
         }).pipe(Effect.scoped)
 

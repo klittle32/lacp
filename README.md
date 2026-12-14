@@ -240,6 +240,10 @@ ACP client ──stdio, JSON-RPC (ACP v1 or v2)──▶ lacp ──WebSocket─
   completed with Letta's summary, or failed. T3 Code marks it in the thread ("Context compacted"), and Zed
   shows a compaction in the thread. `/compact` still answers with Letta's text. ACP v1 has no such update, so
   v1 clients see the turn as before. A compaction that happens while no turn is running is not reported.
+- After a `/compact`, the client's context meter keeps the value from before the compaction until the next
+  prompt. Letta Code reports the context size only with a model call, and `/compact` makes none that reports
+  one. Its own meter does the same. An automatic compaction is followed by the usage of the request it made
+  room for, in the same turn.
 - A resumed or loaded session replays the compactions Letta stored in the conversation's history: ACP v2 clients
   get each as a completed `compaction_update` with its summary, at its place among the messages. On Letta Code's
   local backend the history is only what is still in the agent's context, so it begins at the latest compaction:

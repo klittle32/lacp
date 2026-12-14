@@ -492,6 +492,10 @@ what is reported (`onCompaction` in `agent/Frames.ts`) and holds the one compact
   sends no compaction frame at all, so lacp reports no failed compaction for it.
 - **`compaction_stats` is not decoded.** Its token counts are estimates of the messages alone and are not the
   context usage lacp reports from `usage_statistics`, so they never become a `usage_update`.
+- **No usage after a `/compact`.** `usage_statistics` comes with a model call, and the command makes none that
+  reports one, so the client's meter keeps the earlier value until the next turn. Letta sends no other count
+  and has no request for one (see the #33 entry in `docs/decisions/0002-acp-v2-preview-assessment.md`). An
+  automatic compaction runs before a model request, whose usage follows it in the same turn.
 
 ### Questions
 
