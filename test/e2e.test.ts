@@ -230,6 +230,18 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
       )
       const [permission] = yield* client.agentRequests
       assert.strictEqual(permission?.method, "session/request_permission")
+      // Letta Code cannot stop one tool call or one shell command, so neither is offered (#18, #19).
+      assert.isFalse(Arr.some(turn, (u) => u.capabilities !== undefined))
+      const terminalId = pipe(
+        Arr.findFirst(turn, (u) => u.sessionUpdate === "terminal_update"),
+        Option.map((u) => u.terminalId as string),
+        Option.getOrThrow
+      )
+      assert.strictEqual(
+        (yield* client.request("tool_call/cancel", { sessionId, toolCallId: terminalId })).error?.code,
+        -32601
+      )
+      assert.strictEqual((yield* client.request("terminal/cancel", { sessionId, terminalId })).error?.code, -32601)
 
       const listed = yield* client.request("session/list", { cwd })
       assert.include(listed.result.sessions.map((s: any) => s.sessionId), sessionId)

@@ -71,6 +71,15 @@ describe("initialize", () => {
       assert.strictEqual((yield* client.request("session/fork", { sessionId: "x" })).error?.code, -32601)
       assert.strictEqual((yield* client.request("auth/login", { methodId: "x" })).error?.code, -32601)
     }))
+
+  // Nothing is advertised as cancellable (#18, #19), so a client has no reason to send these.
+  it.live("does not serve tool_call/cancel or terminal/cancel", () =>
+    Effect.gen(function*() {
+      const { client, sessionId } = yield* setupV2(yield* Fake.make)
+      for (const [method, id] of [["tool_call/cancel", "toolCallId"], ["terminal/cancel", "terminalId"]] as const) {
+        assert.strictEqual((yield* client.request(method, { sessionId, [id]: "call-1" })).error?.code, -32601)
+      }
+    }))
 })
 
 describe("ACP v1 sessions", () => {

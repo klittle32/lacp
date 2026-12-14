@@ -277,6 +277,9 @@ More detail: [docs/architecture.md](docs/architecture.md). Why both ACP versions
 - Client MCP servers using the deprecated SSE transport are skipped (stdio and Streamable HTTP are supported).
   A bridged tool call may take at most 5 minutes, Letta's limit for external tools.
 - Client file-system and terminal capabilities are not used: tools run in Letta Code on your machine.
+- One tool call or one shell command cannot be stopped on its own (ACP v2 `tool_call/cancel` and
+  `terminal/cancel`): Letta Code can only stop the whole turn. Stopping the turn stops its running tools; a
+  command the agent put in the background keeps running until the agent stops it.
 - A session can be forked at its latest point only, and only by ACP v2 clients. The fork shares the agent's
   memory with its parent, and a fork of a compacted conversation starts at the last summary (see "How it
   works"). `session/fork` is still an unstable part of the ACP v2 draft and may change. On Letta Cloud it was

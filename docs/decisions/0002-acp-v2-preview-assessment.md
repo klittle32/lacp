@@ -441,6 +441,56 @@ backend with a scripted model. The design is in `docs/architecture.md` ("Questio
   `accept {"q1_other":"Something else entirely"}` for a typed one, and the model got each. Each exchange was
   `running`, `requires_action`, `running`, `idle`. Zed was not run.
 
+Researched on 2026-12-14 for #18 and #19, against Letta Code 0.34.98 on its local backend with a scripted model.
+Nothing changed in lacp: no tool call and no terminal is advertised as cancellable, and `tool_call/cancel` and
+`terminal/cancel` stay unserved (`-32601`). `test/projection.test.ts`, `test/acp-server.test.ts` and the first
+case of `test/e2e.test.ts` hold that. "Run" below means seen on raw App Server frames; "read" means read in the
+installed package (`letta.js` and `dist/types/types/*.d.ts`).
+
+- **Letta Code has no command that stops one tool call.** Read: the whole command list is `WsProtocolCommand` in
+  `protocol_v2.d.ts`, and none takes a tool call id. Run: with a shell command running, `terminal_kill` and
+  `monitor_stop` addressed by its tool call id, and two made-up cancel commands, left the process alive.
+- **`abort_message` is the turn.** It takes `runtime` and an optional `run_id`, nothing narrower. Run: with one
+  call running and one waiting, both got the result "Interrupted by user" (`status: "error"`), the shell process
+  was killed, and `turn_finished` came with `stop_reason: "cancelled"`.
+- **Few tool calls overlap.** Read: only `Read`, `ViewImage`, `Grep`, `Glob`, `Memory`, `conversation_search`,
+  `web_search`, `fetch_webpage`, `Task`, `Dispatch`, `Agent` and `Handoff` run side by side. `Edit` and `Write`
+  queue per file, and everything else shares one lock, shell commands and bridged MCP tools included. Run: of two
+  bridged calls in one model message, and of a shell command with a bridged call, the second request came only
+  after the first was answered. Letta still lists both in `executing_tool_call_ids` and sends `client_tool_start`
+  for both at once, so neither says a call is in flight.
+- **lacp's `terminalId` is Letta's `tool_call_id`**, a display id (`letta/Translator.ts`). Its exit code is
+  parsed from the tool's output, or is 0 or 1 by the result's status: Letta reports no exit status.
+- **`terminal_spawn`, `terminal_input`, `terminal_resize` and `terminal_kill` are another thing**: an
+  interactive shell the controller itself opens in a PTY, keyed by the controller's connection and its own
+  `terminal_id` (read). The agent's shell tool never uses them.
+- **A background shell command cannot be stopped by a controller.** Run: the tool call ends at once ("Command
+  running in background with ID: bash_1"), and `update_device_status.background_processes` lists
+  `{ process_id: "bash_1", kind: "bash", status: "running", exit_code: null }`. `monitor_stop` with that id
+  answers "Monitor not found" (it takes `kind: "monitor"` only, by the source), `terminal_kill` does nothing, and
+  an `abort_message` outside a turn answers `aborted: false`; the process kept running each time. Only the
+  model's own `TaskStop` killed it, and then the entry left `background_processes` with no exit code and no
+  other frame. The process id reaches a controller in the tool's result text and in that list, with no field
+  that ties it to the tool call.
+- **During an approval, cancelling is denying.** lacp's permission request already has "Reject", which answers
+  that one `control_request` with `deny`. A second way to do the same was not added.
+- **Bridged MCP tools are the one place lacp could act, and it was left out.** lacp runs these calls, each under
+  Letta's `request_id`, and `external_tool_call_request` carries the `tool_call_id`, so the link is exact.
+  `Frames.interruptMcpCall` already cancels one: it sends the server `notifications/cancelled` and answers Letta
+  with an error result. Run: after such an answer the turn went on, the next call ran, and the model was given
+  the answer's text as that tool's result. But MCP has no acknowledgement of a cancellation and a server may
+  ignore it, so lacp can confirm only that it stopped waiting, never that the work stopped. That is an abandoned
+  wait, which #18 rules out. If the owner accepts it, the design is: advertise `capabilities.cancel` from the
+  bridged call's `external_tool_call_request` until its answer; on `tool_call/cancel` call `interruptMcpCall`,
+  report `cancelled` at once and drop Letta's later `failed` for that id (Letta reports a batch's results only
+  when the whole batch is done); answer `-32602` for any other id.
+- **Leads, not run.** `monitor_stop { runtime, process_id }` stops a `Monitor` process and answers `stopped`, and
+  `subagent_stop { runtime, agent_id }` stops a background subagent. lacp shows neither as a terminal or as a
+  running tool call: both tool calls end when the work starts. A Monitor shown as a terminal would be a real
+  cancellable terminal, and the subagent stop belongs with #17.
+- **Clients.** T3 Code has no per-call or per-terminal cancel. Zed sends one only for a call or terminal whose
+  own `capabilities` advertise it (`0002-evidence/t3.md`, `zed.md`). Zed was not run, and Letta Cloud was not run.
+
 Done on 2026-12-14 for #12 (the tables above describe lacp before it), against Letta Code 0.34.98 on its local
 backend. The design is in `docs/architecture.md` ("Forking a session"); the tests are
 `test/session-fork.test.ts` and the `session/fork` cases of `test/e2e.test.ts`.

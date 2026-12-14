@@ -211,6 +211,23 @@ describe("ACP v2 projection", () => {
     }])
   })
 
+  // Letta Code cannot stop one tool call or one shell command (#18, #19), so nothing may offer it.
+  it("never marks a tool call or a terminal as cancellable", () => {
+    const updates = [
+      ...ProjectV2.project({ _tag: "ToolCall", patch: { toolCallId: "t", name: "Bash", status: "pending" } }),
+      ...ProjectV2.project({ _tag: "ToolCall", patch: { toolCallId: "t", status: "in_progress" } }),
+      ...ProjectV2.project({ _tag: "Terminal", terminalId: "t", command: "ls", cwd: "/work" }),
+      ...ProjectV2.project({ _tag: "Terminal", terminalId: "t", output: "a\n" })
+    ]
+    assert.deepStrictEqual(Arr.map(updates, (update) => update.sessionUpdate), [
+      "tool_call_update",
+      "tool_call_update",
+      "terminal_update",
+      "terminal_update"
+    ])
+    assert.isFalse(Arr.some(updates, (update) => "capabilities" in update))
+  })
+
   it("produces git_patch diffs with absolute paths", () => {
     const [update] = ProjectV2.project({
       _tag: "ToolCall",
