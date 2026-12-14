@@ -60,6 +60,15 @@ export interface Session {
   readonly translator: Translator.Translator
   readonly turnLock: Semaphore.Semaphore
   /**
+   * How many times the prompts lacp was holding were cancelled: by a cancel
+   * that covers them, or by a close (request fiber). A prompt notes the count
+   * when it arrives and is dropped if the count has moved by the time it would
+   * be sent to Letta, so a prompt that arrives after the cancel is not affected.
+   */
+  heldCancellations: number
+  /** The session was closed (request fiber): whatever prompt still gets here is dropped. */
+  closed: boolean
+  /**
    * The gate to the client, one permit: every event of the session is sent
    * while holding it, and a permission request once it is free. A history
    * replay holds it from its first request to Letta to its last update, so
@@ -198,6 +207,8 @@ export const makeSession = Effect.fnUntraced(function*(input: SessionInput) {
     scope: input.scope,
     translator: Translator.make(translatorContext(input.path, input.cwd, input.settings, input.mcp)),
     turnLock: yield* Semaphore.make(1),
+    heldCancellations: 0,
+    closed: false,
     live: yield* Semaphore.make(1),
     permissions: yield* Scope.provide(Operations.make, input.scope),
     mcpCalls: yield* Scope.provide(Operations.make, input.scope),

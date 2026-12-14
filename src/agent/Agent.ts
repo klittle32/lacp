@@ -54,7 +54,7 @@ import type { McpServerConfig } from "../mcp/Config.ts"
 import { AGENT_NAME, AGENT_TITLE, VERSION } from "../Version.ts"
 import { AgentResolver } from "./AgentResolver.ts"
 import { AcpClient } from "./Client.ts"
-import { type AgentError, PromptRejected, SessionNotFound, unavailable } from "./Errors.ts"
+import { type AgentError, PromptCancelled, PromptRejected, SessionNotFound, unavailable } from "./Errors.ts"
 import { completeTurn, consume, type Deps, logTurn, onTurnFinished, setForeground, watch } from "./Frames.ts"
 import { plainText, slashCommand, toLettaContent } from "./Prompt.ts"
 import { type StartedRuntime, startRuntime } from "./Runtime.ts"
@@ -141,7 +141,14 @@ export class Agent extends Context.Service<Agent, {
   >
   /** Inserts a prompt. Resolves once Letta accepted it; `completion` resolves when the turn ends. */
   prompt(sessionId: string, prompt: ReadonlyArray<ContentBlock>): Effect.Effect<PromptHandle, AgentError>
-  cancel(sessionId: string): Effect.Effect<void>
+  /**
+   * Cancels the session's turn. `held` says what becomes of the prompts that
+   * arrived before the cancel and are not inserted yet (they wait for the
+   * turn, or for the session's conversation): `"reject"` fails each with
+   * {@link PromptCancelled}, `"keep"` lets them run once the turn has ended.
+   * A prompt that arrives after the cancel runs either way.
+   */
+  cancel(sessionId: string, held: "keep" | "reject"): Effect.Effect<void>
   setConfigOption(
     sessionId: string,
     configId: string,
@@ -731,12 +738,27 @@ export class Agent extends Context.Service<Agent, {
 
       const prompt = Effect.fn("Agent.prompt")(function*(sessionId: string, blocks: ReadonlyArray<ContentBlock>) {
         const session = yield* getSession(sessionId)
+        const received = session.heldCancellations
+        /**
+         * Fails if a cancel that covers held prompts, or a close, came after
+         * this prompt arrived. Checked up to the moment the prompt is sent to
+         * Letta and never after: an inserted prompt is not answered with an error.
+         */
+        const unlessCancelled = Effect.suspend(() =>
+          session.closed || session.heldCancellations !== received
+            ? Effect.fail(new PromptCancelled({ sessionId }))
+            : Effect.void
+        )
         // Waiting for the previous turn stays interruptible even where the caller makes
         // inserting the prompt uninterruptible (the v2 receipt).
         yield* Effect.interruptible(Semaphore.take(session.turnLock, 1))
         const release = Semaphore.release(session.turnLock, 1).pipe(Effect.asVoid)
         return yield* Effect.gen(function*() {
+          // The lock is free only once the cancelled turn has ended, so its idle is out by now.
+          yield* unlessCancelled
           const attachment = yield* materialize(session)
+          // Creating the conversation takes a while, and no turn is there to cancel meanwhile.
+          yield* unlessCancelled
           const command = slashCommand(plainText(blocks), session.commands)
           if (Option.isSome(command)) return yield* runCommand(session, attachment, blocks, command.value, release)
 
@@ -787,9 +809,12 @@ export class Agent extends Context.Service<Agent, {
         }).pipe(Effect.onError(() => release))
       })
 
-      const cancel = Effect.fn("Agent.cancel")(function*(sessionId: string) {
+      const cancel = Effect.fn("Agent.cancel")(function*(sessionId: string, held: "keep" | "reject") {
         const session = sessions.get(sessionId)
-        if (session === undefined || Option.isNone(session.turn)) return
+        if (session === undefined) return
+        // Also with no turn running: a prompt may hold the turn lock while its conversation is created.
+        if (held === "reject") session.heldCancellations++
+        if (Option.isNone(session.turn)) return
         const turn = session.turn.value
         // Only waiting for background work: stop waiting (the work itself carries on in Letta).
         if (Turn.waitingForBackground(turn)) {
@@ -851,9 +876,12 @@ export class Agent extends Context.Service<Agent, {
       const closeOpenSession = Effect.fnUntraced(function*(sessionId: string) {
         const session = sessions.get(sessionId)
         if (session === undefined) return
+        // The prompts waiting for the turn must not run on a closed session. If the close is
+        // itself cancelled below, the session stays open and they have still been dropped.
+        session.heldCancellations++
         if (Option.isSome(session.turn)) {
           const done = session.turn.value.done
-          yield* cancel(sessionId)
+          yield* cancel(sessionId, "keep")
           yield* Deferred.await(done).pipe(Effect.timeoutOption("5 seconds"))
           if (Option.isSome(session.turn)) {
             yield* completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() })
@@ -862,6 +890,7 @@ export class Agent extends Context.Service<Agent, {
         // Waiting above can be cancelled, leaving the session open; from here it must end whole.
         yield* Effect.uninterruptible(Effect.suspend(() => {
           sessions.delete(sessionId)
+          session.closed = true
           return Scope.close(session.scope, Exit.void)
         }))
       })

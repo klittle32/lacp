@@ -31,7 +31,22 @@ export class PromptRejected extends Schema.TaggedError<PromptRejected, { readonl
   { message: Schema.String }
 ) {}
 
-export type AgentError = SessionNotFound | AgentUnavailable | AgentNotFound | InvalidConfigValue | PromptRejected
+/**
+ * A prompt lacp was still holding (not yet sent to Letta) when its session was
+ * cancelled or closed. It never ran.
+ */
+export class PromptCancelled extends Schema.TaggedError<PromptCancelled, { readonly brand: unique symbol }>()(
+  "PromptCancelled",
+  { sessionId: Schema.String }
+) {}
+
+export type AgentError =
+  | SessionNotFound
+  | AgentUnavailable
+  | AgentNotFound
+  | InvalidConfigValue
+  | PromptRejected
+  | PromptCancelled
 
 export const unavailable = (error: LettaError) =>
   new AgentUnavailable({ message: error.message, auth: isAuthFailure(error) })

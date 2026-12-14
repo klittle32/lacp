@@ -184,6 +184,26 @@ started once Letta dequeues or echoes it, so a `turn_finished` for the earlier w
 rules are the turn's phases in `src/agent/Turn.ts`: Submitted (sent, not yet acknowledged), Queued, Running, and
 Held (waiting for background work).
 
+A prompt that arrives during a turn is _held_: it waits for the turn lock and is not sent to Letta until the turn
+has ended. Each session counts the cancellations that cover held prompts (`heldCancellations`). A prompt notes the
+count when it arrives and checks it once it has the lock and again just before its `input` goes to Letta; if the
+count moved, it fails with `PromptCancelled`, which is JSON-RPC error `-32800`, and Letta never sees it. A prompt
+that arrives after the cancel notes the new count, so it waits for the cancelled turn's `idle` and then runs. The
+check is never made after the `input` is sent: an inserted prompt is not answered with an error. Held prompts are
+answered once the cancelled turn has ended, in the order they arrived.
+
+- v2 `session/cancel` covers held prompts, as ACP v2 requires. That includes a cancel with no turn running: the
+  first prompt of a session holds the lock while Letta creates its conversation, and it and the prompts behind it
+  are dropped.
+- v1 `session/cancel` ends the running turn only, and so does `$/cancel_request` of a v1 prompt whose turn is
+  running. ACP v1 has no rule for held prompts and a v1 client may queue a follow-up this way and expect it to run,
+  so a held v1 prompt still runs after the cancelled turn. `$/cancel_request` of the held prompt itself withdraws it.
+- `session/close` drops held prompts in both versions: the session is gone, so they cannot run. Before this rule a
+  held prompt was sent to Letta as the session closed; a v2 client got a receipt for a turn that never ended and a
+  v1 client got no answer.
+
+A prompt Letta queued itself (`disposition: "queued"`) is inserted, not held, and none of this applies to it.
+
 Each turn's steps are logged (`logTurn` in `Frames.ts`) with the session, the turn (the id of the prompt's user
 message) and the time since the turn began: accepted or queued, first output, approval waits and answers, held for
 background work, cancellation, and the end with its stop reason. The end is logged at info, the steps at debug.

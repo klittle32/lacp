@@ -51,7 +51,8 @@ const toRpcError: (error: AgentError) => RpcError = Match.type<AgentError>().pip
     AgentNotFound: (e) => RpcError.resourceNotFound(e.message),
     AgentUnavailable: (e) => (e.auth ? RpcError.authRequired(e.message) : RpcError.internal(e.message)),
     InvalidConfigValue: (e) => RpcError.invalidParams({ configId: e.configId, value: e.value }),
-    PromptRejected: (e) => RpcError.internal(e.message)
+    PromptRejected: (e) => RpcError.internal(e.message),
+    PromptCancelled: () => RpcError.cancelled()
   })
 )
 
@@ -131,7 +132,9 @@ export class AcpServer extends Context.Service<AcpServer, {
               V1.Prompt,
               Effect.fnUntraced(function*({ prompt, sessionId }) {
                 const handle = yield* rpc(agent.prompt(sessionId, prompt))
-                const result = yield* handle.completion.pipe(Effect.onInterrupt(() => agent.cancel(sessionId)))
+                const result = yield* handle.completion.pipe(
+                  Effect.onInterrupt(() => agent.cancel(sessionId, "keep"))
+                )
                 if (result.stopReason === "error") {
                   const error = Option.getOrElse(
                     result.error,
@@ -142,7 +145,9 @@ export class AcpServer extends Context.Service<AcpServer, {
                 return { stopReason: result.stopReason }
               })
             ),
-            Method.handleNotification(V1.Cancel, ({ sessionId }) => agent.cancel(sessionId))
+            // v1 has no rule for prompts sent during a turn, and its clients may queue a
+            // follow-up that way and expect it to run: a v1 cancel ends the running turn only.
+            Method.handleNotification(V1.Cancel, ({ sessionId }) => agent.cancel(sessionId, "keep"))
           ]
         ),
         Features.advertised((c) => ({ ...c, mcpCapabilities: { http: true, sse: false } }), [
@@ -209,7 +214,9 @@ export class AcpServer extends Context.Service<AcpServer, {
                   Effect.map((handle) => ({ messageId: handle.messageId })),
                   Effect.uninterruptible
                 )),
-              Method.handleNotification(V2.Cancel, ({ sessionId }) => agent.cancel(sessionId))
+              // v2: a cancel also covers the prompts received before it that are not inserted
+              // yet. They are answered with -32800 and never reach Letta.
+              Method.handleNotification(V2.Cancel, ({ sessionId }) => agent.cancel(sessionId, "reject"))
             ]
           ),
           Features.advertised((c) => ({ ...c, session: { ...c.session, mcp: { stdio: {}, http: {} } } }), [
