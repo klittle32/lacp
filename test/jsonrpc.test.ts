@@ -68,6 +68,48 @@ describe("JsonRpcPeer", () => {
       assert.strictEqual(reply.error.code, -32700)
     }))
 
+  it.live("rejects an invalid request id without invoking a notification handler", () =>
+    Effect.gen(function*() {
+      const { peer, send, receive } = yield* harness
+      const notes: Array<number> = []
+      yield* Effect.forkScoped(peer.serve(Method.router([
+        Method.handleNotification(Note, ({ n }) => Effect.sync(() => void notes.push(n))),
+        Method.handle(Echo, Effect.succeed)
+      ])))
+      yield* send([
+        { jsonrpc: "2.0", method: "note", id: true, params: { n: 1 } },
+        { jsonrpc: "2.0", method: "note", params: { n: 2 }, extension: true },
+        { jsonrpc: "2.0", id: null, method: "echo", params: { text: "ok" } },
+        { jsonrpc: "2.0", id: 7, result: {}, error: { code: 1, message: "both" } }
+      ])
+      const reply = yield* receive
+      assert.deepStrictEqual(notes, [2])
+      assert.strictEqual(reply[0].error.code, -32600)
+      assert.deepStrictEqual(reply[1].result, { text: "ok" })
+      assert.strictEqual(reply[2].error.code, -32600)
+    }))
+
+  it.live("reserves ids before later cancellations in the same batch and releases them afterward", () =>
+    Effect.gen(function*() {
+      const { peer, send, receive } = yield* harness
+      let calls = 0
+      yield* Effect.forkScoped(peer.serve(Method.router([
+        Method.handle(Slow, () => Effect.sync(() => {
+          calls++
+          return {}
+        }))
+      ])))
+      const request = { jsonrpc: "2.0", id: 1, method: "slow" }
+      yield* send([request, request, { jsonrpc: "2.0", method: "$/cancel_request", params: { requestId: 1 } }])
+      const [cancelled, duplicate] = yield* receive
+      assert.strictEqual(cancelled.error.code, -32800)
+      assert.strictEqual(duplicate.error.code, -32600)
+      assert.strictEqual(calls, 0)
+      yield* send(request)
+      assert.deepStrictEqual((yield* receive).result, {})
+      assert.strictEqual(calls, 1)
+    }))
+
   it.live("answers a batch with one array", () =>
     Effect.gen(function*() {
       const { peer, receive, send } = yield* harness

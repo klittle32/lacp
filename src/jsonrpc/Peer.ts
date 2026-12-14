@@ -111,8 +111,9 @@ export const makePeer = Effect.fnUntraced(function*(
     error: error.toErrorObject()
   })
 
-  /** Runs one incoming request to its response. Interruption (shutdown) yields no response. */
-  const execute = (dispatcher: Dispatcher, message: RequestMessage): Effect.Effect<ResponseMessage> => {
+  // Reserve in arrival order so a later cancellation in the same batch
+  // sees its target. Only the returned effect runs in a handler fiber.
+  const prepare = (dispatcher: Dispatcher, message: RequestMessage): Effect.Effect<ResponseMessage> => {
     const key = idKey(message.id)
     if (inflight.has(key)) {
       return Effect.succeed(failure(message.id, RpcError.invalidRequest({ reason: "duplicate request id" })))
@@ -121,9 +122,10 @@ export const makePeer = Effect.fnUntraced(function*(
     if (Option.isNone(handler)) {
       return Effect.succeed(failure(message.id, RpcError.methodNotFound(message.method)))
     }
+    const cancel = Deferred.makeUnsafe<void>()
+    inflight.set(key, cancel)
     return Effect.gen(function*() {
-      const cancel = yield* Deferred.make<void>()
-      inflight.set(key, cancel)
+      if (yield* Deferred.isDone(cancel)) return failure(message.id, RpcError.cancelled())
       const run: Effect.Effect<ResponseMessage> = handler.value(message.params).pipe(
         Effect.map((result): ResponseMessage => ({ jsonrpc: "2.0", id: message.id, result })),
         // Interruption (shutdown) propagates and produces no response.
@@ -135,10 +137,9 @@ export const makePeer = Effect.fnUntraced(function*(
         )
       )
       return yield* run.pipe(
-        Effect.raceFirst(Deferred.await(cancel).pipe(Effect.as(failure(message.id, RpcError.cancelled())))),
-        Effect.ensuring(Effect.sync(() => inflight.delete(key)))
+        Effect.raceFirst(Deferred.await(cancel).pipe(Effect.as(failure(message.id, RpcError.cancelled()))))
       )
-    })
+    }).pipe(Effect.ensuring(Effect.sync(() => inflight.delete(key))))
   }
 
   const handleNotification = (dispatcher: Dispatcher, message: NotificationMessage): Effect.Effect<void> => {
@@ -180,18 +181,15 @@ export const makePeer = Effect.fnUntraced(function*(
   const classify = (
     dispatcher: Dispatcher,
     raw: unknown
-  ): Effect.Effect<Option.Option<RequestMessage | FailureMessage>> =>
+  ): Effect.Effect<Option.Option<Effect.Effect<ResponseMessage>>> =>
     Result.match(decodeMessage(raw), {
-      onFailure: () => Effect.succeedSome(failure(idOf(raw), RpcError.invalidRequest())),
+      onFailure: () => Effect.succeedSome(Effect.succeed(failure(idOf(raw), RpcError.invalidRequest()))),
       onSuccess: (message) => {
-        if (isRequest(message)) return Effect.succeedSome(message)
+        if (isRequest(message)) return Effect.sync(() => Option.some(prepare(dispatcher, message)))
         if (isNotification(message)) return handleNotification(dispatcher, message).pipe(Effect.as(Option.none()))
         return handleResponse(message).pipe(Effect.as(Option.none()))
       }
     })
-
-  const respond = (dispatcher: Dispatcher, item: RequestMessage | FailureMessage) =>
-    "method" in item ? execute(dispatcher, item) : Effect.succeed(item)
 
   const handleLine = (dispatcher: Dispatcher, line: string): Effect.Effect<void> =>
     Effect.logTrace(`${label} <-`, line).pipe(
@@ -203,8 +201,7 @@ export const makePeer = Effect.fnUntraced(function*(
             return classify(dispatcher, json).pipe(
               Effect.flatMap(Option.match({
                 onNone: () => Effect.void,
-                onSome: (item) =>
-                  respond(dispatcher, item).pipe(Effect.flatMap(write), FiberSet.run(fibers), Effect.asVoid)
+                onSome: (item) => item.pipe(Effect.flatMap(write), FiberSet.run(fibers), Effect.asVoid)
               }))
             )
           }
@@ -213,7 +210,7 @@ export const makePeer = Effect.fnUntraced(function*(
           return Effect.forEach(json, (raw) => classify(dispatcher, raw)).pipe(
             Effect.map((items) => Arr.flatMap(items, Option.toArray)),
             Effect.flatMap((items) =>
-              Effect.forEach(items, (item) => respond(dispatcher, item), { concurrency: "unbounded" }).pipe(
+              Effect.all(items, { concurrency: 16 }).pipe(
                 Effect.flatMap((responses) => Arr.isReadonlyArrayNonEmpty(responses) ? write(responses) : Effect.void),
                 FiberSet.run(fibers),
                 Effect.asVoid
