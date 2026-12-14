@@ -31,7 +31,6 @@ import {
   Result,
   Scope,
   Semaphore,
-  Stream,
   String as Str
 } from "effect"
 import { Digest } from "effect/crypto/Digest"
@@ -44,6 +43,7 @@ import type { Command, ConfigOption, SessionEvent } from "../domain/Events.ts"
 import { Host } from "../Host.ts"
 import { LettaAppServer, type LettaConnection } from "../letta/AppServer.ts"
 import * as Commands from "../letta/Commands.ts"
+import * as Dropped from "../letta/Dropped.ts"
 import * as History from "../letta/History.ts"
 import {
   AbortMessageResponse,
@@ -107,11 +107,15 @@ import * as Workspace from "./Workspace.ts"
  */
 export const REPLAY_PAGE_CAP = 10
 
+/** How many conversations `session/list` asks Letta for at a time: the next fewer after an answer Letta dropped. */
+const LIST_LIMITS = [50, 5, 1] as const
+
 /** What a history replay covered. */
 export interface ReplayResult {
   /**
    * The replay reached the start of the conversation: the client was sent
-   * all of it. False when older messages were left out at {@link REPLAY_PAGE_CAP}.
+   * all of it. False when older messages were left out at {@link REPLAY_PAGE_CAP},
+   * and when Letta did not return some message (see `History.read`).
    */
   readonly complete: boolean
 }
@@ -142,8 +146,39 @@ const REPLAY_SUMMARIZED = {
     "and its history begins at that summary."
 } as const
 
+/** Why Letta returns no row for a stored message, as far as lacp can tell. */
+const UNREADABLE_BECAUSE =
+  `most likely because it is larger than the ${Dropped.FRAME_LIMIT} Letta Code sends at a time (a large image, for example)`
+
+/** `count` messages, in words, with `one` for a single one. */
+const messages = (count: number, one: string) => count === 1 ? `${one} message` : `${count} messages`
+
+/** What a client is told at a place in a replay where `count` messages in a row are missing. */
+const replayUnreadableHere = (count: number) => ({
+  title: count === 1 ? "A message could not be loaded" : `${count} messages could not be loaded`,
+  description: `Letta Code did not return ${messages(count, "a")} here, ${UNREADABLE_BECAUSE}.`
+})
+
+/** What a client is told where a replay begins at a message Letta did not return and could not be read past. */
+const REPLAY_BLOCKED_HERE = {
+  title: "Older messages could not be loaded",
+  description:
+    `Letta Code did not return a message here, ${UNREADABLE_BECAUSE}, and gave no way to read the messages before it.`
+} as const
+
+/** What a client is told, after the end of a replay, when Letta did not return `count` of its messages. */
+const replayUnreadable = (count: number, blocked: boolean, capped: boolean) => ({
+  severity: "warning" as const,
+  title: "Some messages are not shown",
+  description: Arr.join([
+    `Letta Code did not return ${messages(count, "one")} of this conversation, ${UNREADABLE_BECAUSE}.`,
+    ...(blocked ? ["The messages before the oldest of them could not be read either."] : []),
+    ...(capped ? [REPLAY_GAP.description] : [])
+  ], " ")
+})
+
 /** What a replay is known to have left out. */
-type ReplayGap = typeof REPLAY_GAP | typeof REPLAY_SUMMARIZED
+type ReplayGap = NonNullable<Extract<SessionEvent, { readonly _tag: "ReplayComplete" }>["gap"]>
 
 /** The chunk events that rebuild a message from its beginning, and what each rebuilds. */
 const CHUNK_KIND = { UserMessageChunk: "user", AgentMessageChunk: "agent", AgentThoughtChunk: "thought" } as const
@@ -524,6 +559,10 @@ export class Agent extends Context.Service<Agent, {
        * (see {@link emptyingFirst}), then the end of the replay, and whether
        * that was all of the conversation.
        *
+       * A message Letta did not return (see `History.read`) is left out, the
+       * rest is replayed around it, and the replay says so: at its place for
+       * a client without an end-of-replay marker, and in the marker's gap.
+       *
        * A stored summary row is replayed as the compaction it records, at its
        * place among the messages. That is history like the rest: it is sent
        * here, under the gate, not by `Frames.onCompaction`, whose rule (a
@@ -541,28 +580,40 @@ export class Agent extends Context.Service<Agent, {
        */
       const replay = (session: Session, conn: LettaConnection, conversationId: string) =>
         Semaphore.withPermits(session.live, 1)(Effect.gen(function*() {
-          // One page past the cap tells a history that ends at the cap from one that goes on.
-          const pages = yield* History.pages(conn, conversationId).pipe(
-            Stream.take(REPLAY_PAGE_CAP + 1),
-            Stream.runCollect,
-            Effect.mapError(unavailable)
-          )
-          const complete = Option.match(Arr.get(pages, REPLAY_PAGE_CAP), {
-            onNone: () => true,
-            onSome: (older) => older.length === 0
-          })
+          const read = yield* History.read(conn, conversationId, {
+            rows: REPLAY_PAGE_CAP * History.PAGE_SIZE,
+            grace: Dropped.graceOf(conn, config.droppedAnswerGrace)
+          }).pipe(Effect.mapError(unavailable))
+          const entries = Arr.reverse(read.entries)
+          const unreadable = Arr.filter(read.entries, (entry) => entry._tag === "Unreadable").length
+          const reachedStart = !read.more && !read.blocked
+          const complete = reachedStart && unreadable === 0
           const history = Translator.make(translatorContext(path, session.cwd, session.settings, session.mcp))
           // Straight to the client: this fiber holds the gate.
           const emptied = emptyingFirst()
           const send = (events: ReadonlyArray<SessionEvent>) =>
             Effect.forEach(Arr.flatMap(events, emptied), (event) => client.emit(session.id, event), { discard: true })
-          const rows = Arr.reverse(Arr.take(pages, REPLAY_PAGE_CAP).flat())
-          // Told apart by the rows, not the backend: only a history that is all there can begin at a summary.
-          const summarized = complete && Option.exists(Arr.head(rows), Translator.isSummaryRow)
+          // Told apart by the rows, not the backend: only a history read from its start can begin at a summary.
+          const summarized = reachedStart && pipe(
+            Arr.head(entries),
+            Option.exists((oldest) => oldest._tag === "Row" && Translator.isSummaryRow(oldest.row))
+          )
           if (summarized) yield* send([{ _tag: "ReplayBeginsSummarized", ...REPLAY_SUMMARIZED }])
-          for (const row of rows) {
-            const events = history.history(row)
-            const dropped = events.length === 0 ? Translator.unrecognizedRow(row) : Option.none()
+          // The missing messages next to each other are one place.
+          let missing = 0
+          for (const [index, entry] of entries.entries()) {
+            if (entry._tag === "Unreadable") {
+              missing += 1
+              if (entries[index + 1]?._tag === "Unreadable") continue
+              yield* send([{
+                _tag: "ReplayLeavesOut",
+                ...(read.blocked && index + 1 === missing ? REPLAY_BLOCKED_HERE : replayUnreadableHere(missing))
+              }])
+              missing = 0
+              continue
+            }
+            const events = history.history(entry.row)
+            const dropped = events.length === 0 ? Translator.unrecognizedRow(entry.row) : Option.none()
             if (Option.isSome(dropped)) {
               yield* noteUnrecognized(session, HISTORY_ROW, {
                 type: dropped.value.messageType,
@@ -573,7 +624,9 @@ export class Agent extends Context.Service<Agent, {
             yield* send(events)
           }
           yield* send(history.finishTurn("end_turn"))
-          const gap: Option.Option<ReplayGap> = !complete
+          const gap: Option.Option<ReplayGap> = unreadable > 0
+            ? Option.some(replayUnreadable(unreadable, read.blocked, read.more))
+            : read.more
             ? Option.some(REPLAY_GAP)
             : summarized
             ? Option.some(REPLAY_SUMMARIZED)
@@ -861,21 +914,40 @@ export class Agent extends Context.Service<Agent, {
         const conn = yield* connection
         const agentId = yield* agents.find(conn, Option.getOrElse(input.cwd, () => host.cwd))
         if (Option.isNone(agentId)) return { sessions: [], nextCursor: Option.none<string>() }
-        const limit = 50
-        const response = yield* conn.call(
-          (request_id) => ({
-            type: "conversation_list",
-            request_id,
-            query: {
-              agent_id: agentId.value,
-              limit,
-              order: "desc",
-              order_by: "last_message_at",
-              after: Option.getOrUndefined(input.cursor)
-            }
-          }),
-          ConversationListResponse
+        const grace = Dropped.graceOf(conn, config.droppedAnswerGrace)
+        const page = (limit: number) =>
+          Dropped.orDropped(
+            conn,
+            grace,
+            conn.call(
+              (request_id) => ({
+                type: "conversation_list",
+                request_id,
+                query: {
+                  agent_id: agentId.value,
+                  limit,
+                  order: "desc",
+                  order_by: "last_message_at",
+                  after: Option.getOrUndefined(input.cursor)
+                }
+              }),
+              ConversationListResponse
+            )
+          ).pipe(Effect.map(Option.map((response) => ({ response, limit }))))
+        // A conversation's record lists the ids of its messages, so a page of long conversations can be
+        // over what Letta Code sends at a time. Such a page is asked for again with fewer of them.
+        const listed = yield* Effect.findFirstFilter(
+          LIST_LIMITS,
+          (limit) => Effect.map(page(limit), Result.fromOption(() => limit))
         ).pipe(Effect.mapError(unavailable))
+        if (Option.isNone(listed)) {
+          return yield* new AgentUnavailable({
+            message: "Letta Code sent no list of conversations, most likely because the record of one conversation " +
+              `is larger than the ${Dropped.FRAME_LIMIT} it sends at a time`,
+            auth: false
+          })
+        }
+        const { limit, response } = listed.value
         const cwdMap = yield* conn.call((request_id) => ({ type: "get_cwd_map", request_id }), GetCwdMapResponse).pipe(
           Effect.map((r) => r.cwd_map ?? {}),
           Effect.orElseSucceed((): Record<string, string> => ({}))

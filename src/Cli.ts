@@ -161,7 +161,8 @@ const configLayer = (input: Flags) =>
         waitForBackground: input.waitForBackground,
         backgroundGrace: LacpConfig.defaults.backgroundGrace,
         echoPrompts: input.echoPrompts,
-        startupTimeout: Duration.seconds(input.startupTimeout)
+        startupTimeout: Duration.seconds(input.startupTimeout),
+        droppedAnswerGrace: LacpConfig.defaults.droppedAnswerGrace
       }
       return LacpConfig.of(config)
     }).pipe(Effect.orDie)

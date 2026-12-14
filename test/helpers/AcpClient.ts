@@ -9,6 +9,7 @@ import {
   type Cause,
   Context,
   Deferred,
+  Duration,
   Effect,
   FileSystem,
   Layer,
@@ -103,7 +104,8 @@ export const allowOnce: PermissionPolicy = (params) => ({
 /** Starts a full server (real AcpServer/Agent/peer) wired to `fake`, set up (as usual) with an agent to talk to. */
 export const start = (fake: FakeLetta, config: Partial<LacpConfigShape> = {}, host: Partial<HostShape> = {}) =>
   startWith(LettaAppServer.layerConnection(fake.connection, fake.cli, fake.restart), {
-    config: { agentId: Option.some(AGENT_ID), ...config },
+    // A test that holds an answer back is not to be read as Letta dropping it (see `letta/Dropped.ts`).
+    config: { agentId: Option.some(AGENT_ID), droppedAnswerGrace: Option.some(Duration.hours(1)), ...config },
     host: { home: "/nonexistent-home", cwd: "/work", ...host }
   })
 

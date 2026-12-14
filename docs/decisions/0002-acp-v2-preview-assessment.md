@@ -818,6 +818,44 @@ against Letta Code 0.34.98 on its local backend, on throwaway homes with the scr
   and step 12 of `npm run smoke:t3` (T3 Code sends an attached image, resumes, and takes the replayed image).
 - **Not run:** Letta Cloud, a real provider, Zed.
 
+Done on 2026-12-14 for #38 (the "Found on the way, not fixed" line of the #37 entry above describes lacp before
+it), against Letta Code 0.34.98 on its local backend, on throwaway homes with its deterministic backend.
+
+- **A history with a page over 4 MiB replays.** A page that is not answered is read again 10 rows at a time,
+  then 1. A row that is not returned alone is left out and read past, and the replay says so: the gap after
+  `replay_complete` on v2 (#31), a notice at the message's place on v1. `session/load` and `session/resume`
+  succeed and the session runs. `docs/architecture.md` ("A history Letta cannot return whole") has the detail.
+- **Where the limit is (read).** `safeSocketSend` encodes every answer with `encodeWireJson`, which throws over
+  `WIRE_LIMITS.SCOPE_BYTES` (4 MiB of the encoded frame; a base64 `read_file` answer has a larger one). The
+  error goes to telemetry only, the send returns false, and no handler looks at that. So there is no error
+  frame to react to, and nothing on stderr (run: none in the App Server's output).
+- **One row can be over it (run).** An image of 5.1 MB of base64 is stored as it was sent, and its row is not
+  returned at `limit: 1` from either direction.
+- **No option makes a row smaller (read).** The query takes `limit`, `before`, `after`, `order`,
+  `include_return_message_types` and `agent_id`. `before` and `after` are row ids: the rows before the first
+  row with that id, or after it. An id that is no row's is ignored (run). `limit: 1` returns one row,
+  `next_before` is its id, and `has_more` is found with a probe of Letta's own.
+- **The way past (run).** `conversation_retrieve` returns `in_context_message_ids`, the ids of the
+  conversation's messages in order, the unreturnable one's too, and `before: <its id>` returns the row before
+  it. Reading from the other end (`order: "asc"`, `after`) was considered and not used: it cannot reach rows
+  between two such messages.
+- **Not waiting 60 seconds (run and read).** `app_server_info` is sent after each page request. On the local
+  backend its answer never came before a 3.9 MB page (36 of 36), which took 13 to 28 ms, so a page still
+  missing 2 seconds after it is taken as dropped. Other backends get 10 seconds, unmeasured.
+- **Other answers.** `session/list` reads fewer conversations at a time when a page is dropped. `list_models`,
+  `agent_retrieve`, `conversation_retrieve` and `runtime_start` are under the same limit and still time out
+  when over it; none is likely to be.
+- **Seen on the way, not lacp's:** after a restart of the App Server and one more turn, Letta Code's local
+  backend returns a history that begins after a stored image of 3.9 MB or more, and lists only those ids. A
+  small image does not do this. No issue yet.
+- **Run:** `test/replay-unreadable.test.ts` (fake Letta that drops answers over a set size: a page that splits,
+  a row in the middle, at the start, at the end, several, all, next to a summary row, no way past, with the
+  cap, v1 and v2, `session/list`, and the drop signal itself), and two tests in `test/e2e.test.ts` (real Letta:
+  two images over 4 MiB together replay whole; a conversation with a 5.1 MB image replays around it on v1 and
+  v2, with the assertions that fail when Letta Code starts to answer such a page).
+- **Not run:** Letta Cloud (whether its rows can be over 4 MiB, how long its pages take, and whether its
+  conversation record lists the ids of rows older than the context), a real provider, Zed.
+
 ## Not determined
 
 - Whether Letta's cloud backend returns `otid` on stored rows, and what its assistant ids look like.

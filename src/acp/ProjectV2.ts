@@ -151,6 +151,8 @@ export const project = SessionEvent.match({
   ],
   // v2 says it with the replayed compaction and, after the marker, the gap's notice.
   ReplayBeginsSummarized: (): Updates => [],
+  // v2 says it after the marker, with the gap's notice.
+  ReplayLeavesOut: (): Updates => [],
   ToolCall: (e): Updates => [{ sessionUpdate: "tool_call_update", ...toolCall(e.patch) }],
   State: (e): Updates =>
     e.state === "idle"

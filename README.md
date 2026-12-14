@@ -374,10 +374,14 @@ More detail: [docs/architecture.md](docs/architecture.md). Why both ACP versions
 - A resumed or loaded session replays a prompt's images with its text. An image Letta's history only refers to
   (possible on Letta Cloud, not run) is replayed as a line of text that says an image was attached. `lacp` has
   no size limit of its own for a replay, because Letta Code 0.34.98 has one: its App Server sends no frame over
-  4 MiB and drops a larger answer without an error. A conversation whose history has a page over that (one
-  stored image over 4 MiB of base64, or a few large screenshots within 100 messages) cannot be replayed:
-  `session/load`, and `session/resume` with a replay, fail after 60 seconds with "Letta did not respond in
-  time". The conversation itself is intact, and a resume without a replay opens it.
+  4 MiB and drops a larger answer without an error.
+- A message Letta Code cannot return is missing from a replay. That is a message whose stored row is over 4 MiB
+  alone, in practice a prompt with an image of more than about 4 MiB of base64. The rest of the history is
+  replayed around it, `session/load` and `session/resume` succeed, and the client is told: ACP v2 clients get a
+  warning notice "Some messages are not shown" after the replay (T3 Code a finished tool call), v1 clients
+  that present notices get one at the message's place. Each such message adds about 6 seconds to the replay
+  on Letta's local backend. Where Letta gives no way to read past the message (not seen on the local backend),
+  the replay begins after it and says that older messages could not be loaded. Letta Cloud was not run.
 - Deleting a session hides it in `lacp` and leaves the Letta conversation in place (see "How it works"). A
   client's own wording may promise more: T3 Code's session list asks "Permanently delete native ACP session?",
   and Zed's button says "Delete Thread". Neither removes anything from Letta.

@@ -136,6 +136,11 @@ const makeTurnProjector = (features: ClientFeatures): TurnProjector => {
       features.notices
         ? [{ sessionUpdate: "notice", severity: "info", title: e.title, description: e.description }]
         : [],
+    // And that a loaded history has a hole, where the hole is.
+    ReplayLeavesOut: (e): Updates =>
+      features.notices
+        ? [{ sessionUpdate: "notice", severity: "warning", title: e.title, description: e.description }]
+        : [],
     UserMessageChunk: (
       e
     ): Updates => [{ sessionUpdate: "user_message_chunk", content: e.content, messageId: e.messageId }],

@@ -4,7 +4,19 @@
  * Commands are recorded and answered by overridable handlers; tests push
  * runtime frames (stream deltas, approvals, turn ends) with `emit`.
  */
-import { Array as Arr, Deferred, Effect, Number, Option, pipe, Predicate, PubSub, Ref, Schema } from "effect"
+import {
+  Array as Arr,
+  Deferred,
+  Effect,
+  Number,
+  Option,
+  pipe,
+  Predicate,
+  PubSub,
+  Ref,
+  Schema,
+  String as Str
+} from "effect"
 import type { Frame, LettaConnection, Reply } from "../../src/letta/AppServer.ts"
 import { LettaRequestFailed } from "../../src/letta/Errors.ts"
 import { type Command, FrameHeader } from "../../src/letta/Protocol.ts"
@@ -43,9 +55,17 @@ export interface FakeLetta {
   readonly conversation: Effect.Effect<string>
   /**
    * Gives a conversation stored messages, oldest first: `conversation_messages_list`
-   * returns them (in one page), and `conversation_fork` copies them.
+   * returns them, paged by `limit` and `before` as Letta Code's local backend
+   * pages, `conversation_retrieve` lists their ids, and `conversation_fork`
+   * copies them.
    */
   store(conversationId: string, rows: ReadonlyArray<Record<string, unknown>>): Effect.Effect<void>
+  /**
+   * Makes the fake drop answers as Letta Code drops those over 4 MiB: a
+   * `call` whose answer is over `bytes` of JSON is never answered, and nothing
+   * says so.
+   */
+  limitFrames(bytes: number): Effect.Effect<void>
   /** A conversation's stored messages, oldest first. */
   stored(conversationId: string): Effect.Effect<ReadonlyArray<Record<string, unknown>>>
   /** Every `conversation_fork` answered so far: the source and the new conversation. */
@@ -198,6 +218,8 @@ export const make = Effect.gen(function*() {
   /** Stored messages per conversation, oldest first, for the conversations a test gave some. */
   const rows = new Map<string, ReadonlyArray<Record<string, unknown>>>()
   const forks = new Array<Fork>()
+  const frames_ = { limit: Option.none<number>() }
+  const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))
 
   const emit = (frame: Record<string, unknown>) =>
     Schema.decodeUnknownEffect(FrameHeader)(frame).pipe(
@@ -260,7 +282,18 @@ export const make = Effect.gen(function*() {
         ? { success: false, conversation: null, error: "not found" }
         : {
           success: true,
-          conversation: { id, agent_id: AGENT_ID, summary: "Earlier work", model_settings: settingsOf(id) }
+          conversation: {
+            id,
+            agent_id: AGENT_ID,
+            summary: "Earlier work",
+            model_settings: settingsOf(id),
+            // As the local backend lists them: one id per message, also when it is stored as several rows.
+            in_context_message_ids: pipe(
+              rows.get(id) ?? [],
+              Arr.map((row) => Str.split(String(row["id"]), ":")[0]),
+              Arr.dedupe
+            )
+          }
         }
     },
     conversation_update: (command) => {
@@ -272,14 +305,24 @@ export const make = Effect.gen(function*() {
         conversation: { id: c.conversation_id, agent_id: AGENT_ID, model_settings: settingsOf(c.conversation_id) }
       }
     },
-    conversation_messages_list: (command) => ({
-      success: true,
-      messages: Arr.reverse(
-        rows.get((command as Extract<Command, { type: "conversation_messages_list" }>).conversation_id) ?? []
-      ),
-      has_more: false,
-      next_before: null
-    }),
+    conversation_messages_list: (command) => {
+      const c = command as Extract<Command, { type: "conversation_messages_list" }>
+      const all = rows.get(c.conversation_id) ?? []
+      const before = c.query?.["before"]
+      const limit = c.query?.["limit"]
+      // As Letta Code 0.34.98's local backend: a cursor that is no row's id is ignored.
+      const older = pipe(
+        Arr.findFirstIndex(all, (row) => row["id"] === before),
+        Option.match({ onNone: () => all, onSome: (index) => all.slice(0, index) })
+      )
+      const messages = Arr.take(Arr.reverse(older), Predicate.isNumber(limit) ? limit : 50)
+      return {
+        success: true,
+        messages,
+        has_more: older.length > messages.length,
+        next_before: messages.at(-1)?.["id"] ?? null
+      }
+    },
     // As Letta Code 0.34.98 forks: a new conversation on the same agent with the source's model
     // settings. Every copied row gets a new id, a user row keeps its `otid`, and the new
     // conversation's record does not name its source.
@@ -335,6 +378,9 @@ export const make = Effect.gen(function*() {
         yield* record(command)
         const answer = respond(command)
         const raw = Effect.isEffect(answer) ? yield* answer : answer
+        if (Option.isSome(frames_.limit) && (yield* Effect.orDie(encodeJson(raw))).length > frames_.limit.value) {
+          return yield* Effect.never
+        }
         // runtime_start replays state before responding (wait_for_replay).
         if (command.type === "runtime_start") {
           const started = raw as { runtime: { conversation_id: string } | null }
@@ -416,6 +462,10 @@ export const make = Effect.gen(function*() {
       return last === undefined ? Effect.die("no conversation has been created") : Effect.succeed(last)
     }),
     store: (conversationId, stored) => Effect.sync(() => void rows.set(conversationId, stored)),
+    limitFrames: (bytes) =>
+      Effect.sync(() => {
+        frames_.limit = Option.some(bytes)
+      }),
     stored: (conversationId) => Effect.sync(() => rows.get(conversationId) ?? []),
     forks: Effect.sync(() => [...forks])
   }

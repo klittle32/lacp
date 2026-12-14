@@ -150,6 +150,9 @@ export const observed = (connection: LettaConnection): LettaConnection => ({
     })
 })
 
+/** What the `request_id` of every call begins with. Letta's own request ids do not. */
+const CALL_ID_PREFIX = "lacp-"
+
 const LISTEN_PATTERN = /WebSocket:\s+(wss?:\/\/\S+)/
 const DEFAULT_CALL_TIMEOUT = Duration.seconds(60)
 
@@ -326,8 +329,16 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
                   const publish = PubSub.publish(frames, { header, raw }).pipe(Effect.asVoid)
                   // The id of a control request is its own (an approval response answers it), not a call's.
                   if (header.request_id === undefined || header.type === "control_request") return publish
-                  return pending.succeed(header.request_id, raw).pipe(
-                    Effect.flatMap((answered) => answered ? Effect.void : publish)
+                  const requestId = header.request_id
+                  return pending.succeed(requestId, raw).pipe(
+                    Effect.flatMap((answered) =>
+                      answered
+                        ? Effect.void
+                        // The answer to a call that was given up (timed out, or taken as dropped) is nobody's.
+                        : Str.startsWith(requestId, CALL_ID_PREFIX) && Str.endsWith(header.type, "_response")
+                        ? Effect.logDebug(`Ignoring a late ${header.type} from Letta: its call was given up`)
+                        : publish
+                    )
                   )
                 }
               })
@@ -358,7 +369,7 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
           response: Schema.Codec<A, I>,
           options?: CallOptions
         ): Effect.fn.Return<A, LettaRequestFailed | LettaDisconnected> {
-          const requestId = `lacp-${generation}-${nextId++}`
+          const requestId = `${CALL_ID_PREFIX}${generation}-${nextId++}`
           const command = make(requestId)
           const raw = yield* pending.request(requestId, send(command)).pipe(
             Effect.timeoutOrElse({

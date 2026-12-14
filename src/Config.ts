@@ -66,6 +66,12 @@ export interface LacpConfigShape {
    */
   readonly echoPrompts: boolean
   readonly startupTimeout: Duration.Duration
+  /**
+   * How long an answer from Letta may trail the answer to a request sent
+   * after it before it is taken as dropped (see `letta/Dropped.ts`). Unset,
+   * it follows the App Server's backend. No flag sets it.
+   */
+  readonly droppedAnswerGrace: Option.Option<Duration.Duration>
 }
 
 export class LacpConfig extends Context.Service<LacpConfig, LacpConfigShape>()("lacp/Config") {
@@ -83,7 +89,8 @@ export class LacpConfig extends Context.Service<LacpConfig, LacpConfigShape>()("
     waitForBackground: true,
     backgroundGrace: Duration.seconds(20),
     echoPrompts: true,
-    startupTimeout: Duration.seconds(60)
+    startupTimeout: Duration.seconds(60),
+    droppedAnswerGrace: Option.none()
   }
 
   static readonly layerTest = (overrides: Partial<LacpConfigShape> = {}) =>

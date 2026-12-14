@@ -49,7 +49,8 @@ src/
 │   ├── Login.ts          where Letta Code's login lives (settings file or keychain)
 │   ├── AppServer.ts      spawns `letta server --listen`, WebSocket client, request correlation, restarts
 │   ├── Protocol.ts       schemas for App Server commands and frames (`RuntimeFrame`, `Delta` unions)
-│   ├── History.ts        a conversation's stored messages, paged as a Stream
+│   ├── Dropped.ts        telling an answer Letta Code dropped (over 4 MiB) from one still on its way
+│   ├── History.ts        a conversation's stored messages, read around what Letta does not return
 │   ├── Commands.ts       Letta's slash commands as an editor sees them
 │   ├── Models.ts         Letta's models → model choices with effort levels; how a change is applied
 │   ├── Translator.ts     stream deltas / history rows → domain events
@@ -384,10 +385,11 @@ Run with T3 Code in `npm run smoke:t3` (step 11).
 `session/load`, and `session/resume` with `replayFrom`, emit the conversation's stored messages before they answer
 (`replay` in `agent/Agent.ts`), and then the end of the replay. `letta/History.ts` reads them newest first in pages of `PAGE_SIZE` (100). A replay
 emits at most `REPLAY_PAGE_CAP` (10) pages, so the latest 1,000 messages, oldest first, through a translator of its
-own. It reads one page past the cap, only to tell a history that ends at the cap from one that goes on.
+own. It reads one row past the cap, only to tell a history that ends at the cap from one that goes on.
 `loadSession` returns the outcome as the setup's `history`: `complete` is true when the client was sent the
-conversation from its start, false when older messages were left out, and there is none when no replay was asked
-for. A session without a conversation replays as complete.
+conversation from its start, false when older messages were left out or Letta did not return one (see "A history
+Letta cannot return whole" below), and there is none when no replay was asked for. A session without a
+conversation replays as complete.
 
 The core emits these kinds of event for a replay. `ProjectV2` puts them on the wire. `ProjectV1` keeps the
 chunks and tool calls and drops the rest, so a v1 `session/load` of a history without summary rows is the chunks
@@ -407,6 +409,8 @@ and nothing else.
   A history that begins at a compaction is the other known gap (below).
 - `ReplayBeginsSummarized`, before the first row of a history that begins at a compaction. Only v1 puts it on
   the wire.
+- `ReplayLeavesOut`, at each place where Letta returned no row for a message. Only v1 puts it on the wire, as a
+  warning `notice` for a client that presents notices. v2 is told by the gap of `ReplayComplete`.
 
 A row the translator does not know, or cannot decode, is dropped and logged at debug once per `message_type` per
 session, with its top-level key names and no value: `Dropped a Letta history row of the unrecognized message_type
@@ -476,15 +480,60 @@ user message Letta reports live.
   the text block "[An image was attached here. Letta's history does not hold its data.]" in the image's place.
   An image part never replays as nothing.
 - **Size: no limit of lacp's own.** Letta Code 0.34.98 sends no frame over 4 MiB (`WIRE_LIMITS.SCOPE_BYTES`,
-  read, and run in `test/e2e.test.ts`), so a history page is under 4 MiB and a replay's ten pages under 40 MiB.
+  read, and run in `test/e2e.test.ts`), so a history page is under 4 MiB and a replay's 1,000 rows under 40 MiB.
   Measured over stdio on the local backend: a page of 3.9 MB with three images replays in 1.5 s, most of it
-  starting the App Server. The other side of that cap is a failure lacp cannot work around: Letta Code drops a
-  larger answer without an error frame, so a conversation with such a page (one stored image over 4 MiB of
-  base64, or a few screenshots among 100 rows) fails to replay with "Letta did not respond in time" after 60
-  seconds. Opening the session without a replay still works.
+  starting the App Server. A history with more than that in 100 rows is read in smaller pages, and an image
+  whose row is over 4 MiB alone is left out of the replay with its message (next section).
 - **Clients (read, not run but for T3 Code's smoke test).** T3 Code keeps a replayed image as the text
   `[ACP image (image/png)]` in the thread snapshot it takes of a replay and drops the data. Zed shows it as an
   "Image" mention that holds the data. Neither has a limit on a line from the agent.
+
+### A history Letta cannot return whole
+
+Letta Code 0.34.98 sends no frame over 4 MiB. An answer that would be larger is dropped where it is sent
+(`safeSocketSend` in its source): no frame comes in its place, nothing is written to its output, and the request is
+never answered. The limit is on the encoded frame and holds for every answer but a base64 `read_file`. A stored
+image is kept at up to 5 MiB of base64 in its row, so one row can be over the limit alone (run: a 5.1 MB image's
+row is not returned at any `limit`). `conversation_messages_list` has no option that makes a row smaller:
+`include_return_message_types` filters whole rows, and nothing leaves media out.
+
+- **Telling a dropped answer (`letta/Dropped.ts`).** Right after a request whose answer may be too large, lacp
+  sends `app_server_info`. Once that is answered, the first answer is given a grace and then taken as dropped:
+  2 seconds on the local backend, 10 on any other. On the local backend the App Server computes an answer before
+  it reads the next request (read), and a 3.9 MB page arrived before the second answer in 36 of 36 runs, 13 to
+  28 ms after the request, so the grace only covers Letta Code's own send queue. Another backend asks a remote
+  server and can answer `app_server_info` meanwhile, so the grace is the whole wait there; it is a guess, not
+  measured. A plain short timeout was not used: a slow first read of a long transcript would look dropped. When
+  `app_server_info` is not answered either, the request ends at its own 60 seconds, as before.
+- **A wrong guess costs a retry, not a wrong replay.** A page taken as dropped is asked for again with fewer
+  rows. The answer to a request that was given up is not delivered to anyone: its `request_id` is forgotten, and
+  `AppServer.ts` drops a late `*_response` with one of lacp's ids instead of publishing it as a frame.
+- **Smaller pages (`letta/History.ts`).** 100 rows, then 10, then 1. After a dropped page of 100, the next 100
+  places are read 10 at a time before 100 is tried again, and likewise 10 places one at a time, so one row that
+  is too large costs three dropped answers (about 6 seconds on the local backend) however many rows are near it.
+- **Past a row that is not returned alone.** `before` needs an id, and the row's was never returned. The
+  conversation's record (`conversation_retrieve`) lists the ids of its messages in order
+  (`in_context_message_ids`, run on the local backend), so the id listed before the oldest row read is the
+  missing row's, and `before: <that id>` reads on. A message stored as several rows has rows whose ids begin
+  with its id (`ui-msg-6:tool:<call>:request`), so its own id is tried first. Letta's local backend ignores a
+  cursor that is no row's id and answers from the newest row; such an answer is recognized by a row already
+  read and never replayed twice. Ten ids are tried for one place. If none works (the ids are not listed, as for
+  rows older than the agent's context on a backend that keeps them, or more than ten messages in a row are too
+  large), the read ends there: the replay begins after the missing message and says so.
+- **What the client is sent.** The rows that were read, in order, each message emptied first as usual. On v2 the
+  gap follows `replay_complete`: a warning `notice` "Some messages are not shown" with how many messages Letta did
+  not return, that the ones before them could not be read either when that is so, and the cap's sentence when
+  the history was also cut there. On v1 a client that presents notices gets a warning `notice` at each place
+  ("A message could not be loaded", "3 messages could not be loaded", "Older messages could not be loaded"); one
+  that does not gets the rows and nothing else. The request succeeds and the session runs.
+- **The same limit elsewhere.** Every answer goes through the same send. `session/list` asks for 50
+  conversations, then 5, then 1 when a page is dropped (a record lists its message ids, so 50 long conversations
+  can be over 4 MiB), and fails with a message that says so when one record alone is too large. `list_models`,
+  `agent_retrieve`, `conversation_retrieve` and `runtime_start` have no smaller form: an answer over 4 MiB there
+  still ends as "Letta did not respond in time". None was made that large in a run.
+- **Seen on the way, Letta Code's own (run).** After its App Server is started again and a turn runs, the local
+  backend's history and `in_context_message_ids` begin after a stored image of 3.9 MB or more: the rows before
+  it are no longer returned. This happens without lacp reading the history, and not with a small image.
 
 ### Compactions in a replay
 

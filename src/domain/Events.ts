@@ -143,6 +143,12 @@ export const SessionEvent = Schema.TaggedUnion({
    * by `ReplayComplete.gap`.
    */
   ReplayBeginsSummarized: { title: Schema.String, description: opt(Schema.String) },
+  /**
+   * At this place in the replay, messages are left out: Letta did not return
+   * them. Like `ReplayBeginsSummarized`, it is for a protocol version without
+   * an end-of-replay marker; the others are told by `ReplayComplete.gap`.
+   */
+  ReplayLeavesOut: { title: Schema.String, description: opt(Schema.String) },
   ToolCall: { patch: ToolCallPatch },
   Plan: { planId: Schema.String, entries: Schema.Array(PlanEntry) },
   /** Foreground state. `idle` ends a turn (or agent-initiated work). */

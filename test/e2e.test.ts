@@ -10,6 +10,7 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import {
   Array as Arr,
+  Clock,
   Config,
   Context,
   Effect,
@@ -27,13 +28,13 @@ import {
   Result,
   Schedule,
   Schema,
-  Stream,
   String as Str
 } from "effect"
 import { fileURLToPath } from "node:url"
 import { LacpConfig, type LacpConfigShape, type LettaRuntime } from "../src/Config.ts"
 import { Host } from "../src/Host.ts"
 import { layerWebSocket, LettaAppServer, type LettaConnection } from "../src/letta/AppServer.ts"
+import * as Dropped from "../src/letta/Dropped.ts"
 import { LettaExecutable } from "../src/letta/Executable.ts"
 import * as History from "../src/letta/History.ts"
 import {
@@ -181,6 +182,14 @@ const messageIds = (updates: ReadonlyArray<any>) =>
           : []
     ),
     Arr.dedupeAdjacentWith((a, b) => a.kind === b.kind && a.messageId === b.messageId)
+  )
+
+/** A conversation's stored rows as Letta returns them, oldest first. */
+const rowsOf = (conn: LettaConnection, conversationId: string) =>
+  History.read(conn, conversationId, { rows: 10_000, grace: Dropped.graceOf(conn, Option.none()) }).pipe(
+    Effect.map((read): ReadonlyArray<any> =>
+      Arr.flatMap(Arr.reverse(read.entries), (entry) => entry._tag === "Row" ? [entry.row] : [])
+    )
   )
 
 /** What the id tests read of a stored message. */
@@ -839,10 +848,7 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
           const inLetta = Arr.map(all.conversations, (c) => c.id)
           assert.include(inLetta, conversationId)
           assert.include(inLetta, first.kept.conversationId)
-          const rows = yield* History.pages(conn, conversationId).pipe(
-            Stream.runCollect,
-            Effect.flatMap((pages) => decodeRows(Arr.reverse(pages.flat())))
-          )
+          const rows = yield* Effect.flatMap(rowsOf(conn, conversationId), decodeRows)
           const prompt = Arr.filter(rows, (row) => row.message_type === "user_message")
           assert.deepStrictEqual(Arr.map(prompt, (row) => row.otid), [first.gone.messageId])
           assert.isTrue(Arr.some(rows, (row) => row.message_type === "assistant_message"))
@@ -867,10 +873,7 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
           Layer.provide(Host.layerTest(options.host))
         )).pipe(Effect.flatMap((context) => Context.get(context, LettaAppServer).connection))
         const stored = (conn: LettaConnection, conversationId: string) =>
-          History.pages(conn, conversationId).pipe(
-            Stream.runCollect,
-            Effect.flatMap((pages) => decodeRows(Arr.reverse(pages.flat())))
-          )
+          Effect.flatMap(rowsOf(conn, conversationId), decodeRows)
         const once = "11111111-2222-4333-8444-555555555555"
         const other = "aaaaaaaa-2222-4333-8444-555555555555"
 
@@ -1436,11 +1439,7 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
           Layer.provide(LacpConfig.layerTest(options.config)),
           Layer.provide(Host.layerTest(options.host))
         )).pipe(Effect.flatMap((context) => Context.get(context, LettaAppServer).connection))
-        return yield* Effect.forEach(conversationIds, (conversationId) =>
-          History.pages(conn, conversationId).pipe(
-            Stream.runCollect,
-            Effect.map((pages): ReadonlyArray<any> => Arr.reverse(pages.flat()))
-          ))
+        return yield* Effect.forEach(conversationIds, (conversationId) => rowsOf(conn, conversationId))
       }).pipe(Effect.scoped)
 
     /** One prompt and its whole turn. Returns the id of the prompt's message. */
@@ -2134,8 +2133,8 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
           // The stored shape. If this fails, Letta Code stores an image another way: look at #37 again.
           const rows = yield* Effect.gen(function*() {
             const conn = yield* connectTo(host)
-            const pages = yield* History.pages(conn, yield* conversationOf(host, sessionId)).pipe(Stream.runCollect)
-            return Arr.filter(Arr.reverse(pages.flat()) as Array<any>, (row) => row.message_type === "user_message")
+            const stored = yield* rowsOf(conn, yield* conversationOf(host, sessionId))
+            return Arr.filter(stored, (row) => row.message_type === "user_message")
           }).pipe(Effect.scoped)
           assert.deepStrictEqual(Arr.map(rows, (row): string => row.otid), Arr.map(live, (m) => m.messageId))
           const partTypes = (row: any) => Arr.map(row.content as Array<any>, (part): string => part.type)
@@ -2199,18 +2198,64 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
       180_000
     )
 
-    // What bounds a replay's size (#37). Letta Code 0.34.98 sends no frame over 4 MiB (`WIRE_LIMITS.SCOPE_BYTES`
-    // in its source): a `conversation_messages_list` answer that would be larger is dropped, without an error
-    // frame, and the request is never answered. So no history page lacp reads is over 4 MiB, a replay of 10
-    // pages is under 40 MiB, and lacp has no limit of its own. The other side of it: a conversation with such
-    // a page cannot be replayed at all (the request fails when lacp's wait for the page ends).
-    // If this fails, Letta Code answers a large page now: look at the size of a replay again.
+    // #38: two images of about 2.5 MB each are a page of over 4 MiB, which Letta Code 0.34.98 does not answer.
+    // Each row alone is under it, so the history is read in smaller pages and nothing is missing.
     it.live(
-      "Letta Code does not answer a history page over 4 MiB, which bounds what a replay can hold",
+      "ACP v2: a history whose images are over 4 MiB together replays whole, in smaller pages",
       () =>
         Effect.gen(function*() {
           const host = yield* makeHost()
-          // About 3.8 MB: under what Letta Code shrinks (5 MiB of base64), over what it sends (4 MiB).
+          const first = noisePng(800, 780)
+          const second = noisePng(780, 800)
+          assert.isAbove(first.length + second.length, 4 * 1024 * 1024)
+          const image = (data: string) => ({ type: "image", data, mimeType: "image/png" })
+          const prompts = [
+            [{ type: "text", text: "one" }],
+            [image(first)],
+            [{ type: "text", text: "between" }, image(second)],
+            [{ type: "text", text: "two" }]
+          ]
+          const sessionId = yield* Effect.gen(function*() {
+            const client = yield* serveOn(host)
+            yield* client.request("initialize", initializeHybrid)
+            const sessionId = (yield* client.request("session/new", { cwd: host.cwd })).result.sessionId as string
+            for (const prompt of prompts) assert.isString(yield* turn(client, sessionId, prompt))
+            return sessionId
+          }).pipe(Effect.scoped)
+          const client = yield* serveOn(host)
+          yield* client.request("initialize", initializeHybrid)
+          const from = (yield* client.updates).length
+          const resumed = yield* client.request("session/resume", {
+            sessionId,
+            cwd: host.cwd,
+            replayFrom: { type: "start" }
+          })
+          assert.isUndefined(resumed.error)
+          const replayed = (yield* client.updates).slice(from)
+          assert.deepStrictEqual(Arr.map(userMessages(replayed), (m) => m.content), prompts)
+          // All of it was read: the marker ends the replay, and no gap follows it.
+          const marker = Option.getOrThrow(Arr.findFirstIndex(replayed, (u) => u.sessionUpdate === "replay_complete"))
+          assert.deepStrictEqual(
+            Arr.filter(replayed.slice(marker + 1), (u) => u.sessionUpdate === "tool_call_update"),
+            []
+          )
+          assert.isString(yield* turn(client, sessionId, "again"))
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      240_000
+    )
+
+    // What Letta Code does not return, and what lacp replays all the same (#38, found with #37). Letta Code
+    // 0.34.98 sends no frame over 4 MiB (`WIRE_LIMITS.SCOPE_BYTES` in its source): an answer that would be
+    // larger is dropped, without an error frame, and the request is never answered. It stores an image of
+    // up to 5 MiB of base64 in its row, so one row can be over the frame alone. lacp reads such a history
+    // in smaller pages and past the row (see `src/letta/History.ts`).
+    // If the first part fails, Letta Code answers a large page now: look at `src/letta/Dropped.ts` again.
+    it.live(
+      "a conversation with an image over 4 MiB replays around it, and Letta Code answers no page that holds it",
+      () =>
+        Effect.gen(function*() {
+          const host = yield* makeHost()
+          // About 5.1 MB of base64: under what Letta Code shrinks (5 MiB), over what it sends (4 MiB).
           const data = noisePng(1280, 1000)
           assert.isAbove(data.length, 4 * 1024 * 1024)
           assert.isBelow(data.length, 5 * 1024 * 1024)
@@ -2220,29 +2265,123 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
             const sessionId = (yield* client.request("session/new", { cwd: host.cwd })).result.sessionId as string
             assert.isString(yield* turn(client, sessionId, "before"))
             assert.isString(yield* turn(client, sessionId, [{ type: "image", data, mimeType: "image/png" }]))
+            assert.isString(yield* turn(client, sessionId, "after"))
             return sessionId
           }).pipe(Effect.scoped)
-          const conn = yield* connectTo(host)
-          const conversation_id = yield* conversationOf(host, sessionId)
-          const page = (query: Record<string, unknown>) =>
-            conn.call(
-              (request_id) => ({ type: "conversation_messages_list", request_id, conversation_id, query }),
+
+          // What Letta Code does, asked directly.
+          yield* Effect.gen(function*() {
+            const conn = yield* connectTo(host)
+            assert.strictEqual(conn.info.backend, "local")
+            const conversation_id = yield* conversationOf(host, sessionId)
+            const list = (query: Record<string, unknown>) =>
+              conn.call(
+                (request_id) => ({ type: "conversation_messages_list", request_id, conversation_id, query }),
+                Schema.Struct({
+                  success: Schema.optional(Schema.Boolean),
+                  messages: Schema.Array(Schema.Struct({ id: Schema.String, message_type: Schema.String }))
+                }),
+                { timeout: "8 seconds" }
+              ).pipe(Effect.map((answer) => Arr.map(answer.messages, (row) => `${row.id} ${row.message_type}`)))
+            // The rows before the image are read.
+            assert.deepStrictEqual(
+              yield* Effect.result(list({ limit: 2, order: "asc" })),
+              Result.succeed(["ui-msg-1 user_message", "ui-msg-2 assistant_message"])
+            )
+            // The page with the image is not answered, and neither is the image's row alone.
+            assert.isTrue(Result.isFailure(yield* Effect.result(list({ limit: 100, order: "desc" }))))
+            assert.isTrue(Result.isFailure(yield* Effect.result(list({ limit: 1, order: "asc", after: "ui-msg-2" }))))
+            // The request sent after such a page is answered, which is how lacp tells without waiting it out.
+            const began = yield* Clock.currentTimeMillis
+            assert.isTrue(Option.isNone(
+              yield* Dropped.orDropped(conn, Dropped.graceOf(conn, Option.none()), list({ limit: 100, order: "desc" }))
+            ))
+            assert.isBelow((yield* Clock.currentTimeMillis) - began, 6000)
+            // The conversation's record lists the ids of its messages, the image's too, and `before` takes it.
+            const record = yield* conn.call(
+              (request_id) => ({ type: "conversation_retrieve", request_id, conversation_id }),
               Schema.Struct({
                 success: Schema.optional(Schema.Boolean),
-                messages: Schema.Array(Schema.Struct({ message_type: Schema.String }))
-              }),
-              { timeout: "8 seconds" }
-            ).pipe(Effect.map((answer) => Arr.map(answer.messages, (row) => row.message_type)), Effect.result)
-          // The rows before the image are read.
-          assert.deepStrictEqual(
-            yield* page({ limit: 2, order: "asc" }),
-            Result.succeed(["user_message", "assistant_message"])
-          )
-          // The page with the image is not, and neither is the image's row alone.
-          assert.isTrue(Result.isFailure(yield* page({ limit: 100, order: "desc" })))
-          assert.isTrue(Result.isFailure(yield* page({ limit: 1, order: "asc", after: "ui-msg-2" })))
+                conversation: Schema.Struct({ in_context_message_ids: Schema.Array(Schema.String) })
+              })
+            )
+            assert.deepStrictEqual(
+              record.conversation.in_context_message_ids,
+              Arr.map(Arr.range(1, 6), (n) => `ui-msg-${n}`)
+            )
+            assert.deepStrictEqual(
+              yield* list({ limit: 1, order: "desc", before: "ui-msg-3" }),
+              ["ui-msg-2 assistant_message"]
+            )
+            // A cursor that is no row's id is ignored: the answer begins at the newest row.
+            assert.deepStrictEqual(
+              yield* list({ limit: 1, order: "desc", before: "ui-msg-99" }),
+              ["ui-msg-6 assistant_message"]
+            )
+            // So the history is read around the row.
+            const read = yield* History.read(conn, conversation_id, {
+              rows: 1000,
+              grace: Dropped.graceOf(conn, Option.none())
+            })
+            assert.deepStrictEqual(
+              Arr.map(Arr.reverse(read.entries), (entry: any): string => entry._tag === "Row" ? entry.row.id : "none"),
+              ["ui-msg-1", "ui-msg-2", "none", "ui-msg-4", "ui-msg-5", "ui-msg-6"]
+            )
+            assert.deepStrictEqual({ more: read.more, blocked: read.blocked }, { more: false, blocked: false })
+          }).pipe(Effect.scoped)
+
+          const texts = (updates: ReadonlyArray<any>) =>
+            pipe(
+              Arr.filter(updates, (u) => u.sessionUpdate === "user_message_chunk"),
+              Arr.map((u): string => u.content.text)
+            )
+
+          // A later lacp, on v1: `session/load` succeeds, with the messages around the image.
+          yield* Effect.gen(function*() {
+            const client = yield* serveOn(host)
+            yield* client.request("initialize", initializeV1)
+            const loaded = yield* client.request("session/load", { sessionId, cwd: host.cwd, mcpServers: [] })
+            assert.isUndefined(loaded.error)
+            const replayed = yield* client.updates
+            assert.deepStrictEqual(texts(replayed), ["before", "after"])
+            assert.isFalse(Str.includes(yield* encodeJson(replayed), Str.slice(data, 0, 64)))
+          }).pipe(Effect.scoped)
+
+          // And on v2: the replay succeeds, holds the same messages, and says what is missing.
+          yield* Effect.gen(function*() {
+            const client = yield* serveOn(host)
+            yield* client.request("initialize", initializeHybrid)
+            const from = (yield* client.updates).length
+            const began = yield* Clock.currentTimeMillis
+            const resumed = yield* client.request("session/resume", {
+              sessionId,
+              cwd: host.cwd,
+              replayFrom: { type: "start" }
+            })
+            assert.isUndefined(resumed.error)
+            // Three dropped answers, each known after about two seconds: not the 60 seconds of a request's wait.
+            assert.isBelow((yield* Clock.currentTimeMillis) - began, 30_000)
+            const replayed = (yield* client.updates).slice(from)
+            assert.deepStrictEqual(texts(replayed), ["before", "after"])
+            // The image's answer is there: only the image's own message is missing.
+            assert.deepStrictEqual(
+              pipe(messageIds(replayed), Arr.filter((m) => m.kind !== "thought"), Arr.map((m) => m.kind)),
+              ["user", "agent", "agent", "user", "agent"]
+            )
+            const marker = Option.getOrThrow(
+              Arr.findFirstIndex(replayed, (u) => u.sessionUpdate === "replay_complete")
+            )
+            // T3 Code is told with a finished tool call, right after the marker.
+            assert.include(replayed[marker + 1], {
+              sessionUpdate: "tool_call_update",
+              title: "Some messages are not shown"
+            })
+            assert.isFalse(Str.includes(yield* encodeJson(replayed), Str.slice(data, 0, 64)))
+            // The session runs.
+            assert.isString(yield* turn(client, sessionId, "again"))
+          }).pipe(Effect.scoped)
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-      180_000
+      240_000
     )
   })
 })
