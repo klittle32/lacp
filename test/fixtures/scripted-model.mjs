@@ -19,6 +19,10 @@
 // - "QUOTE_CONTEXT needle" answers with every line of the request's system prompt and user messages that
 //   contains the needle, or "NOT_IN_CONTEXT". It is how a test reads what the model was told; what the
 //   model said itself and what its tools returned are left out.
+// - "DESCRIBE_INPUT" answers "INPUT_PARTS " and a JSON list of the content parts of the last user message
+//   as this endpoint received them: "text" for a text part, and any other part whole, with every long
+//   string cut to its length (`data:image/png;base64,<N chars>` for a data URL). It is how a test sees
+//   which media reached the model, without the media.
 // - Anything else (titles, reflection) gets "ok".
 import http from "node:http"
 
@@ -30,6 +34,25 @@ const textOf = (message) =>
     : Array.isArray(message?.content)
     ? message.content.map((part) => part.text ?? "").join("")
     : ""
+
+const clipped = (value) =>
+  typeof value === "string"
+    ? value.length <= 48
+      ? value
+      : value.startsWith("data:") && value.includes(",")
+      ? `${value.slice(0, value.indexOf(",") + 1)}<${value.length - value.indexOf(",") - 1} chars>`
+      : `<${value.length} chars>`
+    : Array.isArray(value)
+    ? value.map(clipped)
+    : value !== null && typeof value === "object"
+    ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, clipped(inner)]))
+    : value
+
+/** The parts of a message's content, without their text or media (see "DESCRIBE_INPUT"). */
+const partsOf = (message) =>
+  Array.isArray(message?.content)
+    ? message.content.map((part) => (part?.type === "text" ? "text" : clipped(part)))
+    : ["text"]
 
 const chunk = (delta, finish = null) =>
   `data: ${
@@ -57,7 +80,9 @@ const questionReply = (text) => {
 const reply = async (body) => {
   const messages = body.messages ?? []
   const last = messages.at(-1)
-  const user = textOf([...messages].reverse().find((m) => m.role === "user"))
+  const lastUser = [...messages].reverse().find((m) => m.role === "user")
+  const user = textOf(lastUser)
+  if (user.includes("DESCRIBE_INPUT")) return [{ content: `INPUT_PARTS ${JSON.stringify(partsOf(lastUser))}` }]
   if (user.includes("FAIL_ONCE")) {
     if (failedOnce) return [{ content: "Recovered after a retry." }]
     failedOnce = true

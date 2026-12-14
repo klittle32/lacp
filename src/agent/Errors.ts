@@ -32,6 +32,15 @@ export class PromptRejected extends Schema.TaggedError<PromptRejected, { readonl
 ) {}
 
 /**
+ * A prompt with a content type lacp does not take (it advertises the ones it does). Nothing of the prompt
+ * was sent to Letta. The error names the type and never carries the content.
+ */
+export class UnsupportedContent extends Schema.TaggedError<UnsupportedContent, { readonly brand: unique symbol }>()(
+  "UnsupportedContent",
+  { contentType: Schema.String }
+) {}
+
+/**
  * A prompt lacp was still holding (not yet sent to Letta) when its session was
  * cancelled or closed. It never ran.
  */
@@ -56,6 +65,7 @@ export type AgentError =
   | AgentNotFound
   | InvalidConfigValue
   | PromptRejected
+  | UnsupportedContent
   | PromptCancelled
 
 export const unavailable = (error: LettaError) =>

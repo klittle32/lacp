@@ -29,6 +29,7 @@ import {
   pipe,
   Predicate,
   RcMap,
+  Result,
   Scope,
   Semaphore,
   Stream,
@@ -68,7 +69,8 @@ import {
   PromptCancelled,
   PromptRejected,
   SessionNotFound,
-  unavailable
+  unavailable,
+  UnsupportedContent
 } from "./Errors.ts"
 import {
   closeCompaction,
@@ -84,7 +86,7 @@ import {
   watch,
   withdrawQuestions
 } from "./Frames.ts"
-import { plainText, slashCommand, toLettaContent, withReminder } from "./Prompt.ts"
+import { plainText, slashCommand, supported, type SupportedBlock, toLettaContent, withReminder } from "./Prompt.ts"
 import * as PromptKeys from "./PromptKeys.ts"
 import { type StartedRuntime, startRuntime } from "./Runtime.ts"
 import { type Attachment, makeSession, type Session, targetOf, translatorContext } from "./Session.ts"
@@ -1027,7 +1029,7 @@ export class Agent extends Context.Service<Agent, {
        */
       const insert = Effect.fnUntraced(function*(
         session: Session,
-        blocks: ReadonlyArray<ContentBlock>,
+        blocks: ReadonlyArray<SupportedBlock>,
         keyed: Option.Option<string>,
         received: number
       ) {
@@ -1150,7 +1152,7 @@ export class Agent extends Context.Service<Agent, {
       /** A keyed prompt's first attempt: answered from the record if a lacp before this one inserted it. */
       const insertKeyed = Effect.fnUntraced(function*(
         session: Session,
-        blocks: ReadonlyArray<ContentBlock>,
+        blocks: ReadonlyArray<SupportedBlock>,
         key: string,
         received: number
       ) {
@@ -1161,10 +1163,16 @@ export class Agent extends Context.Service<Agent, {
 
       const prompt = Effect.fn("Agent.prompt")(function*(
         sessionId: string,
-        blocks: ReadonlyArray<ContentBlock>,
+        content: ReadonlyArray<ContentBlock>,
         key: Option.Option<string> = Option.none()
       ) {
         const session = yield* getSession(sessionId)
+        // Before the key is looked at and before anything is held or sent: a prompt lacp cannot pass on
+        // whole is not inserted, and its key stays unused.
+        const blocks = yield* Result.match(supported(content), {
+          onFailure: (contentType) => Effect.fail(new UnsupportedContent({ contentType })),
+          onSuccess: (accepted) => Effect.succeed(accepted)
+        })
         // Noted on arrival, before anything that takes time: a cancel from here on covers this prompt.
         const received = session.heldCancellations
         if (Option.isNone(key)) return yield* insert(session, blocks, key, received)

@@ -306,6 +306,9 @@ More detail: [docs/architecture.md](docs/architecture.md). Why both ACP versions
   per-session list of extra folders, and `lacp` does not write its settings files to fake one. Whether a model
   makes use of the list is up to the model. After a compaction the list is told again only by the `lacp` that
   saw the compaction. Zed and Letta Cloud were not run with it.
+- Audio in a prompt is not supported, and `lacp` does not advertise it. Letta Code 0.34.98 has no audio input:
+  it accepts an audio part and drops it without telling anyone. A prompt with an audio block is answered with
+  an error (`-32602`) and nothing of it is sent. `lacp` does not transcribe.
 - Deleting a session hides it in `lacp` and leaves the Letta conversation in place (see "How it works"). A
   client's own wording may promise more: T3 Code's session list asks "Permanently delete native ACP session?",
   and Zed's button says "Delete Thread". Neither removes anything from Letta.

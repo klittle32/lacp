@@ -505,6 +505,9 @@ on Letta Code 0.34.98:
 
 1. The client sends `session/prompt`. `AcpServer` decodes it with the negotiated version's schema and calls
    `Agent.prompt`.
+   - A prompt with an `audio` block ends here with `-32602` (`Prompt.supported`): Letta Code has no audio
+     input and would drop the block silently, so the `audio` prompt capability is not advertised. Nothing is
+     held or sent, and the error names the content type only.
 2. `Agent` takes the session's turn lock (one turn at a time), creates the session's conversation if it has none
    yet (see above) or makes sure it is attached to the current App Server generation, and sends an `input`
    command. Once Letta acknowledges it (`input_accepted`), the prompt

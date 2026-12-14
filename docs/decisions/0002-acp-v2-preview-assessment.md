@@ -611,6 +611,35 @@ backend with the scripted model, on throwaway homes. See "Additional directories
 - **Not run:** Zed (read in source: it sends its other worktrees once the capability is advertised and reads
   them back from `session/list`) and Letta Cloud.
 
+Done on 2026-12-14 for #20, which closes R10 (the tables above describe lacp before it), against Letta Code
+0.34.98 on its local backend with the scripted model. The finding: audio has no path to a model through Letta
+Code today, so the `audio` prompt capability stays off.
+
+- **Letta Code takes an audio part and drops it without a word.** Run: lacp, patched for the run to pass the
+  part on, sent `create_message` with text and a 52-byte WAV as each of `{type:"audio",source:{type:"base64",…}}`,
+  `{type:"input_audio",input_audio:{…}}` and `{type:"audio",mimeType,data}`. Each time the input was accepted,
+  the turn ran, the model endpoint's request held the text only, and the stored message held the text only. No
+  error and no notice. Audio labelled as an image fails the turn: "Failed to prepare image for model".
+- **Read in the installed source:** the local backend keeps `text` and base64 `image` parts and skips every
+  other (`localContentFromInputContent`). No model in its catalog lists an input other than `text` and
+  `image`. The cloud client's user content is `TextContent | ImageContent` (`@letta-ai/letta-client` 1.12.1).
+  There is no audio MIME list and no audio byte limit to document, because there is no audio input.
+- **No per-model signal reaches lacp.** The catalog's `input` list is inside Letta Code and not in the App
+  Server's model list. Seen on the same run: an image sent to the scripted model, which Letta registers as
+  text-only, was also left out of the request without an error. Images stay advertised (not changed here).
+- **A prompt with an `audio` block is now answered `-32602`, on v1 and v2, before anything is held or sent.**
+  It was replaced by a text note to the model, and the client was not told. Nothing of the prompt reaches
+  Letta, no turn begins, its idempotency key stays unused, and the error names the content type and never
+  carries the data. lacp does not read the audio, so malformed, mislabelled and large audio are answered
+  alike. No transcription was added.
+- **Clients:** Zed sends audio only when `session.prompt.audio` is advertised, and T3 Code builds no audio
+  block (both by source, `0002-evidence/`), so neither reaches the error today.
+- **Run:** `test/prompt-content.test.ts` (fake Letta) and one test in `test/e2e.test.ts` (real Letta: the
+  rejection, the model's next request, and a replay by a later lacp have nothing of the audio). The scripted
+  model's `DESCRIBE_INPUT` reports the content parts it received.
+- **Not run:** Letta Cloud, a real provider, Zed. Revisit when Letta Code forwards audio: the patched run
+  above is the check to repeat.
+
 ## Not determined
 
 - Whether Letta's cloud backend returns `otid` on stored rows, and what its assistant ids look like.

@@ -2,7 +2,7 @@
  * Converts ACP prompt content into a Letta `MessageCreate` content payload,
  * and recognises Letta slash commands typed into the prompt.
  */
-import { Array as Arr, Match, Option, pipe, String as Str } from "effect"
+import { Array as Arr, Match, Option, pipe, Result, String as Str } from "effect"
 import type { ContentBlock } from "../acp/Content.ts"
 import type { Command } from "../domain/Events.ts"
 import type { MessageContentPart } from "../letta/Protocol.ts"
@@ -11,17 +11,33 @@ const fileUriPath = (
   uri: string
 ) => (Str.startsWith(uri, "file://") ? decodeURIComponent(Str.slice(uri, "file://".length)) : uri)
 
+/**
+ * A block lacp sends on. An `audio` block is not one: Letta Code 0.34.98 takes it and drops it without a
+ * word (the model request and the stored message keep the text only), so lacp does not advertise the
+ * `audio` prompt capability and answers a prompt that has one with an error (`unsupported`).
+ */
+export type SupportedBlock = Exclude<ContentBlock, { readonly type: "audio" }>
+
+const isSupported = (block: ContentBlock): block is SupportedBlock => block.type !== "audio"
+
+/** The blocks of a prompt lacp can send on, or the content type of the first one it cannot. */
+export const supported = (
+  blocks: ReadonlyArray<ContentBlock>
+): Result.Result<ReadonlyArray<SupportedBlock>, ContentBlock["type"]> => {
+  const accepted = Arr.filter(blocks, isSupported)
+  return pipe(
+    Arr.findFirst(blocks, (block) => !isSupported(block)),
+    Option.match({ onNone: () => Result.succeed(accepted), onSome: (block) => Result.fail(block.type) })
+  )
+}
+
 /** Renders one block for the model. Images become image parts; everything else becomes text. */
-const part: (block: ContentBlock) => MessageContentPart = Match.type<ContentBlock>().pipe(
+const part: (block: SupportedBlock) => MessageContentPart = Match.type<SupportedBlock>().pipe(
   Match.discriminatorsExhaustive("type")({
     text: (block): MessageContentPart => ({ type: "text", text: block.text }),
     image: (block): MessageContentPart => ({
       type: "image",
       source: { type: "base64", media_type: block.mimeType, data: block.data }
-    }),
-    audio: (block): MessageContentPart => ({
-      type: "text",
-      text: `[An audio attachment (${block.mimeType}) was omitted: audio input is not supported.]`
     }),
     resource_link: (block): MessageContentPart => ({ type: "text", text: `@${fileUriPath(block.uri)}` }),
     resource: (block): MessageContentPart => {
@@ -34,7 +50,7 @@ const part: (block: ContentBlock) => MessageContentPart = Match.type<ContentBloc
 )
 
 /** Letta accepts a plain string or content parts; plain text stays a string. */
-export const toLettaContent = (blocks: ReadonlyArray<ContentBlock>): string | ReadonlyArray<MessageContentPart> => {
+export const toLettaContent = (blocks: ReadonlyArray<SupportedBlock>): string | ReadonlyArray<MessageContentPart> => {
   const parts = Arr.map(blocks, part)
   if (Arr.every(parts, (p) => p.type === "text")) {
     return pipe(

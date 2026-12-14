@@ -46,6 +46,7 @@ import {
   unanswered
 } from "./helpers/AcpClient.ts"
 import { type Backend, bunAvailable, createAgent, serveScriptedModel, setContextWindow } from "./helpers/E2eProcess.ts"
+import { wav } from "./helpers/Media.ts"
 
 const mcpFixture = fileURLToPath(new URL("./fixtures/mcp-server.mjs", import.meta.url))
 const scriptedModel = fileURLToPath(new URL("./fixtures/scripted-model.mjs", import.meta.url))
@@ -1493,6 +1494,106 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
           )
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
       300_000
+    )
+  })
+
+  // #20: audio has no path to a model in Letta Code 0.34.98. Its App Server takes an audio part in
+  // `create_message` and drops it: the model request and the stored message keep the text only, and no
+  // error or notice follows (seen with three shapes of the part, on the local backend with this scripted
+  // model). So lacp rejects the prompt itself, and nothing of it is sent, stored or replayed.
+  describe("prompt content", () => {
+    it.live(
+      "ACP v2: a prompt with audio is rejected, and neither the model, the history nor a replay has any of it",
+      () =>
+        Effect.gen(function*() {
+          const lmStudioUrl = yield* serveScriptedModel(scriptedModel)
+          const host = yield* makeHost({ _tag: "Model", lmStudioUrl })
+          const media = wav(120)
+          /** One text prompt and its whole turn. Returns what the agent said. */
+          const turn = (client: TestClient, sessionId: string, text: string) =>
+            Effect.gen(function*() {
+              const from = (yield* client.updates).length
+              const receipt = yield* client.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] })
+              assert.isUndefined(receipt.error)
+              const messageId = receipt.result.messageId as string
+              yield* client.update((u) => u.sessionUpdate === "user_message" && u.messageId === messageId, from)
+              const began = pipe(
+                yield* client.updates,
+                Arr.findFirstIndex((u) => u.sessionUpdate === "user_message" && u.messageId === messageId),
+                Option.getOrThrow
+              )
+              yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "idle", began)
+              return pipe(
+                (yield* client.updates).slice(began),
+                Arr.filter((u) => u.sessionUpdate === "agent_message_chunk"),
+                Arr.map((u): string => u.content.text),
+                Arr.join("")
+              )
+            })
+          /** The content parts of the prompt's message as the model endpoint received them. */
+          const received = (said: string) =>
+            Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.Unknown)))(
+              Str.replace(said, "INPUT_PARTS ", "")
+            )
+          const allText = (parts: ReadonlyArray<unknown>) => Arr.every(parts, (part) => part === "text")
+
+          const sessionId = yield* Effect.gen(function*() {
+            const client = yield* serveOn(host)
+            const init = yield* client.request("initialize", initializeHybrid)
+            assert.deepStrictEqual(init.result.capabilities.session.prompt, { image: {}, embeddedContext: {} })
+            const sessionId = (yield* client.request("session/new", { cwd: host.cwd })).result.sessionId as string
+            assert.isTrue(allText(yield* received(yield* turn(client, sessionId, "DESCRIBE_INPUT before"))))
+
+            const from = (yield* client.updates).length
+            const rejected = yield* client.request("session/prompt", {
+              sessionId,
+              prompt: [
+                { type: "text", text: "DESCRIBE_INPUT heard" },
+                { type: "audio", data: media, mimeType: "audio/wav" }
+              ]
+            })
+            assert.strictEqual(rejected.error?.code, -32602)
+            assert.deepStrictEqual(rejected.error?.data, { contentType: "audio" })
+            assert.isFalse(Str.includes(yield* encodeJson(rejected), Str.slice(media, 0, 16)))
+            // No turn began for it (the end of the turn before may still be reported).
+            assert.deepStrictEqual(
+              Arr.filter(
+                (yield* client.updates).slice(from),
+                (u) => !(u.sessionUpdate === "state_update" && u.state === "idle")
+              ),
+              []
+            )
+
+            // The session carries on, and the model's next request has nothing of the rejected prompt.
+            assert.isTrue(allText(yield* received(yield* turn(client, sessionId, "DESCRIBE_INPUT after"))))
+            assert.strictEqual(yield* turn(client, sessionId, "QUOTE_CONTEXT heard"), "NOT_IN_CONTEXT")
+            return sessionId
+          }).pipe(Effect.scoped)
+
+          // A later lacp replays the three prompts that ran, and no audio or mention of it.
+          const client = yield* serveOn(host)
+          yield* client.request("initialize", initializeHybrid)
+          const from = (yield* client.updates).length
+          const resumed = yield* client.request("session/resume", {
+            sessionId,
+            cwd: host.cwd,
+            replayFrom: { type: "start" }
+          })
+          assert.isUndefined(resumed.error)
+          const replayed = (yield* client.updates).slice(from)
+          assert.deepStrictEqual(
+            pipe(
+              replayed,
+              Arr.filter((u) => u.sessionUpdate === "user_message_chunk"),
+              Arr.map((u): string => u.content.text)
+            ),
+            ["DESCRIBE_INPUT before", "DESCRIBE_INPUT after", "QUOTE_CONTEXT heard"]
+          )
+          const wire = yield* encodeJson(replayed)
+          assert.isFalse(Str.includes(wire, "audio"))
+          assert.isFalse(Str.includes(wire, Str.slice(media, 0, 16)))
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      180_000
     )
   })
 })

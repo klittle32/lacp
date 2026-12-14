@@ -54,6 +54,14 @@ const toRpcError: (error: AgentError) => RpcError = Match.type<AgentError>().pip
     AgentUnavailable: (e) => (e.auth ? RpcError.authRequired(e.message) : RpcError.internal(e.message)),
     InvalidConfigValue: (e) => RpcError.invalidParams({ configId: e.configId, value: e.value }),
     PromptRejected: (e) => RpcError.internal(e.message),
+    // The message explains, because a client may show nothing else. It names the type and holds no content.
+    UnsupportedContent: (e) =>
+      RpcError.of(
+        ErrorCode.InvalidParams,
+        `Unsupported prompt content: ${e.contentType}. Letta Code has no ${e.contentType} input, so lacp does not `
+          + `advertise the ${e.contentType} prompt capability. Nothing was sent to the agent.`,
+        { contentType: e.contentType }
+      ),
     PromptCancelled: () => RpcError.cancelled()
   })
 )
