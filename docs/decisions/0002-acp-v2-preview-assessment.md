@@ -250,12 +250,17 @@ the limits in the installed package's source.
 - **Read in the source, not run:** the dedup record is kept per agent, conversation and id, on disk, for one hour
   and at most 4096 entries per conversation.
 
+- **R4 is fixed (#30).** A prompt held behind a turn is answered `-32800` on a v2 `session/cancel` and on
+  `session/close`, and never reaches Letta. Before the fix a held prompt was sent to Letta as its session closed.
+  A v1 `session/cancel` still lets a held prompt run. See "Flow of a prompt" in `docs/architecture.md`.
+
 ## Not determined
 
 - Whether Letta's cloud backend returns `otid` on stored rows, and what its assistant ids look like.
 - Whether Letta Code's dedup still holds after its one-hour expiry, whether `ui-msg-N` ids survive compaction,
   and which ids replayed tool calls carry.
-- What a prompt held on the turn lock does after `session/close`. The spec wants `-32800`.
+- Whether a prompt Letta queued itself (`disposition: "queued"`) still runs after a cancel. lacp sends
+  `abort_message` and nothing removes the input from Letta's queue. Needs a run against real Letta Code.
 - Who has Zed's `acp-beta` flag by server assignment, and how Zed's panel shows an accepted prompt that was
   never echoed.
 - Which T3 Code release first handled `notice`, and which user action makes Stop send `session/close`.
