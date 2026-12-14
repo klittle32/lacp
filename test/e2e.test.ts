@@ -11,6 +11,7 @@ import { assert, describe, it } from "@effect/vitest"
 import {
   Array as Arr,
   Config,
+  Context,
   Effect,
   FileSystem,
   Layer,
@@ -18,14 +19,19 @@ import {
   Path,
   pipe,
   Predicate,
+  PubSub,
   Schedule,
-  Schema
+  Schema,
+  Stream
 } from "effect"
 import { fileURLToPath } from "node:url"
-import type { LettaRuntime } from "../src/Config.ts"
-import { layerWebSocket, LettaAppServer } from "../src/letta/AppServer.ts"
+import { LacpConfig, type LettaRuntime } from "../src/Config.ts"
+import { Host } from "../src/Host.ts"
+import { layerWebSocket, LettaAppServer, type LettaConnection } from "../src/letta/AppServer.ts"
 import { LettaExecutable } from "../src/letta/Executable.ts"
-import { allowOnce, initializeHybrid, initializeV1, startWith } from "./helpers/AcpClient.ts"
+import * as History from "../src/letta/History.ts"
+import { type RuntimeScope, RuntimeStartResponse } from "../src/letta/Protocol.ts"
+import { allowOnce, initializeHybrid, initializeV1, startWith, type TestClient } from "./helpers/AcpClient.ts"
 import { type Backend, bunAvailable, createAgent, serveScriptedModel } from "./helpers/E2eProcess.ts"
 
 const mcpFixture = fileURLToPath(new URL("./fixtures/mcp-server.mjs", import.meta.url))
@@ -53,12 +59,8 @@ const tempDirectory = (prefix: string) =>
     )
   })
 
-/**
- * The server on a fresh host. The agent is one made for it and configured, or
- * made and left for lacp to find in the project's Letta settings, or none.
- */
-const startReal = (
-  lettaRuntime: LettaRuntime = "node",
+/** A fresh host: a home directory, a project, Letta's environment, and (unless told otherwise) an agent made in it. */
+const makeHost = (
   backend: Backend = { _tag: "Deterministic" },
   agent: "configured" | "discovered" | "none" | { readonly configured: string } = "configured"
 ) =>
@@ -91,26 +93,83 @@ const startReal = (
       : Predicate.isObject(agent) ?
       Option.some(agent.configured)
       : Option.none<string>()
-    const client = yield* startWith(realLetta, {
-      config: {
-        auth: "local",
-        agentId,
-        lettaPath: Option.fromUndefinedOr(letta),
-        lettaRuntime,
-        echoPrompts: true,
-        permissionMode: Option.some("standard"),
-        ...(backend._tag === "Model" ? { model: Option.some("lmstudio/mock-model") } : {})
-      },
-      host: {
-        cwd,
-        home,
-        env,
-        execPath: process.execPath,
-        platform: process.platform
-      }
-    })
-    return { client, cwd, path, agent: made }
+    return { home, cwd, env, path, backend, agent: made, agentId }
   })
+
+type E2eHost = Effect.Success<ReturnType<typeof makeHost>>
+
+/** What lacp is configured with, and the host it sees, on `host`. */
+const optionsOn = (host: E2eHost, lettaRuntime: LettaRuntime = "node") => ({
+  config: {
+    auth: "local" as const,
+    agentId: host.agentId,
+    lettaPath: Option.fromUndefinedOr(letta),
+    lettaRuntime,
+    echoPrompts: true,
+    permissionMode: Option.some("standard" as const),
+    ...(host.backend._tag === "Model" ? { model: Option.some("lmstudio/mock-model") } : {})
+  },
+  host: {
+    cwd: host.cwd,
+    home: host.home,
+    env: host.env,
+    execPath: process.execPath,
+    platform: process.platform
+  }
+})
+
+/**
+ * An lacp on `host`, with its own App Server. Closing the scope it is started
+ * in stops both, as ending the lacp process does: started again on the same
+ * host, lacp has only what it and Letta Code stored there.
+ */
+const serveOn = (host: E2eHost, lettaRuntime: LettaRuntime = "node") =>
+  startWith(realLetta, optionsOn(host, lettaRuntime))
+
+/** The server on a fresh host (see {@link makeHost} for the agent). */
+const startReal = (
+  lettaRuntime: LettaRuntime = "node",
+  backend: Backend = { _tag: "Deterministic" },
+  agent: "configured" | "discovered" | "none" | { readonly configured: string } = "configured"
+) =>
+  Effect.gen(function*() {
+    const host = yield* makeHost(backend, agent)
+    const client = yield* serveOn(host, lettaRuntime)
+    return { client, cwd: host.cwd, path: host.path, agent: host.agent }
+  })
+
+/** The messages a client was sent, in order, one entry per message: a live prompt and a replayed one read alike. */
+const messageIds = (updates: ReadonlyArray<any>) =>
+  pipe(
+    Arr.flatMap(
+      updates,
+      (u): Array<{ readonly kind: string; readonly messageId: string }> =>
+        u.sessionUpdate === "user_message" || u.sessionUpdate === "user_message_chunk"
+          ? [{ kind: "user", messageId: u.messageId }]
+          : u.sessionUpdate === "agent_thought_chunk"
+          ? [{ kind: "thought", messageId: u.messageId }]
+          : u.sessionUpdate === "agent_message_chunk"
+          ? [{ kind: "agent", messageId: u.messageId }]
+          : []
+    ),
+    Arr.dedupeAdjacentWith((a, b) => a.kind === b.kind && a.messageId === b.messageId)
+  )
+
+/** What the id tests read of a stored message. */
+const decodeRows = Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({
+  id: Schema.String,
+  message_type: Schema.String,
+  otid: Schema.optional(Schema.NullOr(Schema.String))
+})))
+
+/** `input_accepted`, with the field Letta Code sets on an id it has already taken. */
+const InputReceipt = Schema.Struct({
+  success: Schema.optional(Schema.Boolean),
+  accepted: Schema.Boolean,
+  disposition: Schema.optional(Schema.String),
+  duplicate_owner_live: Schema.optional(Schema.Boolean),
+  error: Schema.optional(Schema.NullOr(Schema.String))
+})
 
 describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
   it.live("ACP v2: prompt, approval, terminal output, list and resume with replay", () =>
@@ -286,4 +345,177 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
         Arr.some(yield* client.updates, (u) => u.sessionUpdate === "agent_message_chunk" && u.content.text === "pong")
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 180_000)
+
+  // ACP v2 wants a replayed message to carry the id it had live: a user message the `messageId` of its
+  // prompt receipt, also after the agent restarts. lacp sends that id to Letta as `client_message_id`
+  // and replays `otid ?? id`, so this holds only while Letta Code stores the one as the other.
+  it.live(
+    "ACP v2: replayed messages keep their live ids, in the same lacp and in a new one",
+    () =>
+      Effect.gen(function*() {
+        const lmStudioUrl = yield* serveScriptedModel(scriptedModel)
+        const host = yield* makeHost({ _tag: "Model", lmStudioUrl })
+        const resume = (client: TestClient, sessionId: string) =>
+          Effect.gen(function*() {
+            const from = (yield* client.updates).length
+            const resumed = yield* client.request("session/resume", {
+              sessionId,
+              cwd: host.cwd,
+              replayFrom: { type: "start" }
+            })
+            assert.isUndefined(resumed.error)
+            return messageIds((yield* client.updates).slice(from))
+          })
+
+        const first = yield* Effect.gen(function*() {
+          const client = yield* serveOn(host)
+          yield* client.request("initialize", initializeHybrid)
+          const sessionId = (yield* client.request("session/new", { cwd: host.cwd })).result.sessionId as string
+          const receipts: Array<string> = []
+          for (const text of ["THINK_ALOUD one", "THINK_ALOUD two"]) {
+            const receipt = yield* client.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] })
+            const messageId = receipt.result.messageId as string
+            receipts.push(messageId)
+            yield* client.update((u) => u.sessionUpdate === "user_message" && u.messageId === messageId)
+            const from = pipe(
+              yield* client.updates,
+              Arr.findFirstIndex((u) => u.messageId === messageId),
+              Option.getOrElse(() => 0)
+            )
+            yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "idle", from)
+          }
+          const live = messageIds(yield* client.updates)
+          // Each turn: the prompt under its receipt's id, then a thought and a message with ids of Letta's.
+          assert.deepStrictEqual(Arr.map(live, (m) => m.kind), ["user", "thought", "agent", "user", "thought", "agent"])
+          assert.deepStrictEqual(
+            pipe(live, Arr.filter((m) => m.kind === "user"), Arr.map((m) => m.messageId)),
+            receipts
+          )
+          assert.strictEqual(new Set(Arr.map(live, (m) => m.messageId)).size, live.length)
+
+          yield* client.request("session/close", { sessionId })
+          assert.deepStrictEqual(yield* resume(client, sessionId), live)
+          yield* client.request("session/close", { sessionId })
+          assert.deepStrictEqual(yield* resume(client, sessionId), live)
+          return { sessionId, live }
+        }).pipe(Effect.scoped)
+
+        // A new lacp and a new App Server on the same home: only what was stored is left.
+        yield* Effect.gen(function*() {
+          const client = yield* serveOn(host)
+          yield* client.request("initialize", initializeHybrid)
+          assert.deepStrictEqual(yield* resume(client, first.sessionId), first.live)
+        }).pipe(Effect.scoped)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    180_000
+  )
+
+  // Observed with Letta Code 0.34.98 on its local backend. Its App Server keeps a ledger of the
+  // `client_message_id`s it accepted per conversation (for an hour, by its source): the id sent again
+  // is acknowledged as a duplicate and starts nothing.
+  it.live(
+    "Letta Code stores client_message_id as otid and takes the same id once",
+    () =>
+      Effect.gen(function*() {
+        const host = yield* makeHost()
+        const agentId = yield* Effect.fromNullishOr(host.agent)
+        const options = optionsOn(host)
+        /** A connection to a new App Server on the host; its scope ends the server. */
+        const connect = Layer.build(realLetta.pipe(
+          Layer.provide(LacpConfig.layerTest(options.config)),
+          Layer.provide(Host.layerTest(options.host))
+        )).pipe(Effect.flatMap((context) => Context.get(context, LettaAppServer).connection))
+        const stored = (conn: LettaConnection, conversationId: string) =>
+          History.pages(conn, conversationId).pipe(
+            Stream.runCollect,
+            Effect.flatMap((pages) => decodeRows(Arr.reverse(pages.flat())))
+          )
+        const once = "11111111-2222-4333-8444-555555555555"
+        const other = "aaaaaaaa-2222-4333-8444-555555555555"
+
+        const start = (conn: LettaConnection, conversation: Option.Option<string>) =>
+          conn.call(
+            (request_id) => ({
+              type: "runtime_start",
+              request_id,
+              agent_id: agentId,
+              ...(Option.isSome(conversation)
+                ? { conversation_id: conversation.value }
+                : { create_conversation: { body: {} } }),
+              cwd: host.cwd,
+              client_info: { name: "lacp-e2e", title: "lacp e2e", version: "0.0.0" },
+              recover_approvals: true,
+              force_device_status: true,
+              wait_for_replay: true
+            }),
+            RuntimeStartResponse,
+            { timeout: "2 minutes" }
+          ).pipe(Effect.flatMap((started) => Effect.fromNullishOr(started.runtime)))
+        const submit = (conn: LettaConnection, runtime: RuntimeScope, text: string, client_message_id: string) =>
+          conn.call(
+            (request_id) => ({
+              type: "input",
+              request_id,
+              runtime,
+              payload: {
+                kind: "create_message",
+                messages: [{ role: "user", content: [{ type: "text", text }], client_message_id }],
+                exclude_interactive_tools: true
+              }
+            }),
+            InputReceipt,
+            { timeout: "60 seconds" }
+          )
+
+        const before = yield* Effect.gen(function*() {
+          const conn = yield* connect
+          const frames = yield* conn.subscribe
+          const runtime = yield* start(conn, Option.none())
+          const input = (text: string, id: string) => submit(conn, runtime, text, id)
+          const turnFinished = PubSub.take(frames).pipe(
+            Effect.repeat({ until: (frame) => frame.header.type === "turn_finished" }),
+            Effect.timeout("60 seconds")
+          )
+
+          const accepted = yield* input("hello", once)
+          assert.isTrue(accepted.accepted)
+          assert.isUndefined(accepted.duplicate_owner_live)
+          yield* turnFinished
+
+          // The same id again, after its turn ended: taken, marked a duplicate, and nothing runs.
+          const again = yield* input("hello", once)
+          assert.isTrue(again.accepted)
+          assert.isUndefined(again.error)
+          assert.strictEqual(again.duplicate_owner_live, false)
+
+          // A new id runs the next turn. Had the duplicate started one, its messages would be stored before these.
+          assert.isUndefined((yield* input("hello again", other)).duplicate_owner_live)
+          yield* turnFinished
+          const rows = yield* stored(conn, runtime.conversation_id)
+          assert.deepStrictEqual(Arr.map(rows, (row) => row.message_type), [
+            "user_message",
+            "assistant_message",
+            "user_message",
+            "assistant_message"
+          ])
+          assert.deepStrictEqual(
+            pipe(rows, Arr.filter((row) => row.message_type === "user_message"), Arr.map((row) => row.otid)),
+            [once, other]
+          )
+          return { conversationId: runtime.conversation_id, rows }
+        }).pipe(Effect.scoped)
+
+        // A new App Server reads the same rows, ids included, and still knows the id it took.
+        yield* Effect.gen(function*() {
+          const conn = yield* connect
+          assert.deepStrictEqual(yield* stored(conn, before.conversationId), before.rows)
+          const runtime = yield* start(conn, Option.some(before.conversationId))
+          const again = yield* submit(conn, runtime, "hello", once)
+          assert.isTrue(again.accepted)
+          assert.strictEqual(again.duplicate_owner_live, false)
+          assert.deepStrictEqual(yield* stored(conn, before.conversationId), before.rows)
+        }).pipe(Effect.scoped)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    180_000
+  )
 })

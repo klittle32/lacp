@@ -6,6 +6,7 @@
 // - The subagent ("WORKER_TASK") answers after SCRIPTED_MODEL_WORKER_MS (default 1500).
 // - The follow-up turn Letta runs with the subagent's <task-notification> reports.
 // - "FAIL_ONCE" fails the first request for it with HTTP 503 (Letta retries), then answers.
+// - "THINK_ALOUD" answers with reasoning ("Thinking it over.") and then text ("Thought about it.").
 // - Anything else (titles, reflection) gets "ok".
 import http from "node:http"
 
@@ -56,6 +57,9 @@ const reply = async (body) => {
         function: { name: tool, arguments: JSON.stringify(args) }
       }]
     }]
+  }
+  if (user.includes("THINK_ALOUD")) {
+    return [{ reasoning_content: "Thinking it over." }, { content: "Thought about it." }]
   }
   return [{ content: "ok" }]
 }
