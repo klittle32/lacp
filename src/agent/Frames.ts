@@ -362,6 +362,8 @@ export const completeTurn = Effect.fnUntraced(function*(
   session.approvals = 0
   // Nor about its questions: the client's forms are withdrawn, and Letta waits for no answer.
   yield* withdrawQuestions(session)
+  // No answer from this turn needs echo suppression after the turn ends.
+  session.ownMessages.clear()
   session.answers.clear()
   session.heldWork = Option.none()
 })
@@ -965,6 +967,7 @@ const onQueueUpdate = Effect.fnUntraced(function*(deps: Deps, session: Session, 
   // An answer Letta dropped from its queue starts no turn.
   for (const removed of frame.removed ?? []) {
     if (removed.disposition === "cancelled" && session.answers.delete(removed.client_message_id)) {
+      session.ownMessages.delete(removed.client_message_id)
       yield* releaseUnblocked(deps, session)
     }
   }

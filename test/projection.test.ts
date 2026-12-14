@@ -78,6 +78,9 @@ describe("ACP v1 projection", () => {
     assert.deepStrictEqual(kinds("a", "strict"), ["config_option_update", "current_mode_update"])
     assert.deepStrictEqual(kinds("a", "strict"), ["config_option_update"])
     assert.deepStrictEqual(kinds("b", "strict"), ["config_option_update", "current_mode_update"])
+    p.release("a")
+    assert.deepStrictEqual(kinds("a", "strict"), ["config_option_update", "current_mode_update"])
+    assert.deepStrictEqual(kinds("b", "strict"), ["config_option_update"])
     expect(ProjectV1.modeState([mode("standard")])).toEqual({
       currentModeId: "standard",
       availableModes: [{ id: "standard", name: "Standard" }, { id: "strict", name: "Strict" }]

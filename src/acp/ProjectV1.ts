@@ -66,6 +66,7 @@ interface TerminalState {
 }
 
 export interface ProjectorV1 {
+  readonly release: (sessionId: string) => void
   readonly project: (sessionId: string, event: SessionEvent) => Updates
   readonly toolCall: (sessionId: string, patch: ToolCallPatch) => V1.ToolCallUpdate
 }
@@ -205,6 +206,10 @@ export const makeProjector = (features: ClientFeatures): ProjectorV1 => {
   }
 
   return {
+    release: (sessionId) => {
+      turns.delete(sessionId)
+      modes.delete(sessionId)
+    },
     project: (sessionId, event) => {
       const updates = turnOf(sessionId).project(event)
       // Nothing refers back to a finished turn's tool calls, so its state is dropped.

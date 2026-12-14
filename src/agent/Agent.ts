@@ -1350,6 +1350,10 @@ export class Agent extends Context.Service<Agent, {
         received: number
       ) {
         const messageId = yield* PromptKeys.messageId(digest, session.id, key)
+        const completed = session.completedSubmissions.get(messageId)
+        if (completed !== undefined) {
+          return { messageId, completion: Effect.succeed(completed), cancel: Effect.void } satisfies PromptHandle
+        }
         if (Arr.contains(yield* recordedPrompts(session), messageId)) return alreadyInserted(messageId)
         return yield* insert(session, blocks, Option.some(messageId), received)
       })
@@ -1382,7 +1386,19 @@ export class Agent extends Context.Service<Agent, {
         session.submissions.set(key.value, answer)
         return yield* insertKeyed(session, blocks, key.value, received).pipe(
           Effect.onExit((exit) => {
-            if (Exit.isSuccess(exit)) return Deferred.done(answer, exit)
+            if (Exit.isSuccess(exit)) {
+              // A completed handle would keep the turn and its cancellation
+              // closure alive indefinitely. Preserve only its result.
+              return exit.value.completion.pipe(
+                Effect.tap((result) => Effect.sync(() => {
+                  session.completedSubmissions.set(exit.value.messageId, result)
+                  session.submissions.delete(key.value)
+                })),
+                Effect.interruptible,
+                Effect.forkIn(session.scope),
+                Effect.andThen(Deferred.done(answer, exit))
+              )
+            }
             // An error leaves the key unused: the next attempt is a new first one.
             session.submissions.delete(key.value)
             // A first attempt its client withdrew while it was held never ran.
@@ -1498,7 +1514,7 @@ export class Agent extends Context.Service<Agent, {
         yield* Effect.uninterruptible(Effect.suspend(() => {
           sessions.delete(sessionId)
           session.closed = true
-          return Scope.close(session.scope, Exit.void)
+          return Scope.close(session.scope, Exit.void).pipe(Effect.ensuring(client.release(sessionId)))
         }))
       })
 

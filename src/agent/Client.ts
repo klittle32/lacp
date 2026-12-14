@@ -34,6 +34,8 @@ export class AcpClient extends Context.Service<AcpClient, {
    * this client supports a feature.
    */
   readonly profile: Effect.Effect<Option.Option<ClientProfile.ClientProfile>>
+  /** Release session-local projection state on close. */
+  release(sessionId: string): Effect.Effect<void>
   emit(sessionId: string, event: SessionEvent): Effect.Effect<void>
   requestPermission(sessionId: string, request: PermissionRequest): Effect.Effect<PermissionDecision>
   /**
@@ -72,6 +74,10 @@ export class AcpClient extends Context.Service<AcpClient, {
           yield* Ref.set(selected, Option.some(projector))
         }),
         profile: Effect.map(Ref.get(selected), Option.map((s) => s.profile)),
+        release: Effect.fnUntraced(function*(sessionId) {
+          const surface = yield* Ref.get(selected)
+          if (Option.isSome(surface) && surface.value.version === 1) surface.value.projector.release(sessionId)
+        }),
         emit: Effect.fnUntraced(function*(sessionId, event) {
           const surface = yield* Ref.get(selected)
           if (Option.isNone(surface)) return
