@@ -31,7 +31,12 @@ import { Host } from "../src/Host.ts"
 import { layerWebSocket, LettaAppServer, type LettaConnection } from "../src/letta/AppServer.ts"
 import { LettaExecutable } from "../src/letta/Executable.ts"
 import * as History from "../src/letta/History.ts"
-import { type RuntimeScope, RuntimeStartResponse } from "../src/letta/Protocol.ts"
+import {
+  ConversationListResponse,
+  ConversationRetrieveResponse,
+  type RuntimeScope,
+  RuntimeStartResponse
+} from "../src/letta/Protocol.ts"
 import { allowOnce, initializeHybrid, initializeV1, startWith, type TestClient } from "./helpers/AcpClient.ts"
 import { type Backend, bunAvailable, createAgent, serveScriptedModel, setContextWindow } from "./helpers/E2eProcess.ts"
 
@@ -419,6 +424,128 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
           const client = yield* serveOn(host)
           yield* client.request("initialize", initializeHybrid)
           assert.deepStrictEqual(yield* resume(client, first.sessionId), first.live)
+        }).pipe(Effect.scoped)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    180_000
+  )
+
+  // `session/delete` forgets the session in lacp and leaves Letta alone: after it, and after lacp and
+  // the App Server restart, the session is not listed and none of its ids opens, while Letta still
+  // has the conversation and every message of it.
+  it.live(
+    "ACP v2: a deleted session is forgotten by lacp across a restart, and Letta keeps its conversation",
+    () =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const host = yield* makeHost()
+        const agentId = yield* Effect.fromNullishOr(host.agent)
+        const options = optionsOn(host)
+        const NOT_FOUND = -32002
+        const listed = (client: TestClient) =>
+          client.request("session/list", {}).pipe(
+            Effect.map((reply) => Arr.map(reply.result.sessions as Array<any>, (s) => s.sessionId as string))
+          )
+        /** A new session with one finished turn; its prompt is the stored message with the receipt's id. */
+        const prompted = (client: TestClient, text: string) =>
+          Effect.gen(function*() {
+            const sessionId = (yield* client.request("session/new", { cwd: host.cwd })).result.sessionId as string
+            const receipt = yield* client.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] })
+            const messageId = receipt.result.messageId as string
+            yield* client.update((u) => u.sessionUpdate === "user_message" && u.messageId === messageId)
+            const from = pipe(
+              yield* client.updates,
+              Arr.findFirstIndex((u) => u.messageId === messageId),
+              Option.getOrElse(() => 0)
+            )
+            yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "idle", from)
+            const record = yield* fs.readFileString(
+              host.path.join(host.home, ".letta", "lacp", "sessions", `session-${sessionId}.json`)
+            ).pipe(
+              Effect.flatMap(
+                Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ conversationId: Schema.String })))
+              )
+            )
+            return { sessionId, messageId, conversationId: record.conversationId }
+          })
+
+        const first = yield* Effect.gen(function*() {
+          const client = yield* serveOn(host)
+          const init = yield* client.request("initialize", initializeHybrid)
+          assert.deepStrictEqual(init.result.capabilities.session.delete, {})
+          const kept = yield* prompted(client, "hello")
+          const gone = yield* prompted(client, "hello again")
+          const empty = (yield* client.request("session/new", { cwd: host.cwd })).result.sessionId as string
+          const before = yield* listed(client)
+          assert.includeMembers(before, [kept.sessionId, gone.sessionId])
+
+          assert.deepStrictEqual((yield* client.request("session/delete", { sessionId: gone.sessionId })).result, {})
+          // A session that never had a prompt has no conversation: there is nothing to list or hide.
+          assert.deepStrictEqual((yield* client.request("session/delete", { sessionId: empty })).result, {})
+          assert.deepStrictEqual(
+            yield* listed(client),
+            Arr.filter(before, (id) => id !== gone.sessionId)
+          )
+          for (const sessionId of [gone.sessionId, gone.conversationId, empty]) {
+            const resumed = yield* client.request("session/resume", { sessionId, cwd: host.cwd })
+            assert.strictEqual(resumed.error?.code, NOT_FOUND, sessionId)
+          }
+          return { kept, gone, listed: yield* listed(client) }
+        }).pipe(Effect.scoped)
+
+        // A new lacp and a new App Server on the same home.
+        yield* Effect.gen(function*() {
+          const client = yield* serveOn(host)
+          yield* client.request("initialize", initializeHybrid)
+          assert.deepStrictEqual(yield* listed(client), first.listed)
+          assert.notInclude(first.listed, first.gone.sessionId)
+          assert.notInclude(first.listed, first.gone.conversationId)
+          for (const sessionId of [first.gone.sessionId, first.gone.conversationId]) {
+            const resumed = yield* client.request("session/resume", {
+              sessionId,
+              cwd: host.cwd,
+              replayFrom: { type: "start" }
+            })
+            assert.strictEqual(resumed.error?.code, NOT_FOUND, sessionId)
+          }
+          // Nothing of it was replayed, and the session next to it still opens with its history.
+          assert.deepStrictEqual(messageIds(yield* client.updates), [])
+          const resumed = yield* client.request("session/resume", {
+            sessionId: first.kept.sessionId,
+            cwd: host.cwd,
+            replayFrom: { type: "start" }
+          })
+          assert.isUndefined(resumed.error)
+          assert.include(Arr.map(messageIds(yield* client.updates), (m) => m.messageId), first.kept.messageId)
+        }).pipe(Effect.scoped)
+
+        // Letta itself, read without lacp's session layer: the conversation is there, listed for
+        // its agent, not archived, and holds the prompt and its answer.
+        yield* Effect.gen(function*() {
+          const conn = yield* Layer.build(realLetta.pipe(
+            Layer.provide(LacpConfig.layerTest(options.config)),
+            Layer.provide(Host.layerTest(options.host))
+          )).pipe(Effect.flatMap((context) => Context.get(context, LettaAppServer).connection))
+          const conversationId = first.gone.conversationId
+          const retrieved = yield* conn.call(
+            (request_id) => ({ type: "conversation_retrieve", request_id, conversation_id: conversationId }),
+            ConversationRetrieveResponse
+          )
+          assert.strictEqual(retrieved.conversation?.id, conversationId)
+          assert.notStrictEqual(retrieved.conversation?.archived, true)
+          const all = yield* conn.call(
+            (request_id) => ({ type: "conversation_list", request_id, query: { agent_id: agentId, limit: 50 } }),
+            ConversationListResponse
+          )
+          const inLetta = Arr.map(all.conversations, (c) => c.id)
+          assert.include(inLetta, conversationId)
+          assert.include(inLetta, first.kept.conversationId)
+          const rows = yield* History.pages(conn, conversationId).pipe(
+            Stream.runCollect,
+            Effect.flatMap((pages) => decodeRows(Arr.reverse(pages.flat())))
+          )
+          const prompt = Arr.filter(rows, (row) => row.message_type === "user_message")
+          assert.deepStrictEqual(Arr.map(prompt, (row) => row.otid), [first.gone.messageId])
+          assert.isTrue(Arr.some(rows, (row) => row.message_type === "assistant_message"))
         }).pipe(Effect.scoped)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     180_000

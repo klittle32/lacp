@@ -361,6 +361,37 @@ check recorded on the issue and is tested from a hand-written fixture, not a cap
   kept the one "Context compacted" marker of the live compaction: T3 showed neither a second marker for the
   replayed one nor the notice. Zed was not run.
 
+Done on 2026-12-14 for #13 (the tables above describe lacp before it). The owner decided on the issue that
+delete means forget only. The design is in `docs/architecture.md` ("Deleting a session").
+
+- **`session/delete` is served and `session.delete` advertised**, to v2 clients only. lacp closes the session as
+  `session/close` does, then forgets it. It sends Letta nothing that deletes, archives or changes a conversation:
+  the conversation, its messages and the agent's memory stay.
+- **The marker is on the conversation**: `deletedAt` in `~/.letta/lacp/sessions/session-<conversationId>.json`.
+  It hides the conversation from `session/list` and makes `session/resume`, v1 `session/load` and v1
+  `session/resume` of its `lacp-` id and of its own id fail with `-32002`, in this lacp and a later one. It never
+  expires, and continuing the conversation in another Letta client does not lift it.
+- **Scope, as the user sees it:** hidden for every lacp on this home. Still there in Letta Code, Letta's apps and
+  lacp on another machine. A user who wants it back removes the marker file.
+- **Answers:** `{}` for a deleted, an already deleted and an unknown session, with no request to Letta. `-32603`
+  when the marker cannot be written or a newer lacp wrote the record; the session is then still listed and still
+  opens. `-32602` without a string `sessionId`.
+- **Short of the spec:** a session that never had a prompt is forgotten for the life of the process only. It has
+  no conversation and is never listed, and lacp writes no file for it, because T3 Code deletes one per provider
+  check. A later lacp opens its id as an empty session, as it does any unused `lacp-` id, where the spec asks
+  for `-32002`.
+- **Client wording says more than lacp does.** T3 Code's session list (settings, "ACP sessions") confirms with
+  "Permanently delete native ACP session …?" and Zed's thread archive has a "Delete Thread" button
+  (`threads_archive_view.rs`, which also removes Zed's own thread metadata). With lacp both hide the session and
+  keep the conversation. Read in the sources (`pingdotgg/t3code` at `958e24f09`, `zed-industries/zed` at
+  `3c1398589`), not clicked.
+- **T3 Code in the smoke** (`npm run smoke:t3`, T3 Code `0.1.17-nightly.20261214.6183`): once the capability was
+  advertised T3 sent one `session/delete` on its own, for the session of its provider check, which had no
+  conversation. lacp answered `{}` and wrote nothing. T3 did not run its text generation through lacp in the
+  smoke, so no session with a conversation was deleted there; that path is covered by `test/session-delete.test.ts`
+  and, against a real Letta Code, `test/e2e.test.ts`. The prompted threads resumed afterwards and four
+  conversations existed at the end, as before. The smoke now asserts this (its step 8). Zed was not run.
+
 ## Not determined
 
 - Whether Letta's cloud backend returns `otid` on stored rows, and what its assistant ids look like.

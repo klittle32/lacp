@@ -40,8 +40,18 @@ export class PromptCancelled extends Schema.TaggedError<PromptCancelled, { reado
   { sessionId: Schema.String }
 ) {}
 
+/**
+ * `session/delete` could not record that the session is forgotten, so it is
+ * not: it is still listed and can still be opened.
+ */
+export class SessionNotDeleted extends Schema.TaggedError<SessionNotDeleted, { readonly brand: unique symbol }>()(
+  "SessionNotDeleted",
+  { sessionId: Schema.String, message: Schema.String }
+) {}
+
 export type AgentError =
   | SessionNotFound
+  | SessionNotDeleted
   | AgentUnavailable
   | AgentNotFound
   | InvalidConfigValue

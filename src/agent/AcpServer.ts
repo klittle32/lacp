@@ -48,6 +48,7 @@ const encodeV2Initialize = Schema.encodeEffect(V2.InitializeResponse)
 const toRpcError: (error: AgentError) => RpcError = Match.type<AgentError>().pipe(
   Match.tagsExhaustive({
     SessionNotFound: (e) => RpcError.resourceNotFound(`Session not found: ${e.sessionId}`, { sessionId: e.sessionId }),
+    SessionNotDeleted: (e) => RpcError.internal(e.message),
     AgentNotFound: (e) => RpcError.resourceNotFound(e.message),
     AgentUnavailable: (e) => (e.auth ? RpcError.authRequired(e.message) : RpcError.internal(e.message)),
     InvalidConfigValue: (e) => RpcError.invalidParams({ configId: e.configId, value: e.value }),
@@ -252,6 +253,11 @@ export class AcpServer extends Context.Service<AcpServer, {
                 }))
               )
             })
+          ]),
+          // Forget only: the session leaves `session/list` and no longer opens here. Its Letta
+          // conversation is not deleted, archived or changed (see `Agent.deleteSession`).
+          Features.advertised((c) => ({ ...c, session: { ...c.session, delete: {} } }), [
+            Method.handle(V2.DeleteSession, ({ sessionId }) => rpc(agent.deleteSession(sessionId)).pipe(Effect.as({})))
           ]),
           Features.baseline([
             Method.handle(V2.Login, authenticate),

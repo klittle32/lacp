@@ -216,6 +216,8 @@ export const ResumeSessionResponse = Schema.Struct({
 export const ResumeSession = request("session/resume", ResumeSessionRequest, ResumeSessionResponse)
 export const ListSessions = request("session/list", ListSessionsRequest, ListSessionsResponse)
 export const CloseSession = request("session/close", SessionIdParams, EmptyResponse)
+/** Served only when `session.delete` is advertised (`AcpServer.ts`). */
+export const DeleteSession = request("session/delete", SessionIdParams, EmptyResponse)
 
 export const SetSessionConfigOption = request(
   "session/set_config_option",

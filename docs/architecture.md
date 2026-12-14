@@ -98,8 +98,9 @@ conversations under the id they were created for. A `lacp-` id without a convers
 session again. Sessions opened on a stored conversation (`session/load`, `session/resume` with a conversation
 id) start their runtime at once.
 
-A record is one JSON file, `session-<sessionId>.json`: `{ "version": 1, "sessionId", "conversationId"?, "promptIds"? }`
-(`promptIds`: see "Idempotency keys" below), read,
+A record is one JSON file, `session-<sessionId>.json`:
+`{ "version": 1, "sessionId", "conversationId"?, "promptIds"?, "deletedAt"? }`
+(`promptIds`: see "Idempotency keys" below; `deletedAt`: see "Deleting a session"), read,
 upserted and removed through `SessionIds`, and written whole (a temporary file, then a rename). A session opened
 on a conversation id can have a record too, under that id. `conversation-<conversationId>.json` is an index
 entry, `{ sessionId, conversationId }`, from a conversation to the `lacp-` session whose record names it. It
@@ -113,7 +114,86 @@ without a `version` is that pair and reads as a record, and a new record still r
 The store never fails a session. A file that cannot be read or decoded is ignored with one warning and replaced
 by the next write. A record with a higher `version` is ignored with a warning and never overwritten. A write or
 a removal that fails is a warning: the change holds for this process, and the session will not resume under its
-id in a later one.
+id in a later one. The one exception is the marker of a deleted session (`forget`), which fails the delete
+instead of holding for this process only (see "Deleting a session").
+
+A session closed or deleted while its first prompt is creating the conversation keeps that conversation: once
+Letta has created it, lacp records it for the session and sets nothing else up, and the prompt is answered
+`-32800`. A session already closed when its turn at the setup lock comes creates none.
+
+## Deleting a session
+
+ACP v2 `session/delete` (capability `session.delete`) means **forget only**: lacp hides the session and never
+deletes, archives or changes the Letta conversation, its messages, the agent or its memory. No App Server command
+is sent for it beyond what closing the session sends. v1 has no such method and its capabilities are unchanged.
+
+The spec allows a soft delete if it is honored everywhere: the session leaves `session/list`, and every later
+request for it except `session/delete` and `session/close` fails with `-32002`. Dropping lacp's record would not
+do that, because lacp does not list from its records. `session/list` asks Letta for the agent's conversations,
+and an id reaches a conversation in three ways:
+
+| Session id                                 | Listed as                                               | Opens                                                                                     |
+| ------------------------------------------ | ------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `lacp-…`, never prompted (no conversation) | never listed                                            | a pending session, like any `lacp-` id without a record                                   |
+| `lacp-…` whose record names a conversation | under the `lacp-` id (through the conversation's index) | that conversation                                                                         |
+| a Letta conversation id                    | under its own id, when no `lacp-` record names it       | that conversation, also when a `lacp-` id exists for it, and for any agent's conversation |
+
+So the marker is on the conversation, not on the id that was deleted.
+
+- **Where.** `deletedAt` (an ISO time; only its presence counts) in the record filed under the conversation's
+  own id, `session-<conversationId>.json`. It is the whole marker: one file, written whole or not at all. The
+  `lacp-` session's own record stays, without its `promptIds`, because it is what maps the `lacp-` id to the
+  conversation. Without it that id would open as a new, empty session instead of failing.
+- **What it covers.** `SessionIds.forgotten(id)` resolves the id to its conversation (the record's
+  `conversationId`, else the id itself unless lacp issued it) and reads that conversation's record. One marker
+  therefore covers the `lacp-` id, the conversation's own id, and any other session whose record names the
+  conversation. `Agent.listSessions` drops forgotten conversations. `Agent.loadSession` fails with
+  `SessionNotFound` (`-32002`) before it asks Letta anything, which covers v1 `session/load` and `session/resume`
+  and v2 `session/resume`. Prompts and config changes need an open session, and a deleted one is closed, so they
+  fail with `-32002` as for any unknown session. A listing page can come back shorter than Letta's, or empty with
+  a `nextCursor`: the cursor is Letta's and is not affected.
+- **How long.** It never expires, and nothing lifts it: not a restart, and not the conversation being continued
+  from another Letta client. lacp cannot tell someone continuing a conversation elsewhere from Letta's own
+  background work on it, the spec says a deleted session stays out of future lists without condition, and a
+  session T3 Code deleted on its own must not come back because Letta touched it. A user who wants it back
+  removes the marker file.
+- **Who sees it.** Every lacp on the same home. Not Letta Code, Letta's apps, or lacp on another machine: the
+  conversation is all there for them. A lacp older than this one reads the marked record as a record and keeps
+  the field when it rewrites it, but does not honor it. An lacp process that already has the record cached, or
+  has the session open, keeps it until it ends.
+- **A session that never had a prompt** has no conversation, so there is nothing to list or hide. It is closed
+  and forgotten for the life of the process (`-32002` on resume), and nothing is written: T3 Code deletes one
+  such session per provider check, and a file for each would pile up without limit. In a later lacp its id opens
+  as an empty pending session, as any unused `lacp-` id does. This is the one place lacp falls short of "later
+  requests fail with `-32002`"; nothing of the deleted session can come back through it, because it had nothing.
+- **Order** (`Agent.deleteSession`, under the session id's lock). First the session is closed exactly as
+  `session/close` closes it: its turn is cancelled (`abort_message`) and reported `idle` with `cancelled`, held
+  prompts are answered `-32800`, and its scope ends, which withdraws open permission requests, answers Letta for
+  MCP calls in flight and stops its runtime and MCP servers. Then, if a first prompt was creating the
+  conversation at that moment, the delete waits for it (the setup lock), so the new conversation is forgotten
+  too. Then the marker is written, and last any other open session on the same conversation is closed. The
+  client therefore sees the turn's `idle` and the `-32800`s before the delete's `{}`.
+- **All or nothing.** A cancelled delete (`$/cancel_request`) can only stop while the close waits for the turn,
+  which leaves the session open and not forgotten. From the closed session on, the delete is uninterruptible.
+  Unlike the rest of the store, `SessionIds.forget` fails when the marker cannot be saved (an unwritable
+  directory, or a record a newer lacp wrote, which is never overwritten), and it marks nothing in memory first.
+  The delete is then answered `-32603`: the session's work was stopped, and it is still listed and still opens.
+  A session is never hidden in one process only to return in the next.
+- **Answers.** `{}` for a deleted session, for one deleted before, and for an id lacp never saw; none of these
+  asks Letta whether the conversation exists, so a delete works with Letta down, and another agent's
+  conversation is forgotten like any other id. An id that is not a possible file name (`../x`, an empty string)
+  is no session id: `{}`, nothing written. A request without a string `sessionId` is `-32602`. lacp has no child
+  sessions, so the rule that one cannot be deleted does not arise.
+- **Idempotency keys.** `promptIds` are dropped from the records with the delete. A key only ever answers a
+  retry of a prompt in its own session, and no prompt can be sent to a deleted session again, so nothing is left
+  that a key could answer. If the marker is removed by hand, the keys are gone: a retry of an old key is then a
+  new prompt, unless Letta Code's own hour-long record still has it.
+- **`session/close` deletes nothing**: it writes no file and the session lists and resumes as before.
+
+What a client calls this is not lacp's to choose. T3 Code's session list asks "Permanently delete native ACP
+session?", and Zed's archive has a "Delete Thread" button; with lacp both hide the session and keep the
+conversation. T3 Code also deletes on its own: the session of every provider check (never prompted, so nothing
+is written) and the hidden session of every text-generation call.
 
 ## History replay
 

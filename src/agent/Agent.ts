@@ -241,6 +241,15 @@ export class Agent extends Context.Service<Agent, {
   ): Effect.Effect<ReadonlyArray<ConfigOption>, AgentError>
   closeSession(sessionId: string): Effect.Effect<void>
   /**
+   * Forgets a session (`session/delete`): closes it as `closeSession` does,
+   * then records that it is forgotten, so it is not listed and its ids do not
+   * open again, in this process or a later one. The Letta conversation is not
+   * touched. A session that is unknown or already forgotten succeeds. Fails
+   * only when the session could not be recorded as forgotten, and then it is
+   * not: closed, but still listed and still there to open.
+   */
+  deleteSession(sessionId: string): Effect.Effect<void, AgentError>
+  /**
    * The foreground state of a session, for v2 `session/resume` snapshots. It
    * waits its turn at the session's gate to the client, so it is the state
    * the client has been told: events held for a replay are out first.
@@ -573,6 +582,9 @@ export class Agent extends Context.Service<Agent, {
 
       /** Creates a pending session's conversation and applies the model, effort and mode chosen meanwhile. */
       const createConversation = Effect.fnUntraced(function*(session: Session) {
+        // Under the setup lock: a session closed by now gets no conversation, and `deleteSession`,
+        // which waits for this lock, knows of every conversation the session was given.
+        if (session.closed) return yield* new PromptCancelled({ sessionId: session.id })
         const before = configOptions(session.settings)
         const conn = yield* connection
         const agentId = session.agentId
@@ -585,6 +597,12 @@ export class Agent extends Context.Service<Agent, {
         })
         const conversationId = started.runtime.conversation_id
         const attachment = yield* attach(session, started, conn)
+        if (session.closed) {
+          // Closed while Letta created the conversation. It exists, so the session keeps it
+          // (a delete then forgets it), and nothing more is set up for a session that is gone.
+          yield* sessionIds.record(session.id, conversationId)
+          return yield* new PromptCancelled({ sessionId: session.id })
+        }
         yield* settings.realize(
           session.settings,
           targetOf(attachment),
@@ -695,6 +713,10 @@ export class Agent extends Context.Service<Agent, {
         readonly replay: boolean
         readonly mcpServers: ReadonlyArray<McpServerConfig>
       }) {
+        // A deleted session is unknown from then on, under every id its conversation has.
+        if (yield* sessionIds.forgotten(input.sessionId)) {
+          return yield* new SessionNotFound({ sessionId: input.sessionId })
+        }
         const open = sessions.get(input.sessionId)
         // A session reopened from another directory or with other MCP servers gets a new runtime.
         const existing = open !== undefined && open.cwd === input.cwd && Equal.equals(open.mcpServers, input.mcpServers)
@@ -767,8 +789,13 @@ export class Agent extends Context.Service<Agent, {
           Effect.map((r) => r.cwd_map ?? {}),
           Effect.orElseSucceed((): Record<string, string> => ({}))
         )
-        const summaries = yield* Effect.forEach(
+        // A conversation `session/delete` forgot is still in Letta, and is not listed here.
+        const kept = yield* Effect.filter(
           Arr.filter(response.conversations, (c) => c.archived !== true),
+          (c) => Effect.map(sessionIds.forgotten(c.id), (forgotten) => !forgotten)
+        )
+        const summaries = yield* Effect.forEach(
+          kept,
           (c) =>
             // A conversation created for a session lacp opened first is listed under that session's id.
             sessionIds.sessionOf(c.id).pipe(Effect.map((sessionId) => {
@@ -1144,6 +1171,51 @@ export class Agent extends Context.Service<Agent, {
         yield* withSessionLock(sessionId)(closeOpenSession(sessionId))
       })
 
+      /**
+       * Closes the session, then forgets it; the caller holds its lock.
+       * Returns the conversation forgotten with it.
+       *
+       * The order is the spec's: the session's work is cancelled and its
+       * resources freed before it is deleted. An interrupt while the close
+       * waits for the turn leaves the session open and not forgotten. Once
+       * the session is closed, the rest is one uninterruptible step, and it
+       * ends in a single file written whole (`SessionIds.forget`): the session
+       * is forgotten, or it is still listed and can be opened.
+       */
+      const forgetSession = Effect.fnUntraced(function*(sessionId: string) {
+        const session = sessions.get(sessionId)
+        yield* closeOpenSession(sessionId)
+        return yield* Effect.uninterruptible(Effect.gen(function*() {
+          // A first prompt may be creating the conversation right now: it is this session's too.
+          if (session !== undefined) yield* Semaphore.withPermits(session.setupLock, 1)(Effect.void)
+          const conversationId = session === undefined
+            ? Option.none<string>()
+            : Option.map(session.attachment, (attachment) => attachment.runtime.conversation_id)
+          return yield* sessionIds.forget(sessionId, conversationId)
+        }))
+      })
+
+      const deleteSession = Effect.fn("Agent.deleteSession")(function*(sessionId: string) {
+        const conversationId = yield* withSessionLock(sessionId)(forgetSession(sessionId))
+        if (Option.isNone(conversationId)) {
+          yield* Effect.logInfo(`Forgot session ${sessionId}, which had no Letta conversation`)
+          return
+        }
+        yield* Effect.logInfo(
+          `Forgot session ${sessionId}: Letta conversation ${conversationId.value} is hidden from this lacp ` +
+            "and was not changed in Letta"
+        )
+        // The same conversation open under another of its ids is the deleted session too.
+        const others = Arr.filter(
+          Arr.fromIterable(sessions.values()),
+          (session) =>
+            session.id !== sessionId &&
+            (session.id === conversationId.value ||
+              Option.exists(session.attachment, (a) => a.runtime.conversation_id === conversationId.value))
+        )
+        yield* Effect.uninterruptible(Effect.forEach(others, (session) => closeSession(session.id), { discard: true }))
+      })
+
       return Agent.of({
         warmup: appServer.warmup,
         newSession,
@@ -1153,6 +1225,7 @@ export class Agent extends Context.Service<Agent, {
         cancel,
         setConfigOption,
         closeSession,
+        deleteSession,
         foreground: (sessionId) => whenLive(sessionId)(Effect.sync(() => sessions.get(sessionId)?.foreground ?? "idle"))
       })
     })

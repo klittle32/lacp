@@ -17,7 +17,7 @@ as they are in your terminal.
 - **Editor-native experience.** Streaming answers and reasoning, tool calls with diffs and file locations, shell
   commands as terminals, permission prompts (including Letta's "always allow" rules), plans, slash commands
   (including mod commands), model, effort and mode switching, session list / load / resume with history replay,
-  usage.
+  usage. Deleting a session in the editor hides it there and never deletes the Letta conversation.
 
 ## Requirements
 
@@ -169,6 +169,20 @@ ACP client ──stdio, JSON-RPC (ACP v1 or v2)──▶ lacp ──WebSocket─
   session has an id of `lacp`'s own (`lacp-<uuid>`), which it keeps once its conversation exists: `lacp` records
   the pair in `~/.letta/lacp/sessions`, so the session lists and resumes under that id. A session opened on an
   existing conversation (`session/load`, `session/resume`) uses the conversation id.
+- **Deleting a session only makes `lacp` forget it.** When an ACP v2 client deletes a session
+  (`session/delete`), `lacp` stops whatever the session was doing, then hides it: it is gone from the client's
+  session list and can no longer be opened through `lacp` on this machine, also after a restart.
+  **Nothing is deleted in Letta.** The conversation and all its messages stay on your agent, the agent's memory
+  keeps what it learned from them, and the conversation still shows in Letta Code, in Letta's own apps, and in
+  `lacp` on another machine. To remove a conversation for real, delete it in Letta. This is deliberate: T3 Code
+  deletes sessions on its own (the ones it opens to check its providers), and that must never cost you a
+  conversation.
+  - A hidden conversation stays hidden, even if you continue it from another Letta client. To get it back in
+    your editor, delete its marker, `~/.letta/lacp/sessions/session-<conversation id>.json` (the file with a
+    `deletedAt` line), and restart the editor's agent.
+  - The marker lives in your home directory, so it applies to every editor that runs `lacp` as you on this
+    machine.
+  - ACP v1 has no `session/delete`, so v1 clients (Zed's stable channel) offer no delete for `lacp`.
 - Tool calls run inside Letta Code, with its permission rules. When Letta needs approval, `lacp` asks the editor
   (`session/request_permission`) and forwards the answer, including "always allow" suggestions.
 - Sessions offer three settings, in this order: **Model**, **Effort** and **Mode**.
@@ -226,7 +240,10 @@ More detail: [docs/architecture.md](docs/architecture.md). Why both ACP versions
 - Client MCP servers using the deprecated SSE transport are skipped (stdio and Streamable HTTP are supported).
   A bridged tool call may take at most 5 minutes, Letta's limit for external tools.
 - Client file-system and terminal capabilities are not used: tools run in Letta Code on your machine.
-- Session forking and deletion are not offered.
+- Session forking is not offered.
+- Deleting a session hides it in `lacp` and leaves the Letta conversation in place (see "How it works"). A
+  client's own wording may promise more: T3 Code's session list asks "Permanently delete native ACP session?",
+  and Zed's button says "Delete Thread". Neither removes anything from Letta.
 
 ## Development
 
@@ -266,8 +283,9 @@ and drives T3's web UI in your Chrome. It checks that a background subagent's re
 its own, that Stop ends a turn waiting for one, that a stopped thread resumes with its history replayed (each
 prompt shown once, no unsupported row), that Letta's retries show as readable rows, that a compaction shows in the
 turn it happened in (no unsupported row, no run of T3's own), that the compacted thread resumes with its stored
-compaction replayed (no run of T3's own, no unsupported row, each prompt shown once), and that only the
-threads it prompted (not T3's provider checks) created Letta conversations. Screenshots, `lacp.log` and T3's
+compaction replayed (no run of T3's own, no unsupported row, each prompt shown once), that only the
+threads it prompted (not T3's provider checks) created Letta conversations, and that the `session/delete` calls
+T3 makes on its own succeed and forget no conversation. Screenshots, `lacp.log` and T3's
 output go to the directory it prints (macOS and Linux):
 
 ```sh

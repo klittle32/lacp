@@ -85,6 +85,12 @@ export interface TestClient {
   readonly profile: Effect.Effect<Option.Option<ClientProfile>>
 }
 
+/** What a policy returns to leave the agent's request unanswered. */
+export const UNANSWERED = Symbol.for("lacp/test/unanswered")
+
+/** Leaves every permission request open. */
+export const unanswered: PermissionPolicy = () => UNANSWERED
+
 export const allowOnce: PermissionPolicy = (params) => ({
   outcome: { outcome: "selected", optionId: params.options.find((o: any) => o.kind === "allow_once").optionId }
 })
@@ -152,7 +158,7 @@ export const startWith = <E>(
           } else if (message.method !== undefined && message.id !== undefined) {
             yield* Ref.update(agentRequests, (all) => [...all, message])
             const answer = (yield* Ref.get(policy))(message.params)
-            yield* write({ jsonrpc: "2.0", id: message.id, result: answer })
+            if (answer !== UNANSWERED) yield* write({ jsonrpc: "2.0", id: message.id, result: answer })
           } else if (message.id !== undefined && typeof message.id === "number") {
             const waiter = pending.get(message.id)
             if (waiter !== undefined) yield* Deferred.succeed(waiter, message)

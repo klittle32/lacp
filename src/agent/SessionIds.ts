@@ -24,10 +24,20 @@
  * does not strip what a newer one stored. Raise {@link VERSION} only for a
  * change an older lacp must not read: it then ignores the record, with a
  * warning, and never overwrites it.
+ *
+ * A deleted session (`session/delete`) is forgotten here and nowhere else:
+ * its Letta conversation is never touched. What is forgotten is the
+ * conversation, by a `deletedAt` in the record under the conversation's own
+ * id (`session-<conversationId>.json`), so every id the conversation has is
+ * covered: its `lacp-` id, its own id, and any other session whose record
+ * names it. That one file is the whole marker, written whole or not at all.
+ * It never expires. A session that never had a conversation has nothing to
+ * hide in a later process, so it is forgotten for this process only.
  */
-import { Context, Effect, FileSystem, Layer, Option, Path, Schema, Semaphore, String as Str } from "effect"
+import { Context, DateTime, Effect, FileSystem, Layer, Option, Path, Schema, Semaphore, String as Str } from "effect"
 import { SecureRandom } from "effect/crypto/SecureRandom"
 import { Host } from "../Host.ts"
+import { SessionNotDeleted } from "./Errors.ts"
 
 const PREFIX = "lacp-"
 
@@ -43,14 +53,20 @@ const Fields = Schema.Struct({
    * inserted, oldest first (see PromptKeys.ts). A retry of one is answered
    * with its id and not sent to Letta again.
    */
-  promptIds: Schema.optionalKey(Schema.Array(Schema.String))
+  promptIds: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * When `session/delete` forgot the conversation this record is filed under
+   * (an ISO time). Only its presence counts: the conversation is then not
+   * listed, and no session id of it opens.
+   */
+  deletedAt: Schema.optionalKey(Schema.String)
 })
 
 /** What lacp remembers about one session. */
 export type SessionRecord = typeof Fields.Type
 
-/** The part of a record an upsert may set. */
-export type SessionRecordFields = Omit<SessionRecord, "sessionId">
+/** The part of a record an upsert may set. Only {@link SessionIds.forget} sets `deletedAt`. */
+export type SessionRecordFields = Omit<SessionRecord, "sessionId" | "deletedAt">
 
 /** A record as stored: its version (absent in a pair written by lacp 0.2.4 or before), and any fields of a newer lacp. */
 const Stored = Schema.StructWithRest(
@@ -61,6 +77,9 @@ type Stored = typeof Stored.Type
 const StoredJson = Schema.fromJsonString(Stored)
 const decodeStored = Schema.decodeUnknownEffect(StoredJson)
 const encodeStored = Schema.encodeEffect(StoredJson)
+
+/** A record without its keyed prompts. */
+const withoutPrompts = ({ promptIds: _promptIds, ...rest }: Stored): Stored => rest
 
 /** An index entry: the session whose record names a conversation. */
 const IndexJson = Schema.fromJsonString(Schema.Struct({ sessionId: Schema.String, conversationId: Schema.String }))
@@ -91,6 +110,22 @@ export class SessionIds extends Context.Service<SessionIds, {
   readonly upsert: (sessionId: string, fields?: SessionRecordFields) => Effect.Effect<SessionRecord>
   /** Forgets a session's record, and its conversation's index entry. A file that cannot be removed is only a warning. */
   readonly remove: (sessionId: string) => Effect.Effect<void>
+  /**
+   * Forgets a session for good (`session/delete`) and returns the
+   * conversation that was forgotten with it, if it had one. `conversationId`
+   * is the conversation of the session while it was open, for a session whose
+   * record could not be written.
+   *
+   * Unlike the rest of the store this fails when the marker cannot be saved,
+   * and then nothing is forgotten: a session is never forgotten for this
+   * process only to come back in the next. Forgetting twice changes nothing.
+   */
+  readonly forget: (
+    sessionId: string,
+    conversationId?: Option.Option<string>
+  ) => Effect.Effect<Option.Option<string>, SessionNotDeleted>
+  /** Whether the session, or the conversation behind it, was forgotten by {@link forget}. */
+  readonly forgotten: (sessionId: string) => Effect.Effect<boolean>
 }>()("lacp/agent/SessionIds") {
   static readonly layer = Layer.effect(
     SessionIds,
@@ -110,6 +145,8 @@ export class SessionIds extends Context.Service<SessionIds, {
       const newer = new Set<string>()
       /** Files already warned about, so a bad one is reported once and not at each `session/list`. */
       const warned = new Set<string>()
+      /** Forgotten sessions that have no file to say so: those without a conversation, for this process. */
+      const dropped = new Set<string>()
       /** Changes to a record run one at a time: each reads the record it then writes. */
       const changes = yield* Semaphore.make(1)
 
@@ -184,31 +221,38 @@ export class SessionIds extends Context.Service<SessionIds, {
         return stored
       })
 
-      const save = Effect.fnUntraced(function*(record: Stored) {
+      /** Writes a record's files. False if the record is a newer lacp's, which is left alone. */
+      const write = Effect.fnUntraced(function*(record: Stored) {
         const { conversationId, sessionId } = record
-        if (!safe(sessionId)) return
-        if (newer.has(sessionId)) {
-          yield* Effect.logWarning(
-            `Not saving the record of session ${sessionId}: a newer lacp wrote the one on disk ` +
-              `(what changed holds until this process ends)`
-          )
-          return
-        }
+        if (!safe(sessionId)) return true
+        if (newer.has(sessionId)) return false
         yield* fs.makeDirectory(directory, { recursive: true })
         yield* writeAtomically(fileOf("session", sessionId), yield* encodeStored(record))
         // A session opened on its conversation's own id needs no index entry.
-        if (conversationId === undefined || conversationId === sessionId || !safe(conversationId)) return
+        if (conversationId === undefined || conversationId === sessionId || !safe(conversationId)) return true
         yield* writeAtomically(
           fileOf("conversation", conversationId),
           yield* encodeIndex({ sessionId, conversationId })
         )
-      }, (effect, record) =>
-        Effect.catch(effect, (error) =>
-          Effect.logWarning(
-            `Could not save the record of session ${record.sessionId}` +
-              (record.conversationId === undefined ? "" : `, Letta conversation ${record.conversationId},`) +
-              ` (it will not resume under its id): ${error.message}`
-          )))
+        return true
+      })
+
+      const save = (record: Stored) =>
+        write(record).pipe(
+          Effect.flatMap((written) =>
+            written ? Effect.void : Effect.logWarning(
+              `Not saving the record of session ${record.sessionId}: a newer lacp wrote the one on disk ` +
+                `(what changed holds until this process ends)`
+            )
+          ),
+          Effect.catch((error) =>
+            Effect.logWarning(
+              `Could not save the record of session ${record.sessionId}` +
+                (record.conversationId === undefined ? "" : `, Letta conversation ${record.conversationId},`) +
+                ` (it will not resume under its id): ${error.message}`
+            )
+          )
+        )
 
       /** Drops the index entry of a conversation, if it is this session's. */
       const unindex = Effect.fnUntraced(function*(sessionId: string, conversationId: string) {
@@ -260,15 +304,84 @@ export class SessionIds extends Context.Service<SessionIds, {
         return Option.contains(conversation, conversationId) ? sessionId : Option.none<string>()
       })
 
+      const isProvisional = (sessionId: string) => Str.startsWith(sessionId, PREFIX)
+
+      /** The conversation a session id stands for: the one its record names, else itself unless lacp issued it. */
+      const conversationBehind = (sessionId: string) =>
+        conversationOf(sessionId).pipe(
+          Effect.map(Option.orElse(() => isProvisional(sessionId) ? Option.none<string>() : Option.some(sessionId)))
+        )
+
+      const marked = (conversationId: string) =>
+        dropped.has(conversationId)
+          ? Effect.succeed(true)
+          : load(conversationId).pipe(Effect.map(Option.exists((record) => record.deletedAt !== undefined)))
+
+      const forgotten = Effect.fnUntraced(function*(sessionId: string) {
+        if (dropped.has(sessionId)) return true
+        const conversationId = yield* conversationBehind(sessionId)
+        return Option.isSome(conversationId) && (yield* marked(conversationId.value))
+      })
+
+      const forget = Effect.fn("SessionIds.forget")(function*(
+        sessionId: string,
+        known: Option.Option<string> = Option.none()
+      ) {
+        const refuse = (reason: string) =>
+          new SessionNotDeleted({ sessionId, message: `Could not delete session ${sessionId}: ${reason}` })
+        const newerRecord = (id: string) =>
+          refuse(`a newer lacp wrote the record of ${id}, and this lacp does not change it`)
+        const own = yield* load(sessionId)
+        // Without its record, this lacp cannot tell which conversation the session has.
+        if (newer.has(sessionId)) return yield* newerRecord(sessionId)
+        const conversationId = Option.isSome(known) ? known : yield* conversationBehind(sessionId)
+        if (Option.isNone(conversationId)) {
+          // Never prompted: there is no conversation to hide, and nothing a later process could show.
+          dropped.add(sessionId)
+          records.set(sessionId, Option.none())
+          if (Option.isSome(own) && safe(sessionId)) yield* removeFile(fileOf("session", sessionId))
+          return conversationId
+        }
+        const id = conversationId.value
+        // Not an id Letta or lacp issues: there is no such conversation, and no file can be named after it.
+        if (!safe(id)) {
+          dropped.add(id)
+          return conversationId
+        }
+        const before = Option.getOrUndefined(yield* load(id))
+        if (newer.has(id)) return yield* newerRecord(id)
+        if (before?.deletedAt !== undefined) return conversationId
+        const deletedAt = DateTime.formatIso(yield* DateTime.now)
+        // The keyed prompts go with the session: nothing can be sent to it again (see `promptIds`).
+        const record: Stored = {
+          ...(before === undefined ? {} : withoutPrompts(before)),
+          version: VERSION,
+          sessionId: id,
+          deletedAt
+        }
+        // Saved first, remembered second: a marker that is not on disk is not a marker at all.
+        yield* write(record).pipe(Effect.mapError((error) => refuse(error.message)))
+        remember(record)
+        // Best effort from here: the session is forgotten already.
+        if (id !== sessionId && Option.isSome(own) && own.value.promptIds !== undefined) {
+          const kept = withoutPrompts(own.value)
+          remember(kept)
+          yield* save(kept)
+        }
+        return conversationId
+      }, Semaphore.withPermits(changes, 1))
+
       return SessionIds.of({
         make: crypto.uuidV4().pipe(Effect.map((uuid) => `${PREFIX}${uuid}`)),
-        isProvisional: (sessionId) => Str.startsWith(sessionId, PREFIX),
+        isProvisional,
         conversationOf,
         sessionOf,
         record: (sessionId, conversationId) => Effect.asVoid(upsert(sessionId, { conversationId })),
         read: load,
         upsert,
-        remove
+        remove,
+        forget,
+        forgotten
       })
     })
   )

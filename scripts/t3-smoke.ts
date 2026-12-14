@@ -22,6 +22,10 @@
  *    show no "Unsupported ACP update" row and show each prompt once.
  * 7. Only the threads the smoke test prompted may have Letta conversations: the
  *    sessions T3 opens to check its providers must leave nothing in Letta.
+ * 8. lacp advertises `session.delete`, so T3 deletes the sessions of its provider
+ *    checks on its own: each delete must succeed, none may be of a prompted
+ *    thread (those resumed in steps 3 and 6, after the first delete), and lacp
+ *    must have forgotten no conversation.
  *
  * Letta Code runs on its local backend against the scripted model in
  * test/fixtures/scripted-model.mjs, so no Letta account or model provider is
@@ -719,6 +723,72 @@ const conversationCheck = Effect.fnUntraced(function*(logFile: string, prompted:
   return `T3 opened ${opened} sessions; only the ${prompted} prompted threads created Letta conversations`
 })
 
+/**
+ * lacp advertises `session.delete`, so T3 deletes sessions on its own: the one
+ * each provider check opened, and any hidden session of a text generation it
+ * runs through lacp. Every such delete must succeed, none may be of a thread
+ * the smoke test prompted (those resumed in the steps before, after the first
+ * delete), and none may have forgotten a conversation: only sessions that never
+ * had one were deleted, so lacp wrote no marker.
+ */
+const deleteCheck = Effect.fnUntraced(function*(logFile: string, lettaHome: string) {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const step = "T3's own session/delete calls"
+  const lines: ReadonlyArray<string> = Str.split(
+    yield* fs.readFileString(logFile).pipe(Effect.mapError(fail("read lacp.log"))),
+    "\n"
+  )
+  const requested = Arr.flatMap(lines, (line) =>
+    Str.includes(line, String.raw`\"method\":\"session/delete\"`)
+      ? Option.toArray(Option.fromNullishOr(captured(line, /\\"sessionId\\":\\"([^"\\]+)\\"/)))
+      : [])
+  if (requested.length === 0) {
+    return yield* new SmokeFailed({ step, message: "T3 sent no session/delete, although lacp advertises it" })
+  }
+  // lacp's own log messages, from src/agent/Agent.ts: one per delete that succeeded.
+  const forgot = (sessionId: string) =>
+    Arr.some(lines, (line) => Str.includes(line, `message="Forgot session ${sessionId}`))
+  const failed = Arr.filter(requested, (sessionId) => !forgot(sessionId))
+  if (failed.length > 0 || Arr.some(lines, (line) => Str.includes(line, "Could not delete session"))) {
+    return yield* new SmokeFailed({ step, message: `these deletes did not succeed: ${Arr.join(failed, ", ")}` })
+  }
+  const withConversation = Arr.filter(
+    requested,
+    (sessionId) =>
+      Arr.some(lines, (line) => Str.includes(line, `message="Session ${sessionId} now has Letta conversation `))
+  )
+  if (withConversation.length > 0) {
+    return yield* new SmokeFailed({
+      step: "T3 deletes no prompted thread on its own",
+      message: `T3 deleted sessions that have a conversation: ${Arr.join(withConversation, ", ")}`
+    })
+  }
+  const directory = path.join(lettaHome, ".letta", "lacp", "sessions")
+  const records = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed((): Array<string> => []))
+  const marked = yield* Effect.filter(records, (name) =>
+    fs.readFileString(path.join(directory, name)).pipe(
+      Effect.map(Str.includes("\"deletedAt\"")),
+      Effect.orElseSucceed(() => false)
+    ))
+  if (marked.length > 0) {
+    return yield* new SmokeFailed({
+      step: "no conversation was forgotten",
+      message: `lacp marked these records as deleted: ${Arr.join(marked, ", ")}`
+    })
+  }
+  const resumesAfter = pipe(
+    Arr.findFirstIndex(lines, (line) => Str.includes(line, String.raw`\"method\":\"session/delete\"`)),
+    Option.map((first) =>
+      Arr.filter(lines.slice(first), (line) => Str.includes(line, String.raw`\"method\":\"session/resume\"`)).length
+    ),
+    Option.getOrElse(() => 0)
+  )
+  return `T3 sent ${requested.length} session/delete on its own, each for a session without a conversation and each `
+    + `answered with success; lacp forgot no conversation (no record has deletedAt), and ${resumesAfter} `
+    + "session/resume of the prompted threads came after the first delete"
+})
+
 // --- main ------------------------------------------------------------------------
 
 const smoke = Effect.gen(function*() {
@@ -826,7 +896,8 @@ const smoke = Effect.gen(function*() {
       retried,
       compacted.result,
       resumedCompacted,
-      yield* conversationCheck(logFile, 4)
+      yield* conversationCheck(logFile, 4),
+      yield* deleteCheck(logFile, lettaHome)
     ]
   }).pipe(Effect.tapError(() => screenshot(page, path.join(out, "failure.png")).pipe(Effect.ignore)))
   for (const result of results) yield* Console.log(`✓ ${result}`)
