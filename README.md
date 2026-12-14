@@ -375,6 +375,12 @@ More detail: [docs/architecture.md](docs/architecture.md). Why both ACP versions
   (possible on Letta Cloud, not run) is replayed as a line of text that says an image was attached. `lacp` has
   no size limit of its own for a replay, because Letta Code 0.34.98 has one: its App Server sends no frame over
   4 MiB and drops a larger answer without an error.
+- A prompt Letta Code ran again by itself is replayed once. When `lacp` is killed during a turn, Letta Code
+  0.34.98 runs the interrupted prompt again when the session is reopened, and stores it a second time. A replay
+  shows the prompt once, then what both runs left: a tool the first run already ran is shown, and shown again if
+  the second run ran it again. `lacp` cannot stop that second run. On ACP v1 a client that sends the prompt
+  again runs it a third time, because v1 has no idempotency key. A session resumed without a replay is still
+  sent Letta's echo of the prompt under the prompt's id. Letta Cloud was not run.
 - A message Letta Code cannot return is missing from a replay. That is a message whose stored row is over 4 MiB
   alone, in practice a prompt with an image of more than about 4 MiB of base64. The rest of the history is
   replayed around it, `session/load` and `session/resume` succeed, and the client is told: ACP v2 clients get a

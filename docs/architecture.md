@@ -417,6 +417,22 @@ session, with its top-level key names and no value: `Dropped a Letta history row
 "…" (keys: …)`. It is the same log as for a live frame (`noteUnrecognized` in `Frames.ts`). A known row that
 replays as nothing (an empty answer, a stored `event_message`) is not logged.
 
+A prompt is replayed once per `otid`. When Letta Code's server is killed during a turn, Letta Code (0.34.98, local
+backend, run) runs the prompt again at the next `runtime_start` and stores it again: a second user row with an id of
+its own and the first row's `otid`. The translator of a replay drops a user row whose `otid` an earlier user row of
+that replay had (`Translator.history`), so the prompt stays where it was first stored. What the first run left (text,
+a tool call and its result) follows it, then what the second run left, in stored order: a tool the first run ran is
+shown, and the same tool run again by the second run is shown after it. Two prompts with the same text have two
+`otid`s and are both replayed. A user row without an `otid` is always replayed. The rule holds for the whole replay,
+across pages. When the first row is older than the replay reaches, or Letta cannot return it, the second row is the
+one shown.
+
+Letta also echoes the prompt it runs again, as a `user_message` delta with the prompt's `otid` and outside any turn
+of the client. The replay keeps the ids of the prompts it sent (`Session.replayedPrompts`), and `Frames.onDelta`
+does not send such an echo after them. The turn itself is reported as before: `running`, its output, `idle` on v2,
+and its output outside any prompt on v1. A session opened without a replay knows no replayed prompt, so the echo of a
+re-run is still sent there, under the prompt's id.
+
 Whole-message upserts instead of an emptying update plus chunks were considered and not used. A history row is
 not a whole message: one message id can span several rows with tool calls between them, so an upsert per row
 would erase the rows before it, and one upsert per id means regrouping the whole history before sending any of

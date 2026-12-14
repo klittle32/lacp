@@ -79,6 +79,14 @@ export interface Translator {
    * summary row is the compaction it records, completed (see
    * {@link replayedCompactionId}). A row that gives nothing may be one lacp
    * does not know: {@link unrecognizedRow} tells.
+   *
+   * A prompt is translated once. Letta Code runs a prompt again by itself
+   * when its server was killed during the turn, and stores it again then: a
+   * second user row, with an id of its own and the first row's `otid`. That
+   * row gives nothing, so the prompt stays where it was first stored and what
+   * both runs left follows it in stored order. Two prompts a user sent have
+   * two `otid`s, whatever their text. A user row without an `otid` is always
+   * translated.
    */
   readonly history: (message: unknown) => ReadonlyArray<SessionEvent>
   /** Builds the ACP permission request for a Letta `can_use_tool` control request. */
@@ -366,6 +374,8 @@ export const make = (context: TranslatorContext): Translator => {
   const tools = new Map<string, ToolState>()
   const seen = new Set<string>()
   const tasks: Array<Task> = []
+  /** The `otid`s of the user rows `history` translated (see {@link Translator.history}). */
+  const prompts = new Set<string>()
 
   const tool = (id: string, name?: string): ToolState => {
     let state = tools.get(id)
@@ -691,7 +701,14 @@ export const make = (context: TranslatorContext): Translator => {
         onNone: () =>
           Arr.flatMap(
             translate(message),
-            (item) => (item._tag === "Event" ? [item.event] : item._tag === "UserEcho" ? item.events : [])
+            (item) => {
+              if (item._tag === "Event") return [item.event]
+              if (item._tag !== "UserEcho") return []
+              if (Option.isNone(item.otid)) return item.events
+              if (prompts.has(item.otid.value)) return []
+              prompts.add(item.otid.value)
+              return item.events
+            }
           ),
         // The compaction the row records. Without an id it has none that would last: see `unrecognizedRow`.
         onSome: (row): ReadonlyArray<SessionEvent> =>

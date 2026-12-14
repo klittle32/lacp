@@ -204,10 +204,21 @@ withLayer(NodeServices.layer, { excludeTestServices: true })(
           const host = yield* makeHost
           const first = yield* startLacp(host)
           const session = yield* decodeSession((yield* first.request("session/new", { cwd: host.cwd })).result)
+          // Two prompts with the same text, each answered: Letta Code stores them under two `otid`s.
+          for (const key of ["key-a", "key-b"]) {
+            const mark = yield* first.mark
+            yield* first.request("session/prompt", prompt(session.sessionId, "the same text", key))
+            yield* until(
+              Effect.sync(() =>
+                Arr.some(first.updates(mark), (u) => u.state === "idle" && u.stopReason === "end_turn")
+              ),
+              "the end of a turn"
+            )
+          }
           const sent = yield* first.request("session/prompt", prompt(session.sessionId, "SLOW_ANSWER", "key-1"))
           const messageId = Option.getOrThrow(receiptOf(sent))
           yield* Effect.sleep("1 second")
-          assert.deepStrictEqual(first.texts("agent_message_chunk"), [])
+          assert.deepStrictEqual(first.texts("agent_message_chunk"), ["ok", "ok"])
           yield* first.kill
 
           // A new lacp, as the editor would start one. The client only reopens the session.
@@ -225,6 +236,19 @@ withLayer(NodeServices.layer, { excludeTestServices: true })(
             Effect.sync(() => Arr.some(second.updates(), (u) => u.state === "idle" && u.stopReason === "end_turn")),
             "the end of that turn"
           )
+          // Letta Code stored the prompt again for its second run, under the same `otid`, and echoed it.
+          // The client is shown it once (#40), and each of the two prompts with the same text.
+          assert.deepStrictEqual(second.texts("user_message_chunk"), ["the same text", "the same text", "SLOW_ANSWER"])
+          assert.deepStrictEqual(
+            pipe(
+              second.updates(),
+              Arr.filter((u) => u.sessionUpdate === "user_message_chunk"),
+              Arr.map((u) => u.messageId),
+              Arr.dedupe
+            ).length,
+            3
+          )
+          assert.deepStrictEqual(second.texts("agent_message_chunk"), ["ok", "ok", "Slow answer."])
 
           // The client retries the prompt under its key: answered from lacp's record, and nothing runs.
           const mark = yield* second.mark

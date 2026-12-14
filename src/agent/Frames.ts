@@ -840,6 +840,8 @@ const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame:
           continue
         }
         yield* setForeground(deps, session, "running")
+        // A prompt Letta runs again by itself after a restart: the replay sent it, and its turn is still shown.
+        if (Option.isSome(item.otid) && session.replayedPrompts.has(item.otid.value)) continue
         yield* Effect.forEach(item.events, (event) => emit(deps, session, event), { discard: true })
         continue
       }

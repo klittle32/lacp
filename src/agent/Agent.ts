@@ -563,6 +563,11 @@ export class Agent extends Context.Service<Agent, {
        * rest is replayed around it, and the replay says so: at its place for
        * a client without an end-of-replay marker, and in the marker's gap.
        *
+       * A prompt Letta stored twice is replayed once (see
+       * `Translator.history`), and the session keeps the ids of the prompts
+       * it replayed, so that Letta's echo of one it runs again is not sent
+       * after them (`Session.replayedPrompts`).
+       *
        * A stored summary row is replayed as the compaction it records, at its
        * place among the messages. That is history like the rest: it is sent
        * here, under the gate, not by `Frames.onCompaction`, whose rule (a
@@ -620,6 +625,9 @@ export class Agent extends Context.Service<Agent, {
                 known: dropped.value.known,
                 keys: dropped.value.keys
               })
+            }
+            for (const event of events) {
+              if (event._tag === "UserMessageChunk") session.replayedPrompts.add(event.messageId)
             }
             yield* send(events)
           }

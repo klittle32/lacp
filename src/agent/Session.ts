@@ -140,6 +140,13 @@ export interface Session {
   commands: ReadonlyArray<Command>
   /** Client message ids of the prompts lacp sent (added by the request fiber, removed when the turn ends or is withdrawn). */
   readonly ownMessages: Set<string>
+  /**
+   * The ids of the user messages a history replay sent the client (a replay's
+   * request fiber). Letta Code runs a prompt again by itself when its server
+   * was killed during the turn, and echoes it then: the client has that
+   * prompt already (see the `UserEcho` case of `Frames.onDelta`).
+   */
+  readonly replayedPrompts: Set<string>
   /** Runs of turns lacp ended itself; their late frames are ignored (a cancellation's fibers). */
   readonly abandonedRuns: Set<string>
   /**
@@ -287,6 +294,7 @@ export const makeSession = Effect.fnUntraced(function*(input: SessionInput) {
     settings: input.settings,
     commands: input.commands,
     ownMessages: new Set(),
+    replayedPrompts: new Set(),
     abandonedRuns: new Set(),
     unrecognized: new Set(),
     backgroundSubagents: new Set(),

@@ -90,7 +90,7 @@ tests in `spike/durable/test/baseline.test.ts`.
 | Killed when                                       | Client sees after `session/resume`                                                                         | Letta ends with                             | Handled today?                                            |
 | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------- | --------------------------------------------------------- |
 | Before the prompt reached Letta                   | Empty session. A keyed retry runs once                                                                     | Nothing                                     | Yes                                                       |
-| After Letta accepted, model running               | Replay, then Letta re-runs unasked: `running`, the answer, `idle`. A keyed retry returns the same id       | Two user rows with one `otid`, one answer   | Mostly. The prompt text is replayed twice (bug 1)         |
+| After Letta accepted, model running               | Replay, then Letta re-runs unasked: `running`, the answer, `idle`. A keyed retry returns the same id       | Two user rows with one `otid`, one answer   | Yes. The prompt was replayed twice until #40 (bug 1)      |
 | After accept, before `promptIds` was written      | A keyed retry reaches Letta and is deduplicated. lacp logs "Letta already has the prompt"                  | One prompt                                  | Yes (record edited by hand to stand in for this window)   |
 | After the answer                                  | Complete replay. Retry swallowed                                                                           | Complete                                    | Yes                                                       |
 | Approval pending                                  | Tool call `pending`, then `completed`, though it never ran. `idle`. No new permission request in 10 s      | Rows end at the approval request. No re-run | **No.** The turn is dead and the client is told otherwise |
@@ -257,10 +257,11 @@ questions (who starts it, who stops it, which port) and is outside this spike.
 
 Not fixed here, as instructed. Both are replay bugs and both are visible without any durability work.
 
-1. **A re-run prompt is replayed twice.** Kill lacp during a slow model call, start it again, and
-   `session/resume` with `replayFrom: { type: "start" }`. The prompt's text appears twice in the replay under
-   one `messageId`, and a third time live as Letta re-runs. Cause: Letta stores a second user row with the
-   same `otid` when it re-runs, and replay emits both.
+1. **A re-run prompt is replayed twice.** Fixed in #40: a replay sends one user message per `otid`, and Letta's
+   live echo of the re-run is not sent after a replay that sent the prompt. As found: kill lacp during a slow
+   model call, start it again, and `session/resume` with `replayFrom: { type: "start" }`. The prompt's text
+   appears twice in the replay under one `messageId`, and a third time live as Letta re-runs. Cause: Letta
+   stores a second user row with the same `otid` when it re-runs, and replay emits both.
 2. **A tool call with no stored result is replayed as `completed`.** Kill lacp while a permission request is
    pending, or while an editor MCP tool is running, then resume. Replay ends with the tool call `pending` and
    then `completed`. `Translator.finishTurn` closes open tool calls at the end of replay
