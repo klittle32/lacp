@@ -2,14 +2,19 @@
  * Converts ACP prompt content into a Letta `MessageCreate` content payload,
  * and recognises Letta slash commands typed into the prompt.
  */
-import { Array as Arr, Match, Option, pipe, Result, String as Str } from "effect"
+import { Array as Arr, Effect, Match, Option, type Path, pipe, Result, Schema, String as Str } from "effect"
 import type { ContentBlock } from "../acp/Content.ts"
 import type { Command } from "../domain/Events.ts"
 import type { MessageContentPart } from "../letta/Protocol.ts"
 
-const fileUriPath = (
-  uri: string
-) => (Str.startsWith(uri, "file://") ? decodeURIComponent(Str.slice(uri, "file://".length)) : uri)
+const decodeUrl = Schema.decodeUnknownEffect(Schema.URLFromString)
+
+/** Keep non-file links and malformed or foreign file URLs as the literal
+ * the client supplied. Only the host platform knows its local file syntax. */
+const fileUriPath = (path: Path.Path, uri: string) =>
+  Str.startsWith(uri, "file:")
+    ? decodeUrl(uri).pipe(Effect.flatMap(path.fromFileUrl), Effect.orElseSucceed(() => uri))
+    : Effect.succeed(uri)
 
 /**
  * A block lacp sends on. An `audio` block is not one: Letta Code 0.34.98 takes it and drops it without a
@@ -38,35 +43,32 @@ export const supported = (
  * that one was omitted, keeps the image in the stored message, and reports no model's input types, so there
  * is nothing here to refuse on (#35).
  */
-const part: (block: SupportedBlock) => MessageContentPart = Match.type<SupportedBlock>().pipe(
-  Match.discriminatorsExhaustive("type")({
-    text: (block): MessageContentPart => ({ type: "text", text: block.text }),
-    image: (block): MessageContentPart => ({
-      type: "image",
-      source: { type: "base64", media_type: block.mimeType, data: block.data }
-    }),
-    resource_link: (block): MessageContentPart => ({ type: "text", text: `@${fileUriPath(block.uri)}` }),
-    resource: (block): MessageContentPart => {
-      const path = fileUriPath(block.resource.uri)
-      return "text" in block.resource
-        ? { type: "text", text: `<file path="${path}">\n${block.resource.text}\n</file>` }
-        : { type: "text", text: `[A binary attachment was omitted: ${path}]` }
-    }
-  })
-)
+const part = (path: Path.Path) =>
+  Match.type<SupportedBlock>().pipe(
+    Match.discriminatorsExhaustive("type")({
+      text: (block) => Effect.succeed<MessageContentPart>({ type: "text", text: block.text }),
+      image: (block) => Effect.succeed<MessageContentPart>({
+        type: "image",
+        source: { type: "base64", media_type: block.mimeType, data: block.data }
+      }),
+      resource_link: (block) =>
+        Effect.map(fileUriPath(path, block.uri), (name): MessageContentPart => ({ type: "text", text: `@${name}` })),
+      resource: ({ resource }) =>
+        Effect.map(fileUriPath(path, resource.uri), (name): MessageContentPart =>
+          "text" in resource
+            ? { type: "text", text: `<file path="${name}">\n${resource.text}\n</file>` }
+            : { type: "text", text: `[A binary attachment was omitted: ${name}]` })
+    })
+  )
 
 /** Letta accepts a plain string or content parts; plain text stays a string. */
-export const toLettaContent = (blocks: ReadonlyArray<SupportedBlock>): string | ReadonlyArray<MessageContentPart> => {
-  const parts = Arr.map(blocks, part)
+export const toLettaContent = Effect.fnUntraced(function*(path: Path.Path, blocks: ReadonlyArray<SupportedBlock>) {
+  const parts = yield* Effect.forEach(blocks, part(path))
   if (Arr.every(parts, (p) => p.type === "text")) {
-    return pipe(
-      parts,
-      Arr.map((p) => ("text" in p ? p.text : "")),
-      Arr.join("\n\n")
-    )
+    return pipe(parts, Arr.map((p) => "text" in p ? p.text : ""), Arr.join("\n\n"))
   }
   return parts
-}
+})
 
 /**
  * Puts a `<system-reminder>` of lacp's before a prompt, as its own text part.

@@ -1214,10 +1214,8 @@ export class Agent extends Context.Service<Agent, {
             // Reading the directories is the last thing a prompt can be withdrawn during.
             : Option.some(yield* Effect.interruptible(Workspace.listing(fs, path, session.cwd, session.roots)))
           const reminder = Option.flatMap(listing, (list) => Workspace.notice(session.cwd, list, session.toldRoots))
-          const content = Option.match(reminder, {
-            onNone: () => toLettaContent(blocks),
-            onSome: (text) => withReminder(text, toLettaContent(blocks))
-          })
+          const body = yield* toLettaContent(path, blocks)
+          const content = Option.isSome(reminder) ? withReminder(reminder.value, body) : body
           // The model may ask the user questions only where the client can be asked them.
           const tools = Questions.toolSelection(yield* deps.asksQuestions)
           // The last look: nothing below waits for anything before the prompt is on its way.

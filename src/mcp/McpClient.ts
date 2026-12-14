@@ -15,6 +15,7 @@ import {
   String as Str
 } from "effect"
 import type { HttpClient } from "effect/http"
+import { Path } from "effect/Path"
 import type { ChildProcessSpawner } from "effect/process"
 import type { RpcError } from "../jsonrpc/JsonRpc.ts"
 import * as Method from "../jsonrpc/Method.ts"
@@ -47,16 +48,19 @@ export interface ConnectOptions {
 
 const MAX_PAGES = 50
 
-const fileUri = (path: string) =>
-  `file://${encodeURI(Str.startsWith(path, "/") ? path : `/${Str.replaceAll(path, "\\", "/")}`)}`
-
 /** Connects to one MCP server inside the current scope. */
 export const connect = Effect.fnUntraced(function*(server: McpServerConfig, options: ConnectOptions): Effect.fn.Return<
   McpConnection,
   McpError,
-  Scope.Scope | ChildProcessSpawner.ChildProcessSpawner | HttpClient.HttpClient
+  Scope.Scope | Path | ChildProcessSpawner.ChildProcessSpawner | HttpClient.HttpClient
 > {
   const failure = (message: string) => new McpError({ server: server.name, message })
+  const path = yield* Path
+  const roots = yield* Effect.forEach(options.roots, (root) =>
+    path.toFileUrl(root).pipe(
+      Effect.map((url) => ({ uri: url.href, root })),
+      Effect.mapError(() => failure("Invalid workspace root"))
+    ))
   const cwd = options.roots[0] ?? "/"
   const opened = server._tag === "Stdio" ? yield* Transports.stdio(server, cwd) : yield* Transports.http(server)
   const peer = yield* makePeer({ cancelMethod: McpCancelled.name, label: `mcp:${server.name}` }).pipe(
@@ -100,8 +104,8 @@ export const connect = Effect.fnUntraced(function*(server: McpServerConfig, opti
     Method.handle(Mcp.Ping, () => Effect.succeed({})),
     Method.handle(Mcp.ListRoots, () =>
       Effect.succeed({
-        roots: Arr.map(options.roots, (root) => ({
-          uri: fileUri(root),
+        roots: Arr.map(roots, ({ root, uri }) => ({
+          uri,
           name: pipe(
             root,
             Str.split(/[/\\]/),
