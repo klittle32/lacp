@@ -175,11 +175,11 @@ describe("Translator", () => {
       assert.strictEqual(echo?._tag, "UserEcho")
       if (echo?._tag === "UserEcho") {
         assert.deepStrictEqual(echo.otid, Option.some("client-1"))
-        assert.deepStrictEqual(echo.event, {
+        assert.deepStrictEqual(echo.events, [{
           _tag: "UserMessageChunk",
           messageId: "client-1",
           content: { type: "text", text: "fix it" }
-        })
+        }])
       }
     }))
 

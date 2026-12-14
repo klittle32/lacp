@@ -491,6 +491,26 @@ export const RUNTIME_FRAME_TYPES: ReadonlySet<string> = new Set(
 // --- stream_delta payloads (`delta.message_type`) ---
 
 export const TextPart = Schema.Struct({ type: Schema.Literal("text"), text: Schema.String })
+
+/**
+ * An image part of a user message, as a live echo or a history row holds it. Its source is read apart
+ * ({@link ImageSource}), so a part whose source lacp cannot read is still known to be an image.
+ */
+export const ImagePart = Schema.Struct({ type: Schema.Literal("image"), source: opt(Schema.Unknown) })
+
+/**
+ * The source of an {@link ImagePart}, whichever kind it is. Letta Code's local backend stores `base64`
+ * (`media_type`, `data`). Letta's API also has `url` (`url`) and `letta` (a `file_id`, with `data` and
+ * `media_type` only sometimes): read in `@letta-ai/letta-client` 1.12.1, not seen.
+ */
+export const ImageSource = Schema.Struct({
+  type: optNull(Schema.String),
+  media_type: optNull(Schema.String),
+  data: optNull(Schema.String),
+  url: optNull(Schema.String)
+})
+export type ImageSource = typeof ImageSource.Type
+
 const MessageContent = Schema.Union([Schema.String, Schema.Array(Schema.Union([TextPart, Schema.Unknown]))])
 
 export const AssistantDelta = Schema.Struct({

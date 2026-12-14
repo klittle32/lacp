@@ -324,7 +324,7 @@ the scripted model):
   parts: a text part with lacp's `<system-reminder>` (it lists the roots, says relative paths still resolve
   against the working directory, and says that the list grants no permission), then the user's prompt. This is
   how Letta Code adds its own context (`prependReminderPartsToContent` in its listener), and every reader drops
-  such parts again: lacp's replay (`Translator.stripInjected`) shows the user's text only, and the client's echo
+  such parts again: lacp's replay (`Translator.stripInjected`) shows what the user sent only, and the client's echo
   (`user_message`) is built from the ACP prompt, not from what Letta was sent. The user's own text is never
   rewritten. A slash command carries no reminder: it is not a message.
 - **Once per change.** A session keeps what its conversation was last told (`Session.toldRoots`, in the record
@@ -452,6 +452,39 @@ events go out.
 - Anything that must sit between the history and the live events has to be emitted inside `replay`, while the
   gate is held. The marker is: between the resume request's first update and `replay_complete`, every update is
   replayed history.
+
+### Images in a replayed prompt
+
+A stored prompt is replayed as one `user_message_chunk` for each run of text and each image, in the prompt's
+order, all under the prompt's id (its `otid`, the id the live prompt had). So a prompt that was an image alone
+is replayed, and a client that applies the chunks holds the blocks its live echo (`user_message`) had: the same
+image blocks in the same places. `userBlocks` in `letta/Translator.ts` builds them, for a history row and for a
+user message Letta reports live.
+
+- **Text.** Adjacent text parts are one block, without what Letta Code and lacp injected (`stripInjected`). A
+  run that was only reminders gives nothing, also next to an image: the first prompt of a session is stored as
+  Letta's reminder parts, lacp's additional-directories reminder, then the prompt.
+- **An image whose data is in the row** is sent as an `image` block. Letta Code 0.34.98 stores
+  `{ type: "image", source: { type: "base64", media_type, data } }` on its local backend (run). It stores what
+  it was sent when the image is within 2000 by 2000 pixels and 5 MiB of base64, and a smaller copy otherwise
+  (a JPEG or PNG), so a replayed image can differ from the echoed one in bytes and media type.
+- **Other sources** are Letta's API types, read in `@letta-ai/letta-client` 1.12.1 and not seen in a run. Letta
+  Code passes a Cloud history page through as the server returned it. A `letta` source (a `file_id`) that
+  carries `data` is sent as the image, with the media type its data begins as when it names none. A `url`
+  source is the image when it is a `data:` URL and a `resource_link` to the URL when it is a web URL.
+- **No data: a line of text.** A `letta` source without data, and any source lacp cannot read, is replayed as
+  the text block "[An image was attached here. Letta's history does not hold its data.]" in the image's place.
+  An image part never replays as nothing.
+- **Size: no limit of lacp's own.** Letta Code 0.34.98 sends no frame over 4 MiB (`WIRE_LIMITS.SCOPE_BYTES`,
+  read, and run in `test/e2e.test.ts`), so a history page is under 4 MiB and a replay's ten pages under 40 MiB.
+  Measured over stdio on the local backend: a page of 3.9 MB with three images replays in 1.5 s, most of it
+  starting the App Server. The other side of that cap is a failure lacp cannot work around: Letta Code drops a
+  larger answer without an error frame, so a conversation with such a page (one stored image over 4 MiB of
+  base64, or a few screenshots among 100 rows) fails to replay with "Letta did not respond in time" after 60
+  seconds. Opening the session without a replay still works.
+- **Clients (read, not run but for T3 Code's smoke test).** T3 Code keeps a replayed image as the text
+  `[ACP image (image/png)]` in the thread snapshot it takes of a replay and drops the data. Zed shows it as an
+  "Image" mention that holds the data. Neither has a limit on a line from the agent.
 
 ### Compactions in a replay
 
@@ -959,6 +992,9 @@ Tool calls are presented with the MCP tool's title and its `readOnlyHint`, throu
   0.34.98 does (a new conversation, copied rows under new ids with the user rows' `otid` kept). The `session/fork`
   cases of `test/e2e.test.ts` run it against a real Letta Code, one of them with the scripted model's
   `SLOW_ANSWER`, so that a fork can be made while a turn runs.
+- `test/replay-images.test.ts` covers a replayed prompt's images on the fake, one case for each way Letta can
+  hold an image. Its media is made in `test/helpers/Media.ts`: a 1x1 PNG, and `noisePng`, which makes a PNG of
+  any size that does not compress. No real media is in the repository.
 - `test/questions.test.ts` replays the frames of a real question (`test/fixtures/question-frames.json`, through
   `test/helpers/QuestionFrames.ts`) with a test's own questions filled in; `test/question-frames.test.ts` asserts
   what the capture itself shows.

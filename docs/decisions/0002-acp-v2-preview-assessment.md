@@ -765,6 +765,32 @@ is the pinned sources of the evidence files, the schema in `schemas/acp/v2/`, an
   unstable. Until then the capability stays unadvertised, which `test/acp-server.test.ts` and
   `test/mcp-over-acp.test.ts` hold.
 
+Done on 2026-12-14 for #37 (the "Seen on the way" line of the #35 entry above describes lacp before it),
+against Letta Code 0.34.98 on its local backend, on throwaway homes with the scripted model.
+
+- **A replay sends a stored prompt's images, in their places, under the prompt's id.** One chunk for each run
+  of text and each image. A prompt that was an image alone is replayed. The blocks are those of the prompt's
+  live echo, so the two agree. Reminder parts next to an image are dropped as before.
+- **Stored shape (run).** `{ type: "image", source: { type: "base64", media_type, data } }`, the data in the
+  row. Unchanged for an image within 2000 by 2000 pixels and 5 MiB of base64, otherwise a smaller JPEG or PNG.
+- **Letta Cloud (read, not run).** `@letta-ai/letta-client` 1.12.1 types a source as `base64`, `url`, or
+  `letta` (a `file_id`, with `data` and `media_type` optional), and Letta Code passes a history page through
+  unchanged. Data in the row is sent as the image, a web URL as a `resource_link`, and anything else as a line
+  of text in the image's place. Which of these Letta Cloud really returns was not seen.
+- **Size: no limit added.** Letta Code sends no frame over 4 MiB, so a replay is under 40 MiB already.
+- **Found on the way, not fixed: a history page over 4 MiB cannot be read at all (run and read).** Letta Code
+  drops the answer without an error frame, lacp waits 60 seconds, and the replay fails. One stored image over
+  4 MiB of base64 is enough, and so are a few large screenshots within 100 rows. This predates #37 and has no
+  issue yet. A smaller page would not save a row that is itself too large, and every failed try costs the
+  wait, so a fix wants an error from Letta Code or a way to read a row without its media.
+- **Clients (read at the pinned commits).** T3 Code turns a replayed image into the text
+  `[ACP image (image/png)]` and drops the data. Zed shows an "Image" mention that holds it.
+- **Run:** `test/replay-images.test.ts` (fake Letta: v2 resume, v1 load, each source shape, reminders next to
+  an image, echo against replay), two tests in `test/e2e.test.ts` (real Letta: the stored shape and a replay
+  by a later lacp on v2 and v1, and the 4 MiB cap, which fails when Letta Code starts to answer a large page),
+  and step 12 of `npm run smoke:t3` (T3 Code sends an attached image, resumes, and takes the replayed image).
+- **Not run:** Letta Cloud, a real provider, Zed.
+
 ## Not determined
 
 - Whether Letta's cloud backend returns `otid` on stored rows, and what its assistant ids look like.

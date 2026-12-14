@@ -24,6 +24,7 @@ import {
   Record as Rec,
   Redacted,
   References,
+  Result,
   Schedule,
   Schema,
   Stream,
@@ -57,7 +58,7 @@ import {
   serveScriptedModel,
   setContextWindow
 } from "./helpers/E2eProcess.ts"
-import { png, wav } from "./helpers/Media.ts"
+import { noisePng, png, wav } from "./helpers/Media.ts"
 import { observed } from "./helpers/Observed.ts"
 
 const mcpFixture = fileURLToPath(new URL("./fixtures/mcp-server.mjs", import.meta.url))
@@ -2045,6 +2046,201 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
           const keys = Arr.flatMap(listed.entries, (entry) => [...Rec.keys(entry), ...Rec.keys(argsOf(entry))])
           assert.deepStrictEqual(Arr.filter(keys, (key) => /input|modal|vision|image/i.test(key)), [])
           assert.deepStrictEqual(argsOf(listed.entries[0] ?? {}), argsOf(listed.entries[1] ?? {}))
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      180_000
+    )
+
+    /** The Letta conversation of a session, from lacp's record of it. */
+    const conversationOf = (host: E2eHost, sessionId: string) =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const record = yield* fs.readFileString(
+          host.path.join(host.home, ".letta", "lacp", "sessions", `session-${sessionId}.json`)
+        )
+        const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
+          conversationId: Schema.String
+        })))
+        return (yield* decode(record)).conversationId
+      })
+    /** A connection to an App Server of its own on the host, without lacp's session layer. */
+    const connectTo = (host: E2eHost) => {
+      const options = optionsOn(host)
+      return Layer.build(realLetta.pipe(
+        Layer.provide(LacpConfig.layerTest(options.config)),
+        Layer.provide(Host.layerTest(options.host))
+      )).pipe(Effect.flatMap((context) => Context.get(context, LettaAppServer).connection))
+    }
+    const isUser = (u: any) => u.sessionUpdate === "user_message" || u.sessionUpdate === "user_message_chunk"
+    /**
+     * The user messages a client holds after applying updates as ACP v2 describes: a `user_message` with
+     * `content` replaces what the message holds, and a chunk appends one block to it.
+     */
+    const userMessages = (updates: ReadonlyArray<any>) => {
+      const messages = new Map<string, Array<unknown>>()
+      for (const u of Arr.filter(updates, isUser)) {
+        const held = messages.get(u.messageId) ?? []
+        messages.set(
+          u.messageId,
+          u.sessionUpdate === "user_message_chunk" ? [...held, u.content] : [...(u.content ?? held)]
+        )
+      }
+      return Arr.map(Arr.fromIterable(messages), ([messageId, content]) => ({ messageId, content }))
+    }
+
+    // #37: Letta Code 0.34.98 stores an image of a prompt in the message, as a part
+    // `{ type: "image", source: { type: "base64", media_type, data } }` among the text parts (its own
+    // `<system-reminder>` parts and lacp's come before the first prompt's), and returns it so in
+    // `conversation_messages_list`. A replay sends it on, in its place, under the prompt's id.
+    it.live(
+      "ACP v2 and v1: a later lacp replays stored prompts with their images, as their live echoes were",
+      () =>
+        Effect.gen(function*() {
+          const lmStudioUrl = yield* serveScriptedModel(scriptedModel)
+          const host = yield* makeHost({ _tag: "Model", lmStudioUrl })
+          const other = yield* tempDirectory("lacp-e2e-other-")
+          const image = (data: string) => ({ type: "image", data, mimeType: "image/png" })
+          const words = (text: string) => ({ type: "text", text })
+          // Two small images and one of about 0.7 MB (960,000 characters of base64), all within what
+          // Letta Code stores as it was sent (2000 by 2000 pixels, 5 MiB of base64).
+          const small = noisePng(8, 8)
+          const large = noisePng(600, 400)
+          const prompts = [
+            // An image alone, and the session's first prompt: Letta's reminders and lacp's are its only text.
+            [image(png)],
+            [words("what is this?"), image(png)],
+            [image(png), words("between"), image(small), words("after")],
+            [words("and this one?"), image(large)]
+          ]
+          const { live, sessionId } = yield* Effect.gen(function*() {
+            const client = yield* serveOn(host)
+            yield* client.request("initialize", initializeHybrid)
+            const sessionId = (yield* client.request("session/new", {
+              cwd: host.cwd,
+              additionalDirectories: [other]
+            })).result.sessionId as string
+            const selected = yield* client.request("session/set_config_option", {
+              sessionId,
+              configId: "model",
+              type: "id",
+              value: "lmstudio/mock-vision-model"
+            })
+            assert.isUndefined(selected.error)
+            const from = (yield* client.updates).length
+            for (const prompt of prompts) assert.isString(yield* turn(client, sessionId, prompt))
+            return { live: userMessages((yield* client.updates).slice(from)), sessionId }
+          }).pipe(Effect.scoped)
+          assert.deepStrictEqual(Arr.map(live, (m) => m.content), prompts)
+
+          // The stored shape. If this fails, Letta Code stores an image another way: look at #37 again.
+          const rows = yield* Effect.gen(function*() {
+            const conn = yield* connectTo(host)
+            const pages = yield* History.pages(conn, yield* conversationOf(host, sessionId)).pipe(Stream.runCollect)
+            return Arr.filter(Arr.reverse(pages.flat()) as Array<any>, (row) => row.message_type === "user_message")
+          }).pipe(Effect.scoped)
+          assert.deepStrictEqual(Arr.map(rows, (row): string => row.otid), Arr.map(live, (m) => m.messageId))
+          const partTypes = (row: any) => Arr.map(row.content as Array<any>, (part): string => part.type)
+          const reminders = Arr.filter(
+            rows[0].content as Array<any>,
+            (part) => part.type === "text" && Str.startsWith(part.text, "<system-reminder>")
+          )
+          assert.isAbove(reminders.length, 1)
+          assert.isTrue(Arr.some(reminders, (part) => Str.includes(part.text, other)))
+          assert.deepStrictEqual(partTypes(rows[0]), [...Arr.map(reminders, () => "text"), "image"])
+          assert.deepStrictEqual(Arr.map(rows.slice(1), partTypes), [
+            ["text", "image"],
+            ["image", "text", "image", "text"],
+            ["text", "image"]
+          ])
+          assert.deepStrictEqual(rows[2].content[2], {
+            type: "image",
+            source: { type: "base64", media_type: "image/png", data: small }
+          })
+
+          // A later lacp, on v2: each prompt emptied and rebuilt, under its id, as its echo was.
+          yield* Effect.gen(function*() {
+            const client = yield* serveOn(host)
+            yield* client.request("initialize", initializeHybrid)
+            const from = (yield* client.updates).length
+            const resumed = yield* client.request("session/resume", {
+              sessionId,
+              cwd: host.cwd,
+              additionalDirectories: [other],
+              replayFrom: { type: "start" }
+            })
+            assert.isUndefined(resumed.error)
+            const replayed = (yield* client.updates).slice(from)
+            assert.deepStrictEqual(userMessages(replayed), live)
+            assert.deepStrictEqual(
+              pipe(
+                Arr.filter(replayed, (u) => u.sessionUpdate === "user_message"),
+                Arr.map((u) => [u.messageId, u.content])
+              ),
+              Arr.map(live, (m) => [m.messageId, []])
+            )
+            // Every prompt is followed by an answer, the image-only one too.
+            assert.deepStrictEqual(
+              pipe(messageIds(replayed), Arr.filter((m) => m.kind !== "thought"), Arr.map((m) => m.kind)),
+              Arr.flatMap(prompts, () => ["user", "agent"])
+            )
+            assert.isFalse(Str.includes(yield* encodeJson(replayed), "system-reminder"))
+          }).pipe(Effect.scoped)
+
+          // And on v1: `session/load` sends the same chunks.
+          yield* Effect.gen(function*() {
+            const client = yield* serveOn(host)
+            yield* client.request("initialize", initializeV1)
+            const loaded = yield* client.request("session/load", { sessionId, cwd: host.cwd, mcpServers: [] })
+            assert.isUndefined(loaded.error)
+            const replayed = yield* client.updates
+            assert.deepStrictEqual(userMessages(replayed), live)
+            assert.isFalse(Str.includes(yield* encodeJson(replayed), "system-reminder"))
+          }).pipe(Effect.scoped)
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      180_000
+    )
+
+    // What bounds a replay's size (#37). Letta Code 0.34.98 sends no frame over 4 MiB (`WIRE_LIMITS.SCOPE_BYTES`
+    // in its source): a `conversation_messages_list` answer that would be larger is dropped, without an error
+    // frame, and the request is never answered. So no history page lacp reads is over 4 MiB, a replay of 10
+    // pages is under 40 MiB, and lacp has no limit of its own. The other side of it: a conversation with such
+    // a page cannot be replayed at all (the request fails when lacp's wait for the page ends).
+    // If this fails, Letta Code answers a large page now: look at the size of a replay again.
+    it.live(
+      "Letta Code does not answer a history page over 4 MiB, which bounds what a replay can hold",
+      () =>
+        Effect.gen(function*() {
+          const host = yield* makeHost()
+          // About 3.8 MB: under what Letta Code shrinks (5 MiB of base64), over what it sends (4 MiB).
+          const data = noisePng(1280, 1000)
+          assert.isAbove(data.length, 4 * 1024 * 1024)
+          assert.isBelow(data.length, 5 * 1024 * 1024)
+          const sessionId = yield* Effect.gen(function*() {
+            const client = yield* serveOn(host)
+            yield* client.request("initialize", initializeHybrid)
+            const sessionId = (yield* client.request("session/new", { cwd: host.cwd })).result.sessionId as string
+            assert.isString(yield* turn(client, sessionId, "before"))
+            assert.isString(yield* turn(client, sessionId, [{ type: "image", data, mimeType: "image/png" }]))
+            return sessionId
+          }).pipe(Effect.scoped)
+          const conn = yield* connectTo(host)
+          const conversation_id = yield* conversationOf(host, sessionId)
+          const page = (query: Record<string, unknown>) =>
+            conn.call(
+              (request_id) => ({ type: "conversation_messages_list", request_id, conversation_id, query }),
+              Schema.Struct({
+                success: Schema.optional(Schema.Boolean),
+                messages: Schema.Array(Schema.Struct({ message_type: Schema.String }))
+              }),
+              { timeout: "8 seconds" }
+            ).pipe(Effect.map((answer) => Arr.map(answer.messages, (row) => row.message_type)), Effect.result)
+          // The rows before the image are read.
+          assert.deepStrictEqual(
+            yield* page({ limit: 2, order: "asc" }),
+            Result.succeed(["user_message", "assistant_message"])
+          )
+          // The page with the image is not, and neither is the image's row alone.
+          assert.isTrue(Result.isFailure(yield* page({ limit: 100, order: "desc" })))
+          assert.isTrue(Result.isFailure(yield* page({ limit: 1, order: "asc", after: "ui-msg-2" })))
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
       180_000
     )

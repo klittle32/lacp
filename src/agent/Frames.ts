@@ -840,7 +840,7 @@ const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame:
           continue
         }
         yield* setForeground(deps, session, "running")
-        yield* emit(deps, session, item.event)
+        yield* Effect.forEach(item.events, (event) => emit(deps, session, event), { discard: true })
         continue
       }
       case "LoopError": {

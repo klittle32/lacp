@@ -11,7 +11,7 @@
  * state needed to produce correct upserts, which keeps it easy to test.
  */
 import { Array as Arr, Match, Option, type Path, pipe, Schema, String as Str } from "effect"
-import type { ToolKind } from "../acp/Content.ts"
+import type { ContentBlock, ToolKind } from "../acp/Content.ts"
 import * as Content from "../acp/Content.ts"
 import type {
   DiffHunk,
@@ -30,6 +30,8 @@ import {
   type ControlRequest,
   Delta,
   DELTA_MESSAGE_TYPES,
+  ImagePart,
+  ImageSource,
   SummaryDelta,
   TextPart,
   type ToolCallDelta,
@@ -91,7 +93,8 @@ export interface Translator {
 /** A translated event, a user-message echo the session may want to drop, or a report of finished work. */
 export type TranslatedEvent =
   | { readonly _tag: "Event"; readonly event: SessionEvent }
-  | { readonly _tag: "UserEcho"; readonly otid: Option.Option<string>; readonly event: SessionEvent }
+  /** A user message: one chunk for each run of text and each image, in the message's order, and never none. */
+  | { readonly _tag: "UserEcho"; readonly otid: Option.Option<string>; readonly events: ReadonlyArray<SessionEvent> }
   /** Letta delivered the `<task-notification>` reports of these background subagents. */
   | { readonly _tag: "SubagentsReported"; readonly subagentIds: ReadonlyArray<string> }
   | {
@@ -200,6 +203,94 @@ const stripInjected = (text: string) =>
     ),
     Str.trim
   )
+
+const isImagePart = Schema.is(ImagePart)
+const decodeImageSource = Schema.decodeUnknownOption(ImageSource)
+
+/**
+ * What stands where a stored image was, when the history lacp read holds no data for it: a reference to a
+ * file Letta keeps, or a source lacp cannot read.
+ */
+export const IMAGE_NOT_IN_HISTORY = "[An image was attached here. Letta's history does not hold its data.]"
+
+/** The media types Letta Code stores, by how their base64 data begins: for a source that names none. */
+const SIGNATURES = [
+  ["iVBORw0KGgo", "image/png"],
+  ["/9j/", "image/jpeg"],
+  ["R0lGOD", "image/gif"],
+  ["UklGR", "image/webp"]
+] as const
+
+const sniffed = (data: string): Option.Option<string> =>
+  Option.map(Arr.findFirst(SIGNATURES, ([prefix]) => Str.startsWith(data, prefix)), ([, mimeType]) => mimeType)
+
+const image = (data: string, mimeType: string): ContentBlock => ({ type: "image", data, mimeType })
+
+const DATA_URL = "data:"
+const BASE64_MARK = ";base64,"
+
+/** The image of a `data:` URL that holds base64. */
+const fromDataUrl = (url: string): Option.Option<ContentBlock> =>
+  Str.startsWith(url, DATA_URL)
+    ? Option.flatMap(Str.indexOf(url, BASE64_MARK), (mark): Option.Option<ContentBlock> => {
+      const mimeType = Str.slice(url, DATA_URL.length, mark)
+      const data = Str.slice(url, mark + BASE64_MARK.length)
+      return mimeType === "" || data === "" ? Option.none() : Option.some(image(data, mimeType))
+    })
+    : Option.none()
+
+/**
+ * A stored image as the block a client is sent, whichever way Letta holds it. An image part always gives a
+ * block, so a prompt that was an image alone is never empty:
+ *
+ * - data in the row (`base64`, or a `letta` source that has it): the image. A source that names no media
+ *   type gets the one its data begins as.
+ * - a `data:` URL: the image. Any other web URL: a link to it, which is all the row holds.
+ * - a reference without data, or a source lacp cannot read: {@link IMAGE_NOT_IN_HISTORY}.
+ */
+const imageBlock = (source: unknown): ContentBlock =>
+  pipe(
+    decodeImageSource(source),
+    Option.flatMap((stored): Option.Option<ContentBlock> => {
+      const data = nonEmpty(stored.data)
+      const mimeType = Option.orElse(nonEmpty(stored.media_type), () => Option.flatMap(data, sniffed))
+      if (Option.isSome(data) && Option.isSome(mimeType)) return Option.some(image(data.value, mimeType.value))
+      return Option.flatMap(
+        nonEmpty(stored.url),
+        (uri) =>
+          Option.orElse(fromDataUrl(uri), (): Option.Option<ContentBlock> =>
+            /^https?:\/\//i.test(uri)
+              ? Option.some({ type: "resource_link", uri, name: "Image", mimeType: Option.getOrUndefined(mimeType) })
+              : Option.none())
+      )
+    }),
+    Option.getOrElse((): ContentBlock => Content.text(IMAGE_NOT_IN_HISTORY))
+  )
+
+/**
+ * A user message as the blocks a client is shown, in the message's order: each run of text parts as one
+ * text block, without what Letta Code and lacp injected ({@link stripInjected}), and each image part as a
+ * block of its own ({@link imageBlock}). A run that was only injected text gives nothing, also next to an
+ * image. Parts of any other type are not shown.
+ */
+const userBlocks = (content: string | ReadonlyArray<unknown>): ReadonlyArray<ContentBlock> => {
+  const blocks: Array<ContentBlock> = []
+  let run = ""
+  const endRun = () => {
+    const shown = stripInjected(run)
+    if (shown !== "") blocks.push(Content.text(shown))
+    run = ""
+  }
+  for (const part of typeof content === "string" ? [{ type: "text", text: content }] : content) {
+    if (isTextPart(part)) run += part.text
+    else if (isImagePart(part)) {
+      endRun()
+      blocks.push(imageBlock(part.source))
+    }
+  }
+  endRun()
+  return blocks
+}
 
 /**
  * The background subagents whose reports a user message carries. Letta Code
@@ -509,18 +600,17 @@ export const make = (context: TranslatorContext): Translator => {
         return [event({ _tag: "AgentThoughtChunk", messageId: d.otid ?? d.id, content: Content.text(d.reasoning) })]
       },
       user_message: (d): ReadonlyArray<TranslatedEvent> => {
-        const raw = contentText(d.content)
-        const reported = reportedSubagents(raw)
-        const text = stripInjected(raw)
+        const reported = reportedSubagents(contentText(d.content))
+        const messageId = d.otid ?? d.id
+        const chunks = Arr.map(
+          userBlocks(d.content),
+          (content): SessionEvent => ({ _tag: "UserMessageChunk", messageId, content })
+        )
         return [
           ...(reported.length > 0 ? [{ _tag: "SubagentsReported", subagentIds: reported } as const] : []),
-          ...(text === "" ? [] : [
-            {
-              _tag: "UserEcho",
-              otid: Option.fromNullishOr(d.otid),
-              event: { _tag: "UserMessageChunk", messageId: d.otid ?? d.id, content: Content.text(text) }
-            } as const
-          ])
+          ...(chunks.length === 0
+            ? []
+            : [{ _tag: "UserEcho", otid: Option.fromNullishOr(d.otid), events: chunks } as const])
         ]
       },
       tool_call_message: (d) => events(onToolCall(d)),
@@ -601,7 +691,7 @@ export const make = (context: TranslatorContext): Translator => {
         onNone: () =>
           Arr.flatMap(
             translate(message),
-            (item) => (item._tag === "Event" || item._tag === "UserEcho" ? [item.event] : [])
+            (item) => (item._tag === "Event" ? [item.event] : item._tag === "UserEcho" ? item.events : [])
           ),
         // The compaction the row records. Without an id it has none that would last: see `unrecognizedRow`.
         onSome: (row): ReadonlyArray<SessionEvent> =>

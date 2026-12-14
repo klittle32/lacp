@@ -371,6 +371,13 @@ More detail: [docs/architecture.md](docs/architecture.md). Why both ACP versions
   sent the text "(image omitted: model does not support images)" in the image's place, and nothing else says
   so. The image stays in the conversation and is sent once a model that takes images is selected. A model
   behind a generic OpenAI-compatible endpoint counts as text only. Letta Cloud was not run.
+- A resumed or loaded session replays a prompt's images with its text. An image Letta's history only refers to
+  (possible on Letta Cloud, not run) is replayed as a line of text that says an image was attached. `lacp` has
+  no size limit of its own for a replay, because Letta Code 0.34.98 has one: its App Server sends no frame over
+  4 MiB and drops a larger answer without an error. A conversation whose history has a page over that (one
+  stored image over 4 MiB of base64, or a few large screenshots within 100 messages) cannot be replayed:
+  `session/load`, and `session/resume` with a replay, fail after 60 seconds with "Letta did not respond in
+  time". The conversation itself is intact, and a resume without a replay opens it.
 - Deleting a session hides it in `lacp` and leaves the Letta conversation in place (see "How it works"). A
   client's own wording may promise more: T3 Code's session list asks "Permanently delete native ACP session?",
   and Zed's button says "Delete Thread". Neither removes anything from Letta.
@@ -416,8 +423,9 @@ typed answer both reach the model, that a compaction shows in the
 turn it happened in (no unsupported row, no run of T3's own), that the compacted thread resumes with its stored
 compaction replayed (no run of T3's own, no unsupported row, each prompt shown once), that only the
 threads it prompted (not T3's provider checks) created Letta conversations, that the `session/delete` calls
-T3 makes on its own succeed and forget no conversation, and that T3's own "Fork from this response" opens a fork
-that answers its first prompt with no resume and shows the original's turn above it. Screenshots, `lacp.log` and T3's
+T3 makes on its own succeed and forget no conversation, that T3's own "Fork from this response" opens a fork
+that answers its first prompt with no resume and shows the original's turn above it, and that a prompt with an
+image attached in the composer is replayed with its image when its thread resumes. Screenshots, `lacp.log` and T3's
 output go to the directory it prints (macOS and Linux):
 
 ```sh

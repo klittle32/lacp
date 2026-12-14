@@ -42,6 +42,12 @@
  *     thread (and on none of its provider checks' sessions), and the model
  *     must have been told it in lacp's reminder, which the scripted model
  *     quotes back into the thread.
+ * 12. A prompt with an image attached through the composer's file input, in a
+ *     thread that is then stopped and prompted again: T3 must send the image as
+ *     an ACP `image` block, and when it resumes the thread lacp must replay that
+ *     prompt with its image, as a `user_message_chunk` under the prompt's id
+ *     (#37). T3 must take the replayed image without an "Unsupported ACP update"
+ *     row, show each prompt once, and answer.
  *
  * Letta Code runs on its local backend against the scripted model in
  * test/fixtures/scripted-model.mjs, so no Letta account or model provider is
@@ -79,6 +85,7 @@ import {
   Stream,
   String as Str
 } from "effect"
+import { Base64 } from "effect/encoding"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
@@ -98,6 +105,10 @@ const FAIL_ONCE = "FAIL_ONCE and say hello"
 const THINK_ALOUD = "THINK_ALOUD and carry on"
 const ASK_USER = "ASK_USER which library"
 const FORK_PROMPT = "THINK_ALOUD in the fork"
+const IMAGE_PROMPT = "THINK_ALOUD about the picture"
+const AFTER_IMAGE_PROMPT = "THINK_ALOUD once more"
+/** A 1x1 PNG, base64-encoded: the image the image check attaches. */
+const TINY_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 /** About 4,000 tokens: three of them fill the 40,000-token window the compaction check gives the agent. */
 const LONG_PROMPT = `Remember this. ${Arr.join(Arr.makeBy(2000, (i) => `item-${i}`), " ")}`
 const COMPACTION_WINDOW = 40_000
@@ -388,8 +399,8 @@ const sendPrompt = (page: Page, step: string, prompt: string) =>
     Effect.andThen(ui(step, () => page.keyboard.press("Enter")))
   )
 
-/** Opens a new thread on the lacp provider with the scripted model and sends `prompt`. */
-const startThread = (page: Page, base: string, prompt: string) => {
+/** Opens a new thread on the lacp provider with the scripted model and sends `prompt`, with a file attached if one is given. */
+const startThread = (page: Page, base: string, prompt: string, attachment: Option.Option<string> = Option.none()) => {
   const step = "start a thread on lacp with the scripted model"
   return openT3(page, base).pipe(Effect.andThen(Effect.gen(function*() {
     const newThread = page.locator("[aria-label=\"New thread\"]")
@@ -407,6 +418,16 @@ const startThread = (page: Page, base: string, prompt: string) => {
     )
     // This nightly leaves the model picker open over the composer.
     yield* ui(step, () => page.keyboard.press("Escape"))
+    if (Option.isSome(attachment)) {
+      // The composer's own file input, hidden behind its "Attach files" button.
+      const attach = "attach an image in the composer"
+      yield* ui(
+        attach,
+        () => page.locator("[data-chat-composer-form] input[type=\"file\"]").first().setInputFiles(attachment.value)
+      )
+      // T3 reads the file and shows it in the composer before it can be sent.
+      yield* ui(attach, () => page.locator("[data-chat-composer-form] img").first().waitFor({ timeout: 15_000 }))
+    }
     yield* sendPrompt(page, step, prompt)
   })))
 }
@@ -1069,6 +1090,103 @@ const rootsCheck = Effect.fnUntraced(function*(
     + "for it back into the thread"
 })
 
+/**
+ * A prompt with an image, attached through the composer's file input, in a
+ * thread that is then stopped mid-turn and prompted again. T3 sends the image
+ * as an ACP `image` block. T3 closed the session at the stop, so it resumes it
+ * with a replay, and lacp replays the stored prompt with its image: its text
+ * and the image as `user_message_chunk` updates under the id the prompt had
+ * live (#37). T3 must take that as history: no "Unsupported ACP update" row,
+ * each prompt once, and an answer.
+ */
+const imageCheck = Effect.fnUntraced(function*(page: Page, base: string, out: string, logFile: string) {
+  const path = yield* Path.Path
+  const fs = yield* FileSystem.FileSystem
+  const step = "a prompt's image is replayed"
+  const readLog = fs.readFileString(logFile).pipe(Effect.mapError(fail("read lacp.log")))
+  const logged = (yield* readLog).length
+  const file = path.join(out, "smoke-image.png")
+  const bytes = yield* Effect.fromResult(Base64.decode(TINY_PNG)).pipe(Effect.mapError(fail(step)))
+  yield* fs.writeFile(file, bytes).pipe(Effect.mapError(fail(step)))
+
+  yield* startThread(page, base, IMAGE_PROMPT, Option.some(file))
+  const first = yield* waitForThread(
+    page,
+    "the prompt with the image is answered",
+    (text) => /Worked for/.test(text) && Str.includes(text, "Thought about it."),
+    "3 minutes"
+  )
+  // A turn that waits for its subagent, stopped: T3 closes the session, as in the stop check.
+  yield* sendPrompt(page, step, SPAWN_WORKER)
+  yield* waitForThread(page, "the subagent starts", (text) => /List directory|Tool/.test(text), "3 minutes")
+  yield* Effect.sleep("2 seconds")
+  yield* ui("press Stop", () => page.locator("button[aria-label=\"Stop generation\"]").first().click())
+  yield* waitForThread(page, "Stop ends the turn", (text) => Str.includes(text, "Run interrupted"), "5 seconds")
+  yield* sendPrompt(page, step, AFTER_IMAGE_PROMPT)
+  yield* waitForThread(
+    page,
+    step,
+    (text) => occurrences(text, "Thought about it.") > occurrences(first, "Thought about it."),
+    "3 minutes"
+  )
+  yield* Effect.sleep("2 seconds")
+  const text = yield* threadText(page)
+  yield* screenshot(page, path.join(out, "12-image.png"))
+
+  const lines = Str.split(Str.slice(yield* readLog, logged), "\n")
+  // The messages as lacp's trace log quotes them. Only that an image block is there is read, never its data.
+  const imageBlock = String.raw`{\"type\":\"image\"`
+  const prompted = Arr.filter(
+    lines,
+    (line) => Str.includes(line, String.raw`\"method\":\"session/prompt\"`) && Str.includes(line, imageBlock)
+  )
+  if (prompted.length !== 1) {
+    return yield* new SmokeFailed({
+      step: "T3 sends the attached image as an image block",
+      message: `${prompted.length} session/prompt requests with an image block in lacp.log`
+    })
+  }
+  const replay = lastReplay(Arr.join(lines, "\n"))
+  if (Option.isNone(replay)) {
+    return yield* new SmokeFailed({ step, message: "no session/resume with a replay_complete in lacp.log" })
+  }
+  const userChunks = Arr.filter(
+    replay.value,
+    (line) => Str.includes(line, String.raw`\"sessionUpdate\":\"user_message_chunk\"`)
+  )
+  const messageId = (chunks: ReadonlyArray<string>) =>
+    Option.flatMapNullishOr(Arr.head(chunks), (line) => captured(line, /\\"messageId\\":\\"([^"\\]+)\\"/))
+  const imageChunks = Arr.filter(userChunks, (line) => Str.includes(line, `${String.raw`\"content\":`}${imageBlock}`))
+  const textChunks = Arr.filter(userChunks, (line) => Str.includes(line, IMAGE_PROMPT))
+  const sameMessage = Option.isSome(messageId(imageChunks)) &&
+    Option.getOrUndefined(messageId(imageChunks)) === Option.getOrUndefined(messageId(textChunks))
+  if (imageChunks.length !== 1 || textChunks.length !== 1 || !sameMessage) {
+    return yield* new SmokeFailed({
+      step: "lacp replays the prompt with its image",
+      message: `${imageChunks.length} image chunks and ${textChunks.length} text chunks of the image's prompt in `
+        + `the replay (${userChunks.length} user chunks), ${sameMessage ? "under one id" : "not under one id"}`
+    })
+  }
+  if (Str.includes(text, "Unsupported ACP update")) {
+    return yield* new SmokeFailed({ step, message: "T3 shows an \"Unsupported ACP update\" row" })
+  }
+  const shown = {
+    pictured: occurrences(text, IMAGE_PROMPT),
+    stopped: occurrences(text, SPAWN_WORKER),
+    resumed: occurrences(text, AFTER_IMAGE_PROMPT)
+  }
+  if (shown.pictured !== 1 || shown.stopped !== 1 || shown.resumed !== 1) {
+    return yield* new SmokeFailed({
+      step: "T3 shows each prompt once",
+      message: `the thread shows the prompt with the image ${shown.pictured} times, the stopped one `
+        + `${shown.stopped} times and the resumed one ${shown.resumed} times`
+    })
+  }
+  return "T3 sent the attached image as an image block; after a stop it resumed the thread, and lacp replayed the "
+    + "prompt as its text and its image under one message id; T3 showed no unsupported row and each prompt once, "
+    + `and answered${Str.includes(text, "[ACP image") ? "; the thread shows T3's \"[ACP image\" text" : ""}`
+})
+
 /** Counts, in lacp's log, the sessions T3 opened and the Letta conversations they created, which only a prompt may do. */
 const conversationCheck = Effect.fnUntraced(function*(logFile: string, prompted: number) {
   const fs = yield* FileSystem.FileSystem
@@ -1243,6 +1361,7 @@ const smoke = Effect.gen(function*() {
     // Before the context window shrinks: a fork keeps its source's model settings.
     const forked = yield* forkCheck(page, base, out, logFile, lettaHome)
     const rooted = yield* rootsCheck(page, base, out, logFile, second)
+    const pictured = yield* imageCheck(page, base, out, logFile)
     // Last, so that only this thread's conversation gets the small window (the agent's default for new ones).
     const windowSettings = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
       context_window_limit: COMPACTION_WINDOW
@@ -1261,7 +1380,7 @@ const smoke = Effect.gen(function*() {
     )
     // In the thread the compaction check left open.
     const resumedCompacted = yield* resumeCompactedCheck(page, out, logFile, compacted.prompts)
-    // Seven threads got a conversation with their first prompt; the resumed ones keep theirs. The fork's
+    // Eight threads got a conversation with their first prompt; the resumed ones keep theirs. The fork's
     // conversation is a copy Letta made, not one a first prompt created.
     return [
       reported,
@@ -1271,10 +1390,11 @@ const smoke = Effect.gen(function*() {
       asked,
       compacted.result,
       resumedCompacted,
-      yield* conversationCheck(logFile, 7),
+      yield* conversationCheck(logFile, 8),
       yield* deleteCheck(logFile, lettaHome),
       forked,
-      rooted
+      rooted,
+      pictured
     ]
   }).pipe(Effect.tapError(() => screenshot(page, path.join(out, "failure.png")).pipe(Effect.ignore)))
   for (const result of results) yield* Console.log(`✓ ${result}`)
