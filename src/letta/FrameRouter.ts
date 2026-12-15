@@ -48,10 +48,9 @@ export const make = Effect.sync(() => {
     const targets = id === undefined ? undefined : conversations.get(id)
     // All channels are unbounded. Deliver to both disjoint sets in one step so a
     // concurrent bind, scope closure or interruption cannot split a broadcast.
-    for (const channel of pending) PubSub.publishUnsafe(channel, frame)
-    if (targets !== undefined) {
-      for (const channel of targets) PubSub.publishUnsafe(channel, frame)
-    }
+    // A woken subscriber can bind synchronously. Snapshot before the first wake-up.
+    const listeners = [...pending, ...targets ?? []]
+    for (const channel of listeners) PubSub.publishUnsafe(channel, frame)
   })
   return {
     publish,

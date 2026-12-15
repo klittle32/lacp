@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Option, PubSub, Scope } from "effect"
+import { Effect, Fiber, Option, PubSub, Scope } from "effect"
 import { startRuntime } from "../src/agent/Runtime.ts"
 import * as FrameRouter from "../src/letta/FrameRouter.ts"
 import * as Fake from "./helpers/FakeLetta.ts"
@@ -21,6 +21,22 @@ describe("routing unsolicited frames", () => {
       })
       assert.strictEqual(yield* PubSub.remaining(started.subscription), 1)
       assert.strictEqual((yield* PubSub.take(started.subscription)).header.type, "device_status")
+    }).pipe(Effect.scoped))
+
+  it.effect("does not publish twice when the first frame wakes a listener that binds", () =>
+    Effect.gen(function*() {
+      const router = yield* FrameRouter.make
+      const other = yield* router.watch
+      yield* other.bind("a")
+      const listener = yield* router.watch
+      const ready = yield* PubSub.take(listener.subscription).pipe(
+        Effect.andThen(listener.bind("a")),
+        Effect.forkChild({ startImmediately: true })
+      )
+      yield* router.publish({ header: { type: "device_status", conversation_id: "a" }, raw: 1 })
+      yield* Fiber.join(ready)
+      assert.strictEqual(yield* PubSub.remaining(listener.subscription), 0)
+      assert.strictEqual(yield* PubSub.remaining(other.subscription), 1)
     }).pipe(Effect.scoped))
 
   it.effect("hands off early frames, isolates other sessions and supports multiple subscribers", () =>
