@@ -16,7 +16,7 @@
  * a backend that keeps it) cannot be read past such a row, and the read ends
  * there and says so.
  */
-import { Array as Arr, type Duration, Effect, Equal, Option, Predicate, Schema, String as Str } from "effect"
+import { Array as Arr, type Duration, Effect, MutableHashSet, Option, Predicate, Schema, String as Str } from "effect"
 import type { LettaConnection } from "./AppServer.ts"
 import * as Dropped from "./Dropped.ts"
 import type { LettaDisconnected, LettaRequestFailed } from "./Errors.ts"
@@ -93,14 +93,10 @@ export const read = Effect.fnUntraced(function*(
   options: ReadOptions
 ): Effect.fn.Return<Read, LettaRequestFailed | LettaDisconnected> {
   const entries: Array<Entry> = []
-  // A single message id can span several rows. Only compare with earlier pages,
-  // preserving distinct chunks and repeated text within the same page.
-  const seen = new Map<string, Array<unknown>>()
-  const alreadyRead = (row: unknown) => {
-    const id = idOf(row)
-    const prior = Option.isSome(id) ? seen.get(id.value) : undefined
-    return prior !== undefined && Arr.some(prior, (previous) => Equal.equals(previous, row))
-  }
+  // A message may span pages, including identical text chunks. Consult the
+  // structural index only to detect a stale cursor or an inclusive boundary.
+  const seen = MutableHashSet.empty<unknown>()
+  const alreadyRead = (row: unknown) => MutableHashSet.has(seen, row)
   let count = 0
 
   /** One page, or none when Letta dropped its answer. */
@@ -209,19 +205,17 @@ export const read = Effect.fnUntraced(function*(
     const repeated = Option.exists(next, (cursor) => cursors.has(cursor))
     const start = entries.length
     for (const row of answer.value.messages) {
-      if (alreadyRead(row)) continue
+      // Letta's before is exclusive. An opaque advancing cursor alone is no
+      // evidence that an identical row is the same occurrence.
+      const boundary = entries.length === start && Option.isSome(before) && Option.contains(idOf(row), before.value)
+      if ((repeated || boundary) && alreadyRead(row)) continue
       entries.push({ _tag: "Row", row })
       count++
     }
     emptyPages = entries.length === start ? emptyPages + 1 : 0
     for (let i = start; i < entries.length; i++) {
       const entry = entries[i]
-      if (entry?._tag !== "Row") continue
-      const id = idOf(entry.row)
-      if (Option.isNone(id)) continue
-      const prior = seen.get(id.value)
-      if (prior === undefined) seen.set(id.value, [entry.row])
-      else prior.push(entry.row)
+      if (entry?._tag === "Row") MutableHashSet.add(seen, entry.row)
     }
     if (count > options.rows) return { entries: upTo(entries, options.rows), more: true, blocked: false }
     for (const index of owed.keys()) owed[index] = (owed[index] ?? 0) - (entries.length - read)

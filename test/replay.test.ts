@@ -293,6 +293,20 @@ describe("replay reports whether it reached the start of the conversation", () =
     return { fake, client }
   })
 
+  it.live("keeps identical chunks on separate pages with advancing cursors", () =>
+    Effect.gen(function*() {
+      const { fake, client } = yield* opened
+      let calls = 0
+      yield* fake.on("conversation_messages_list", () => ({
+        ...history([]),
+        messages: [{ ...row("m1"), content: "ha" }],
+        has_more: ++calls === 1,
+        next_before: calls === 1 ? "c1" : null
+      }))
+      assert.deepStrictEqual(yield* load(client), Option.some({ complete: true }))
+      assert.deepStrictEqual(chunkTexts(yield* settled(client)), ["ha", "ha"])
+    }))
+
   for (const repeated of [false, true]) {
     it.live(`keeps separate chunks of the same message but skips page overlap (repeated: ${repeated})`, () =>
       Effect.gen(function*() {
