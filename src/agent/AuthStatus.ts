@@ -117,8 +117,10 @@ const keyOf = (credential: Credential): string =>
 type Observed =
   | { readonly _tag: "Nothing" }
   | { readonly _tag: "Accepted" }
-  /** Refused while Letta Code had the credential `key` names. */
-  | { readonly _tag: "Refused"; readonly key: string }
+  /** The credential key is pending until the refusal's probe completes. */
+  | { readonly _tag: "Refused"; readonly key?: string }
+
+type Listener = (status: AuthStatusReport, isCurrent: () => boolean) => Effect.Effect<void>
 
 /** How long the status waits for Letta Code: to be found, and for a starting App Server to say which backend it runs. */
 const LETTA_WAIT = Duration.seconds(10)
@@ -131,7 +133,7 @@ export class AuthStatus extends Context.Service<AuthStatus, {
    */
   readonly current: Effect.Effect<AuthStatusReport>
   /** Hears the status again each time lacp learns something that may have changed it. Until then nobody is told. */
-  listen(listener: (status: AuthStatusReport) => Effect.Effect<void>): Effect.Effect<void>
+  listen(listener: Listener): Effect.Effect<void>
   /** Letta refused a request for want of a valid credential. */
   readonly refused: Effect.Effect<void>
   /** Letta started a session. */
@@ -158,16 +160,9 @@ export class AuthStatus extends Context.Service<AuthStatus, {
       const path = yield* Path.Path
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const layerScope = yield* Effect.scope
-      // Reserve a revision before any credential read. A later sign-in or session
-      // outcome supersedes that refusal even if both logins use the same store.
-      const observed = yield* Ref.make<{ readonly revision: number; readonly value: Observed }>({
-        revision: 0,
-        value: { _tag: "Nothing" }
-      })
-      const observe = (value?: Observed) =>
-        Ref.updateAndGet(observed, (last) => ({ revision: last.revision + 1, value: value ?? last.value }))
+      const observed = yield* Ref.make<Observed>({ _tag: "Nothing" })
       const backendSeen = yield* Ref.make(Option.none<string>())
-      const listener = yield* Ref.make(Option.none<(status: AuthStatusReport) => Effect.Effect<void>>())
+      const listener = yield* Ref.make(Option.none<Listener>())
 
       /** An App Server lacp did not start runs with flags and an environment lacp cannot see. */
       const external = Option.isSome(config.appServerUrl)
@@ -213,7 +208,7 @@ export class AuthStatus extends Context.Service<AuthStatus, {
 
       const report = Effect.gen(function*() {
         const has = yield* credential
-        const { value: seen } = yield* Ref.get(observed)
+        const seen = yield* Ref.get(observed)
         // A refusal says nothing about a credential that was not there when it happened.
         const evidence: Evidence = seen._tag === "Accepted"
           ? "accepted"
@@ -231,7 +226,8 @@ export class AuthStatus extends Context.Service<AuthStatus, {
         if (Option.isNone(hear)) return
         const ticket = ++announcement
         const status = yield* report
-        if (ticket === announcement) yield* hear.value(status)
+        const isCurrent = () => ticket === announcement
+        if (isCurrent()) yield* hear.value(status, isCurrent)
       })
 
       // The App Server already owns the connection. Share only an ongoing
@@ -284,7 +280,7 @@ export class AuthStatus extends Context.Service<AuthStatus, {
           generation++
           announcement++
           yield* Ref.set(backendSeen, Option.none())
-          yield* observe({ _tag: "Nothing" })
+          yield* Ref.set(observed, { _tag: "Nothing" })
           if (Option.isSome(existing)) yield* Fiber.interrupt(existing.value.fiber)
           yield* appServer.restart
           return Option.none()
@@ -303,28 +299,29 @@ export class AuthStatus extends Context.Service<AuthStatus, {
         current,
         listen: (hear) => Ref.set(listener, Option.some(hear)),
         refused: Effect.gen(function*() {
-          const { revision } = yield* observe()
+          // Reserve the refusal before IO so a concurrent login restarts even on
+          // the first refusal. Only this exact reservation may publish its key.
+          const pending: Observed = { _tag: "Refused" }
+          yield* Ref.set(observed, pending)
           const key = keyOf(yield* credential)
-          const committed = yield* Ref.modify(observed, (last) =>
-            last.revision === revision
-              ? [true, { revision, value: { _tag: "Refused", key } }] as const
-              : [false, last] as const)
+          const committed = yield* Ref.modify(
+            observed,
+            (last) => last === pending ? [true, { _tag: "Refused", key }] as const : [false, last] as const
+          )
           if (committed) yield* announce
         }),
-        accepted: observe({ _tag: "Accepted" }).pipe(
+        accepted: Ref.set(observed, { _tag: "Accepted" }).pipe(
           // The session's connection is up, so this returns at once.
           Effect.andThen(Option.isNone(chosenBackend) ? learnBackend : Effect.void),
           Effect.andThen(announce)
         ),
-        signedIn: observe().pipe(
-          Effect.flatMap(({ value }) => value._tag === "Refused" ? startOver : announce)
+        signedIn: Ref.get(observed).pipe(
+          Effect.flatMap((seen) => seen._tag === "Refused" ? startOver : announce)
         ),
         settle: Effect.gen(function*() {
-          const { revision, value } = yield* Ref.get(observed)
-          if (value._tag !== "Refused") return
-          if (keyOf(yield* credential) !== value.key && (yield* Ref.get(observed)).revision === revision) {
-            yield* startOver
-          }
+          const seen = yield* Ref.get(observed)
+          if (seen._tag !== "Refused" || seen.key === undefined) return
+          if (keyOf(yield* credential) !== seen.key && (yield* Ref.get(observed)) === seen) yield* startOver
         })
       })
     })

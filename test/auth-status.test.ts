@@ -431,7 +431,6 @@ describe("auth/status_update", () => {
       yield* Effect.gen(function*() {
         const auth = yield* AuthStatus
         yield* auth.current
-        yield* auth.refused
         const updates: Array<string> = []
         yield* auth.listen((status) =>
           Effect.sync(() => {
@@ -450,6 +449,21 @@ describe("auth/status_update", () => {
         yield* Fiber.join(login)
         yield* Deferred.succeed(release, undefined)
         yield* Fiber.join(old)
+        assert.deepStrictEqual(updates, ["not_required"])
+
+        // Simulate a notification queued behind the RPC's publication lock.
+        const queued = yield* Deferred.make<void>()
+        const send = yield* Deferred.make<void>()
+        yield* auth.listen((status, isCurrent) => Effect.gen(function*() {
+          yield* Deferred.succeed(queued, undefined)
+          yield* Deferred.await(send)
+          if (isCurrent()) updates.push(status.state)
+        }))
+        const delayed = yield* auth.signedIn.pipe(Effect.forkChild)
+        yield* Deferred.await(queued)
+        yield* auth.current
+        yield* Deferred.succeed(send, undefined)
+        yield* Fiber.join(delayed)
         assert.deepStrictEqual(updates, ["not_required"])
       }).pipe(Effect.provide(layer))
     }))
