@@ -39,6 +39,7 @@
     "diagnostics": "effect-tsgo diagnostics --project tsconfig.json",
     "verify": "npm run check && npm run lint && npm test && npm run build",
     "smoke:t3": "node scripts/t3-smoke.ts",
+    "verify:lacp": "node scripts/verify-lacp.ts",
     "capture:frames": "node scripts/capture-frames.ts",
     "acp:check": "node scripts/acp-check.ts",
     "spike:durable": "tsc -p spike/durable && vitest run --config spike/durable/vitest.config.ts"
