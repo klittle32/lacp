@@ -7,6 +7,7 @@ import { NodePath, NodeServices } from "@effect/platform-node"
 import {
   Array as Arr,
   type Cause,
+  Chunk,
   Context,
   Deferred,
   Duration,
@@ -118,9 +119,9 @@ export const startWith = <E>(
     const input = yield* Queue.unbounded<string, Cause.Done>()
     const output = yield* Queue.unbounded<string>()
     const messages = yield* PubSub.unbounded<Message>()
-    const updates = yield* Ref.make<ReadonlyArray<any>>([])
-    const agentRequests = yield* Ref.make<ReadonlyArray<Message>>([])
-    const agentNotifications = yield* Ref.make<ReadonlyArray<Message>>([])
+    const updates = yield* Ref.make(Chunk.empty<any>())
+    const agentRequests = yield* Ref.make(Chunk.empty<Message>())
+    const agentNotifications = yield* Ref.make(Chunk.empty<Message>())
     const policy = yield* Ref.make<PermissionPolicy>(allowOnce)
     const pending = new Map<number, Deferred.Deferred<Message>>()
     let nextId = 1000
@@ -161,17 +162,22 @@ export const startWith = <E>(
         Effect.gen(function*() {
           const line = yield* Queue.take(output)
           const message = (yield* Schema.decodeEffect(Json)(line).pipe(Effect.orDie)) as Message
-          yield* PubSub.publish(messages, message)
+          // Subscribers can inspect history immediately after waking. Never
+          // publish a request before it is recorded or after answering it.
           if (message.method === "session/update") {
-            yield* Ref.update(updates, (all) => [...all, message.params])
+            yield* Ref.update(updates, Chunk.append(message.params))
           } else if (message.method !== undefined && message.id !== undefined) {
-            yield* Ref.update(agentRequests, (all) => [...all, message])
+            yield* Ref.update(agentRequests, Chunk.append(message))
+          } else if (message.method !== undefined) {
+            yield* Ref.update(agentNotifications, Chunk.append(message))
+          }
+          yield* PubSub.publish(messages, message)
+          if (message.method !== undefined && message.id !== undefined) {
             const answer = (yield* Ref.get(policy))(message.params)
             if (answer !== UNANSWERED) yield* write({ jsonrpc: "2.0", id: message.id, result: answer })
-          } else if (message.method !== undefined) {
-            yield* Ref.update(agentNotifications, (all) => [...all, message])
-          } else if (message.id !== undefined && typeof message.id === "number") {
+          } else if (message.method === undefined && typeof message.id === "number") {
             const waiter = pending.get(message.id)
+            pending.delete(message.id)
             if (waiter !== undefined) yield* Deferred.succeed(waiter, message)
           }
         })
@@ -207,24 +213,23 @@ export const startWith = <E>(
             if (predicate(message)) return message
           }
         }).pipe(Effect.scoped),
-      updates: Ref.get(updates).pipe(Effect.map((all) => Arr.map(all, (p) => p.update))),
+      updates: Ref.get(updates).pipe(Effect.map((all) => Arr.map(Chunk.toReadonlyArray(all), (p) => p.update))),
       update: (predicate, from = 0) =>
         Effect.gen(function*() {
           const subscription = yield* PubSub.subscribe(messages)
-          const seen = pipe(
-            (yield* Ref.get(updates)).slice(from),
-            Arr.map((p) => p.update),
-            Arr.findFirst(predicate),
-            Option.getOrUndefined
-          )
-          if (seen !== undefined) return seen
+          // An update may already be recorded when its notification arrives. Only the history
+          // determines which updates the cursor includes. Publication just wakes the reader.
+          let cursor = from
           while (true) {
-            const message = yield* PubSub.take(subscription)
-            if (message.method === "session/update" && predicate(message.params.update)) return message.params.update
+            const history = yield* Ref.get(updates)
+            const found = pipe(history, Chunk.drop(cursor), Chunk.findFirst((params) => predicate(params.update)))
+            if (Option.isSome(found)) return found.value.update
+            cursor = Math.max(cursor, history.length)
+            yield* PubSub.take(subscription)
           }
         }).pipe(Effect.scoped),
-      agentRequests: Ref.get(agentRequests),
-      agentNotifications: Ref.get(agentNotifications),
+      agentRequests: Ref.get(agentRequests).pipe(Effect.map(Chunk.toReadonlyArray)),
+      agentNotifications: Ref.get(agentNotifications).pipe(Effect.map(Chunk.toReadonlyArray)),
       setPermissionPolicy: (p) => Ref.set(policy, p),
       profile: Context.get(context, AcpClient).profile
     }
