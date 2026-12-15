@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import {
   Array as Arr,
-  type Cause,
+  Cause,
   Context,
   Deferred,
   Effect,
@@ -31,9 +31,10 @@ const gated = Effect.gen(function*() {
   const input = yield* Queue.unbounded<Uint8Array, Cause.Done>()
   const entered = yield* Deferred.make<void>()
   const gate = yield* Deferred.make<void>()
+  const ended = yield* Deferred.make<void>()
   const written: Array<string> = []
   const stdio = Stdio.layerTest({
-    stdin: Stream.fromQueue(input),
+    stdin: Stream.fromQueue(input).pipe(Stream.onEnd(Deferred.succeed(ended, undefined))),
     stdout: () => Sink.forEach((line) =>
       Deferred.succeed(entered, undefined).pipe(
         Effect.andThen(Deferred.await(gate)),
@@ -66,6 +67,8 @@ const gated = Effect.gen(function*() {
     release,
     gate,
     entered: Deferred.await(entered),
+    ended: Deferred.await(ended),
+    failInput: Queue.failCause(input, Cause.die("broken stdin")),
     eof: Queue.end(input)
   }
 })
@@ -108,6 +111,91 @@ describe("stdio transport", () => {
       assert.deepStrictEqual(written, ["a\n", "b\n", "c\n"])
     }))
 
+  it.effect("drains both control replies when stdout resumes after EOF", () =>
+    Effect.gen(function*() {
+      const { close, ended, entered, eof, feed, peer, release, written } = yield* gated
+      const serving = yield* peer.serve(Method.router([])).pipe(Effect.ensuring(close), Effect.forkChild)
+      yield* feed("{")
+      yield* entered
+      yield* feed("[]")
+      yield* eof
+      yield* ended
+      yield* TestClock.adjust("500 millis")
+      yield* release
+      yield* Fiber.join(serving)
+      const reply = Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ code: Schema.Int }) }))
+      const decode = Schema.decodeEffect(reply)
+      const replies = yield* Effect.forEach(written, (line) => decode(line))
+      assert.deepStrictEqual(Arr.map(replies, (r) => r.error.code), [-32700, -32600])
+    }))
+
+  it.effect("finishes queued notifications in order when a handler resumes after EOF", () =>
+    Effect.gen(function*() {
+      const { close, ended, eof, feed, peer } = yield* gated
+      const started = yield* Deferred.make<void>()
+      const resume = yield* Deferred.make<void>()
+      const completed: Array<number> = []
+      const router = Method.router([
+        Method.handleNotification(Note, ({ n }) => Effect.gen(function*() {
+          if (n === 1) {
+            yield* Deferred.succeed(started, undefined)
+            yield* Deferred.await(resume)
+          }
+          completed.push(n)
+        }))
+      ])
+      const serving = yield* peer.serve(router).pipe(Effect.ensuring(close), Effect.forkChild)
+      yield* feed("{\"jsonrpc\":\"2.0\",\"method\":\"note\",\"params\":{\"n\":1}}")
+      yield* Deferred.await(started)
+      yield* feed("{\"jsonrpc\":\"2.0\",\"method\":\"note\",\"params\":{\"n\":2}}")
+      yield* eof
+      yield* ended
+      yield* TestClock.adjust("500 millis")
+      yield* Deferred.succeed(resume, undefined)
+      yield* Fiber.join(serving)
+      assert.deepStrictEqual(completed, [1, 2])
+    }))
+
+  for (const stop of ["deadline", "stdin failure", "stdout failure", "interruption", "overflow"]) {
+    it.effect(`interrupts blocked workers and abandons queued jobs on ${stop}`, () =>
+      Effect.gen(function*() {
+        const { close, ended, entered, eof, failInput, feed, gate, peer, release, written } = yield* gated
+        const interrupted = yield* Deferred.make<void>()
+        const started: Array<number> = []
+        const serving = yield* Effect.forkChild(peer.serve(Method.router([
+          Method.handleNotification(Note, ({ n }) => Effect.gen(function*() {
+            started.push(n)
+            if (n === 1) {
+              return yield* Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)))
+            }
+          }))
+        ])))
+        yield* feed("{\"jsonrpc\":\"2.0\",\"method\":\"note\",\"params\":{\"n\":1}}")
+        yield* feed("{\"jsonrpc\":\"2.0\",\"method\":\"note\",\"params\":{\"n\":2}}")
+        // The reader has admitted both notifications by the time the sink sees this reply.
+        yield* feed("[]")
+        yield* entered
+        yield* feed("{")
+        if (stop === "deadline") {
+          yield* eof
+          yield* ended
+          yield* TestClock.adjust("999 millis")
+          assert.isFalse(yield* Deferred.isDone(interrupted))
+          yield* TestClock.adjust(1)
+        } else if (stop === "stdin failure") yield* failInput
+        else if (stop === "stdout failure") yield* Deferred.die(gate, "broken stdout")
+        else if (stop === "interruption") yield* Fiber.interrupt(serving)
+        else yield* feed(Str.repeat("[]\n", 64))
+        const exit = yield* Fiber.await(serving)
+        assert.isTrue(stop === "interruption" ? Exit.hasInterrupts(exit) : Exit.isSuccess(exit))
+        assert.isTrue(yield* Deferred.isDone(interrupted))
+        yield* release
+        yield* close
+        assert.deepStrictEqual(started, [1])
+        assert.strictEqual(written.length, stop === "interruption" || stop === "overflow" ? 1 : 0)
+      }))
+  }
+
   it.effect("interrupts a stalled writer immediately on abort", () =>
     Effect.gen(function*() {
       const { abort, entered, send, written } = yield* gated
@@ -143,7 +231,7 @@ describe("stdio transport", () => {
       yield* Fiber.join(cleanup)
     }))
 
-  it.effect("ends the peer on sustained control overload instead of spawning unlimited error replies", () =>
+  it.effect("ends the peer on control queue overflow instead of spawning unlimited error replies", () =>
     Effect.gen(function*() {
       const { entered, feed, peer, send } = yield* gated
       const serving = yield* Effect.forkChild(peer.serve(Method.router([])))
