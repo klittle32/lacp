@@ -13,7 +13,20 @@
  * like an identifier. Anything else, including a field Letta adds tomorrow,
  * becomes a placeholder.
  */
-import { Array as Arr, Filter, Option, pipe, Predicate, Record as Rec, Schema, Stream, String as Str } from "effect"
+import {
+  Array as Arr,
+  Effect,
+  FileSystem,
+  Filter,
+  Option,
+  Path,
+  pipe,
+  Predicate,
+  Record as Rec,
+  Schema,
+  Stream,
+  String as Str
+} from "effect"
 
 /** One frame from a trace log: `received` from Letta (`letta <-`) or `sent` to it (`letta ->`). */
 export interface CapturedFrame {
@@ -237,11 +250,41 @@ export const sanitizedFrames = <E, R>(bytes: Stream.Stream<Uint8Array, E, R>) =>
     Stream.map(({ direction, frame }): CapturedFrame => ({ direction, frame: sanitizeFrame(frame) }))
   )
 
-/** Every frame in a trace log, in order and sanitized. */
-export const captureFrames = (log: string): ReadonlyArray<CapturedFrame> =>
-  pipe(
-    Str.split(log, "\n"),
-    Arr.map(parseTraceLine),
-    Arr.getSomes,
-    Arr.map((captured): CapturedFrame => ({ direction: captured.direction, frame: sanitizeFrame(captured.frame) }))
-  )
+const encodeFixture = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown, { space: 2 }))
+
+class NoLettaFrames extends Schema.TaggedError<NoLettaFrames, { readonly brand: unique symbol }>()(
+  "NoLettaFrames",
+  { message: Schema.String }
+) {}
+
+/** Publish a nonempty fixture only after its writer has closed. */
+export const captureFrames = Effect.fn("captureFrames")(function*(log: string, out: string) {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  // Create the file privately from the first byte. Renaming publishes its mode too.
+  const directory = yield* fs.makeTempDirectoryScoped({ directory: path.dirname(out) })
+  const temporary = path.join(directory, "frames.json")
+  const counts = yield* Effect.scoped(Effect.gen(function*() {
+    const encoder = new TextEncoder()
+    const destination = yield* fs.open(temporary, { flag: "wx", mode: 0o600 })
+    const write = (text: string) => destination.writeAll(encoder.encode(text))
+    let total = 0
+    let received = 0
+    yield* write("[")
+    yield* sanitizedFrames(fs.stream(log)).pipe(Stream.runForEach(Effect.fnUntraced(function*(item) {
+      const encoded = yield* encodeFixture(item)
+      yield* write(`${total === 0 ? "" : ","}\n${encoded}`)
+      total++
+      if (item.direction === "received") received++
+    })))
+    if (total === 0) {
+      return yield* new NoLettaFrames({
+        message: `No Letta frames in ${log}. Record a new trace with LACP_CAPTURE_WIRE=true and LACP_LOG_LEVEL=trace.`
+      })
+    }
+    yield* write("\n]\n")
+    return { received, total }
+  }))
+  yield* fs.rename(temporary, out)
+  return counts
+}, Effect.scoped)

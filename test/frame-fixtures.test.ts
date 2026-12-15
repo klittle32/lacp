@@ -18,8 +18,7 @@ import {
   Stream,
   String as Str
 } from "effect"
-import { Command } from "effect/cli"
-import { capture } from "../scripts/capture-frames.ts"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import {
   type CapturedFrame,
   captureFrames,
@@ -39,10 +38,12 @@ const capturedLog = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const file = yield* path.fromFileUrl(new URL("./fixtures/letta-trace.txt", import.meta.url))
-  const log = yield* fs.readFileString(file)
+  const bytes = yield* fs.readFile(file)
   // The frames are `unknown`; the tests read into them freely.
-  const frames: ReadonlyArray<{ readonly direction: string; readonly frame: any }> = captureFrames(log)
-  return { log, frames }
+  const frames: ReadonlyArray<{ readonly direction: string; readonly frame: any }> = yield* Stream.runCollect(
+    sanitizedFrames(Stream.succeed(bytes))
+  )
+  return { log: new TextDecoder().decode(bytes), frames }
 }).pipe(Effect.provide(NodeServices.layer))
 
 /** What the fixture log holds that must not survive. */
@@ -70,17 +71,35 @@ const PRIVATE = [
 ]
 
 describe("capture-frames command", () => {
-  const command = Command.runWith(capture, { version: "1" })
   const setup = Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const directory = yield* fs.makeTempDirectoryScoped()
     const input = path.join(directory, "trace.log")
     const out = path.join(directory, "fixture.json")
-    const run = Effect.scoped(command([input, out]))
+    const run = captureFrames(input, out)
     const files = fs.readDirectory(directory)
     return { fs, input, out, run, files }
   })
+
+  it.live("runs the capture CLI as a subprocess and publishes only a successful capture", () =>
+    Effect.gen(function*() {
+      const { fs, input, out } = yield* setup
+      const path = yield* Path.Path
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+      const script = yield* path.fromFileUrl(new URL("../scripts/capture-frames.ts", import.meta.url))
+      const run = spawner.exitCode(ChildProcess.make(process.execPath, [script, input, out]))
+      const raw = yield* Schema.encodeEffect(Json)({ type: "example", note: "private" })
+      yield* fs.writeFileString(input, `message="letta <-" message=${yield* Schema.encodeEffect(Json)(raw)}`)
+      assert.strictEqual(yield* run, 0)
+      const fixture = yield* fs.readFileString(out)
+      assert.deepStrictEqual(yield* Schema.decodeEffect(Json)(fixture), [
+        { direction: "received", frame: { type: "example", note: TEXT } }
+      ])
+      yield* fs.writeFileString(input, "message=\"letta <-\" message=\"420 characters\"")
+      assert.strictEqual(yield* run, 1)
+      assert.strictEqual(yield* fs.readFileString(out), fixture)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 20000)
 
   it.live("replaces a private fixture with the sanitized frames and keeps it private", () =>
     Effect.gen(function*() {
@@ -111,22 +130,32 @@ describe("capture-frames command", () => {
       assert.deepStrictEqual(yield* files, ["trace.log"])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.live("preserves the old fixture and removes the temporary directory on a write failure", () =>
+  it.live("preserves the old fixture if writing the opening bracket, frame or closing bracket fails", () =>
     Effect.gen(function*() {
       const { files, fs, input, out, run } = yield* setup
-      yield* fs.writeFileString(input, (yield* capturedLog).log)
+      yield* fs.writeFileString(input, `message="letta <-" message={"type":"example"}`)
       yield* fs.writeFileString(out, "original")
-      // Open the real temporary file, but give the writer a read-only descriptor.
-      const error = yield* run.pipe(
-        Effect.provideService(FileSystem.FileSystem, {
-          ...fs,
-          open: (file, options) => fs.open(file, options).pipe(Effect.andThen(fs.open(file)))
-        }),
-        Effect.flip
-      )
-      assert.strictEqual(error._tag, "PlatformError")
-      assert.strictEqual(yield* fs.readFileString(out), "original")
-      assert.sameMembers(yield* files, ["trace.log", "fixture.json"])
+      // Send just the chosen write to a read-only descriptor. All earlier writes reach the temporary file.
+      const readOnly = yield* fs.open(input)
+      for (const failAt of [1, 2, 3]) {
+        let writes = 0
+        const error = yield* run.pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            open: (file, options) => fs.open(file, options).pipe(Effect.map((handle) => {
+              const write = handle.writeAll.bind(handle)
+              return Object.assign(handle, {
+                writeAll: (bytes: Uint8Array) => ++writes === failAt ? readOnly.writeAll(bytes) : write(bytes)
+              })
+            }))
+          }),
+          Effect.flip
+        )
+        assert.strictEqual(error._tag, "PlatformError")
+        assert.strictEqual(writes, failAt)
+        assert.strictEqual(yield* fs.readFileString(out), "original")
+        assert.sameMembers(yield* files, ["trace.log", "fixture.json"])
+      }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live("discards a partial fixture on interruption", () =>
@@ -153,10 +182,14 @@ describe("capture-frames command", () => {
 describe("frame fixtures", () => {
   it.effect("streaming capture handles single bytes and split lines", () =>
     Effect.gen(function*() {
-      const { frames, log } = yield* capturedLog
+      const log =
+        "message=\"letta ->\" message={\"type\":\"input\"}\r\nmessage=\"letta <-\" message={\"type\":\"input_response\"}"
       const bytes = new TextEncoder().encode(log)
       const chunks = Stream.fromIterable(bytes).pipe(Stream.map((byte) => Uint8Array.of(byte)))
-      assert.deepStrictEqual(yield* Stream.runCollect(sanitizedFrames(chunks)), frames)
+      assert.deepStrictEqual(yield* Stream.runCollect(sanitizedFrames(chunks)), [
+        { direction: "sent", frame: { type: "input" } },
+        { direction: "received", frame: { type: "input_response" } }
+      ])
     }))
 
   it.effect.prop("a split UTF-8 space inside a frame still triggers credential redaction", [
