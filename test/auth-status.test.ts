@@ -487,6 +487,67 @@ describe("auth/status_update", () => {
       }).pipe(Effect.provide(layer))
     }))
 
+  it.effect("cancelling a login probe preserves an acceptance still reading credentials", () =>
+    Effect.gen(function*() {
+      const { layer, pause } = yield* withCredentialGate
+      yield* Effect.gen(function*() {
+        const auth = yield* AuthStatus
+        assert.strictEqual((yield* auth.current).state, "unauthenticated")
+        const updates: Array<string> = []
+        yield* auth.listen((status) => Effect.sync(() => {
+          updates.push(status.state)
+        }))
+        const accepted = yield* pause(auth.accepted)
+        const login = yield* pause(auth.signedIn)
+        yield* login.cancel
+        yield* accepted.finish
+        assert.deepStrictEqual(updates, ["authenticated"])
+      }).pipe(Effect.provide(layer))
+    }))
+
+  it.effect("a login cancelled while waiting to publish leaves an older notification eligible", () =>
+    Effect.gen(function*() {
+      const { layer, pause } = yield* withCredentialGate
+      yield* Effect.gen(function*() {
+        const auth = yield* AuthStatus
+        yield* auth.current
+        const updates: Array<string> = []
+        const waiting = yield* Deferred.make<void>()
+        let block = true
+        yield* auth.listen((status, isCurrent) => Effect.gen(function*() {
+          if (block) {
+            block = false
+            yield* Deferred.succeed(waiting, undefined)
+            return yield* Effect.never
+          }
+          if (isCurrent()) updates.push(status.state)
+        }))
+        const accepted = yield* pause(auth.accepted)
+        const login = yield* Effect.forkChild(auth.signedIn)
+        yield* Deferred.await(waiting)
+        yield* Fiber.interrupt(login)
+        yield* accepted.finish
+        assert.deepStrictEqual(updates, ["authenticated"])
+      }).pipe(Effect.provide(layer))
+    }))
+
+  it.effect("a newer published login suppresses a slow earlier announcement", () =>
+    Effect.gen(function*() {
+      const { layer, pause } = yield* withCredentialGate
+      yield* Effect.gen(function*() {
+        const auth = yield* AuthStatus
+        yield* auth.current
+        const updates: Array<string> = []
+        yield* auth.listen((status) => Effect.sync(() => {
+          updates.push(status.state)
+        }))
+        const accepted = yield* pause(auth.accepted)
+        yield* auth.signedIn
+        yield* accepted.finish
+        assert.deepStrictEqual(updates, ["authenticated"])
+      }).pipe(Effect.provide(layer))
+    }))
+
   it.effect("a cancelled status query leaves the queued sign-in notification current", () =>
     Effect.gen(function*() {
       const { layer, pause } = yield* withCredentialGate

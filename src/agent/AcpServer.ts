@@ -268,14 +268,15 @@ export class AcpServer extends Context.Service<AcpServer, {
       })
 
       /** `auth/status_update`, when the status differs from the last one sent. */
-      const sendAuthUpdate = (status: AuthStatusReport, isCurrent: () => boolean) =>
+      const sendAuthUpdate = (status: AuthStatusReport, isCurrent: () => boolean, markPublished: Effect.Effect<void>) =>
         SynchronizedRef.updateEffect(authSent, (last) => {
           // A status query can supersede this notification while it waits for the lock.
           if (!isCurrent()) return Effect.succeed(last)
           const next = authSnapshot(status)
-          return Option.isNone(last) || sameAuthStatus(last.value, next)
+          const sent = Option.isNone(last) || sameAuthStatus(last.value, next)
             ? Effect.succeed(last)
             : peer.notify(V2.AuthStatusUpdate, next).pipe(Effect.as(Option.some(next)))
+          return sent.pipe(Effect.tap(markPublished))
         })
 
       /** `auth/status`. From the first one on, lacp follows the status for this client. */

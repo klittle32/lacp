@@ -121,7 +121,11 @@ type Observation =
 
 const observations = (last: Observation, epoch = 0) => ({ last, epoch, issued: 0, pending: 0 })
 
-type Listener = (status: AuthStatusReport, isCurrent: () => boolean) => Effect.Effect<void>
+type Listener = (
+  status: AuthStatusReport,
+  isCurrent: () => boolean,
+  markPublished: Effect.Effect<void>
+) => Effect.Effect<void>
 
 /** How long the status waits for Letta Code: to be found, and for a starting App Server to say which backend it runs. */
 const LETTA_WAIT = Duration.seconds(10)
@@ -222,16 +226,25 @@ export class AuthStatus extends Context.Service<AuthStatus, {
         return resolve({ backend: yield* backend, credential: has, evidence })
       })
 
-      // A keychain read may finish after a newer login check has already announced.
-      // Do not hold the lookup lock across credential IO or a listener callback.
-      let announcement = 0
+      // Reads can finish out of order. Only publication supersedes an older
+      // report. Cancellation while reading or waiting to send costs no update.
+      let issued = 0
+      let published = 0
+      const markPublished = (ticket: number) => Effect.sync(() => {
+        if (ticket > published) published = ticket
+      })
       const announce = Effect.gen(function*() {
         const hear = yield* Ref.get(listener)
         if (Option.isNone(hear)) return
-        const ticket = ++announcement
+        const ticket = ++issued
         const status = yield* report
-        const isCurrent = () => ticket === announcement
-        if (isCurrent()) yield* hear.value(status, isCurrent)
+        const isCurrent = () => ticket > published
+        if (!isCurrent()) return
+        // A serialized listener can mark delivery before releasing its lock.
+        // For other listeners, successful return is the publication boundary.
+        const sent = markPublished(ticket)
+        yield* hear.value(status, isCurrent, sent)
+        yield* sent
       })
 
       // The App Server already owns the connection. Share only an ongoing
@@ -274,17 +287,16 @@ export class AuthStatus extends Context.Service<AuthStatus, {
       })
       const current = Effect.gen(function*() {
         yield* checkBackend
-        // Supersede earlier notifications only after the replacement read succeeds.
-        const ticket = announcement
+        const ticket = ++issued
         const status = yield* report
-        if (ticket === announcement) announcement++
+        yield* markPublished(ticket)
         return status
       })
 
       const restart = SynchronizedRef.updateEffect(looking, (existing) =>
         Effect.gen(function*() {
           generation++
-          announcement++
+          published = ++issued
           yield* Ref.set(backendSeen, Option.none())
           yield* resetEvidence({ _tag: "Nothing" })
           if (Option.isSome(existing)) yield* Fiber.interrupt(existing.value.fiber)
