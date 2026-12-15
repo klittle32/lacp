@@ -142,6 +142,11 @@ describe("AgentResolver", () => {
       yield* fake.on("agent_retrieve", (command: any) => missing(command.agent_id))
       const absent = yield* resolver.retrieve(fake.connection, "agent-x").pipe(Effect.flip)
       assert.strictEqual(absent._tag, "AgentNotFound")
+      const uuid = "agent-01234567-89ab-401f-8abc-0123456789ab"
+      assert.strictEqual((yield* resolver.retrieve(fake.connection, uuid).pipe(Effect.flip))._tag, "AgentNotFound")
+      yield* fake.on("agent_retrieve", () => ({ agent: null, error: "401 Unauthorized" }))
+      const refused = yield* resolver.retrieve(fake.connection, "agent-x").pipe(Effect.flip)
+      assert.isTrue(refused._tag === "AgentUnavailable" && refused.auth)
       for (const error of ["Agent authentication credentials not found", "Agent agent-y not found"]) {
         yield* fake.on("agent_retrieve", () => ({ success: false, agent: null, error }))
         assert.strictEqual(

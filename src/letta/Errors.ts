@@ -43,6 +43,8 @@ export type LettaError = LettaNotFound | LettaUnsupported | LettaStartFailed | L
 
 const authPattern = /\b(unauthori[sz]ed|401|api key|not logged in|login|credentials|authenticat)/i
 
+export const isAuthMessage = (message: string) => authPattern.test(message)
+
 const agentNotFoundPattern = /^agent (?:with ID )?(\S+) not found[.!]?$/i
 
 /**

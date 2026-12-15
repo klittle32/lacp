@@ -73,7 +73,7 @@ export const unavailable = (error: LettaError) =>
 
 /** A failed request about `agentId`: Letta not having the agent, or any other failure. */
 export const agentFailure = (agentId: string, hint = "") => (error: LettaError) =>
-  isAgentNotFound(error) && !isAuthFailure(error) && Str.includes(error.message, ` ${agentId} `)
+  isAgentNotFound(error) && Str.includes(error.message, ` ${agentId} `)
     ? new AgentNotFound({ message: `Letta has no agent ${agentId}${hint}` })
     : unavailable(error)
 
