@@ -337,7 +337,8 @@ export class SessionIds extends Context.Service<SessionIds, {
         // A write may have superseded either disk read. Validate against the
         // current record before caching a reverse lookup.
         const names = (id: string | undefined): id is string =>
-          id !== undefined && Option.exists(records.get(id) ?? Option.none(), (r) => r.conversationId === conversationId)
+          id !== undefined &&
+          Option.exists(records.get(id) ?? Option.none(), (r) => r.conversationId === conversationId)
         const indexedId = sessions.get(conversationId) ?? Option.getOrUndefined(sessionId)
         if (names(indexedId)) {
           sessions.set(conversationId, indexedId)

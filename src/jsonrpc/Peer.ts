@@ -351,7 +351,9 @@ export const makePeer = Effect.fnUntraced(function*(
 
   const sendCancel = (id: number) =>
     Schema.encodeEffect(CancelRequest.params)({ requestId: id }).pipe(
-      Effect.flatMap((params) => control.offer(write({ jsonrpc: "2.0", method: cancelMethod, params }), "cancellation")),
+      Effect.flatMap((params) =>
+        control.offer(write({ jsonrpc: "2.0", method: cancelMethod, params }), "cancellation")
+      ),
       Effect.ignore
     )
 

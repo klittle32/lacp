@@ -310,7 +310,10 @@ describe("stdio transport", () => {
       const { close, entered, eof, feed, peer, release, send, written } = yield* gated
       const answered = yield* Deferred.make<void>()
       const serving = yield* Effect.forkChild(peer.serve(Method.router([
-        Method.handle(Ask, () => afterResponse(Deferred.succeed(answered, undefined).pipe(Effect.asVoid)).pipe(Effect.as("up")))
+        Method.handle(
+          Ask,
+          () => afterResponse(Deferred.succeed(answered, undefined).pipe(Effect.asVoid)).pipe(Effect.as("up"))
+        )
       ])))
       yield* send("first")
       yield* entered
