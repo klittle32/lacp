@@ -430,12 +430,7 @@ export const onTurnFinished = Effect.fnUntraced(function*(deps: Deps, session: S
   const turn = session.turn
   // Nothing is running, so this is the late end of a turn lacp ended before seeing any of its runs.
   if (Option.isNone(turn) && session.foreground === "idle") return
-  if (Option.isSome(turn) && turn.value.phase._tag === "Submitted") {
-    turn.value.phase = Turn.Phase.Submitted({ ...turn.value.phase, early: Option.some(frame) })
-    return
-  }
-  // A turn that finished before ours was dequeued belongs to earlier (background) work.
-  if (Option.isSome(turn) && turn.value.phase._tag === "Queued") return
+  if (Option.isSome(turn) && !Turn.takeFinish(turn.value, frame)) return
   const stopReason = Translator.stopReasonOf(frame.stop_reason)
   const message = frame.error ?? Option.getOrUndefined(Option.flatMap(turn, (t) => t.error))
   if (frame.usage !== undefined && frame.usage !== null && Option.isSome(session.settings.contextWindow)) {
@@ -469,7 +464,7 @@ export const onTurnFinished = Effect.fnUntraced(function*(deps: Deps, session: S
     // Letta's own turn is over, so a compaction it left unreported will not be reported any more.
     yield* closeCompaction(deps, session, unfinishedCompaction(stopReason))
     if (Option.isSome(turn)) {
-      turn.value.phase = Turn.Phase.Held({ result, followUp: false })
+      Turn.hold(turn.value, result)
       // The time until the work reports back (its follow-up turn starts) or the turn ends.
       if (background) yield* TurnTrace.openWait(turn.value.trace, "background")
     } else session.heldWork = Option.some(result)
@@ -801,8 +796,7 @@ const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame:
   // Letta started the turn of an answer lacp sent: its echo is the first of it.
   const otid = decodeDeltaOtid(frame.delta)
   if (Option.isSome(otid)) session.answers.delete(otid.value.otid)
-  if (Option.isSome(session.turn) && Turn.waitingForBackground(session.turn.value)) {
-    session.turn.value.phase = Turn.Phase.Held({ ...session.turn.value.phase, followUp: true })
+  if (Option.isSome(session.turn) && Turn.beginFollowUp(session.turn.value)) {
     yield* endWait(session, "background")
     yield* logTurn(session, "The background work reported back; following Letta's follow-up turn")
   }

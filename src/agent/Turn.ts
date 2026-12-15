@@ -5,7 +5,7 @@
  * (earlier background work), so where a turn is decides which of Letta's
  * reports are its own.
  */
-import { Data, type Deferred, type Option } from "effect"
+import { Data, type Deferred, Option } from "effect"
 import type { ErrorInfo, StopReason } from "../domain/Events.ts"
 import type { TurnFinished } from "../letta/Protocol.ts"
 import type { TurnTrace } from "./TurnTrace.ts"
@@ -67,16 +67,52 @@ export const started = (turn: Turn): boolean =>
     Held: () => true
   })
 
-/** Letta started the turn: it dequeued or echoed the input. */
+/** A start may be seen before input acknowledgement, or after queueing. */
+export const onStart = (phase: Phase): Phase =>
+  Phase.$match(phase, {
+    Submitted: (submitted) => Phase.Submitted({ ...submitted, started: true }),
+    Queued: () => Phase.Running(),
+    Running: (running) => running,
+    Held: (held) => held
+  })
+
+export const onAcceptance = (phase: Phase, queued: boolean): Phase =>
+  phase._tag !== "Submitted" ? phase : phase.started || !queued ? Phase.Running() : Phase.Queued()
+
+/** Before confirmation, remember the finish. While queued, it belongs to earlier work. */
+export const onFinish = (phase: Phase, frame: TurnFinished): { readonly next: Phase; readonly handle: boolean } =>
+  Phase.$match(phase, {
+    Submitted: (submitted) => ({
+      next: Phase.Submitted({ ...submitted, early: Option.some(frame) }),
+      handle: false
+    }),
+    Queued: (next) => ({ next, handle: false }),
+    Running: (next) => ({ next, handle: true }),
+    Held: (next) => ({ next, handle: true })
+  })
+
 export const start = (turn: Turn): void => {
-  if (turn.phase._tag === "Submitted") turn.phase = Phase.Submitted({ ...turn.phase, started: true })
-  else if (turn.phase._tag === "Queued") turn.phase = Phase.Running()
+  turn.phase = onStart(turn.phase)
 }
 
-/** Letta acknowledged the input, queued behind earlier work or not. */
 export const accept = (turn: Turn, queued: boolean): void => {
-  if (turn.phase._tag !== "Submitted") return
-  turn.phase = turn.phase.started || !queued ? Phase.Running() : Phase.Queued()
+  turn.phase = onAcceptance(turn.phase, queued)
+}
+
+export const takeFinish = (turn: Turn, frame: TurnFinished): boolean => {
+  const { handle, next } = onFinish(turn.phase, frame)
+  turn.phase = next
+  return handle
+}
+
+export const hold = (turn: Turn, result: TurnResult): void => {
+  turn.phase = Phase.Held({ result, followUp: false })
+}
+
+export const beginFollowUp = (turn: Turn): boolean => {
+  if (!waitingForBackground(turn)) return false
+  turn.phase = Phase.Held({ ...turn.phase, followUp: true })
+  return true
 }
 
 /** Waiting for the turn's background work only: Letta ended it and no follow-up has started. */
