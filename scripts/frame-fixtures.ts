@@ -17,12 +17,12 @@ import {
   Array as Arr,
   Effect,
   FileSystem,
-  Filter,
   Option,
   Path,
   pipe,
   Predicate,
   Record as Rec,
+  Result,
   Schema,
   Stream,
   String as Str
@@ -219,7 +219,9 @@ const sanitizeObject = (record: { readonly [key: string]: unknown }, key: string
 export const sanitizeFrame = (frame: unknown): unknown =>
   Predicate.isObject(frame) ? sanitizeObject(frame, "", true) : sanitize(frame, "", "", false)
 
-const TRACE = /(?:^| )message="letta (<-|->)" message=/
+// Check only the discriminator. A capture must keep fields and frame types lacp doesn't yet understand.
+const isFrame = Schema.is(Schema.Struct({ type: Schema.String.check(Schema.isPattern(/\S/)) }))
+const TRACE = /(?:^| )message="letta (<-|->)"( message=)?/
 const BARE_WORD = /^\S*/
 
 /** The logfmt value at the start of `text`: a JSON-quoted string, or a bare word. */
@@ -227,27 +229,39 @@ const logfmtValue = (text: string): Option.Option<string> => {
   if (!Str.startsWith(text, "\"")) return Option.fromNullishOr(BARE_WORD.exec(text)?.[0])
   let end = 1
   while (end < text.length && text[end] !== "\"") end += text[end] === "\\" ? 2 : 1
+  if (end + 1 < text.length && text[end + 1] !== " ") return Option.none()
   return decodeJsonString(Str.slice(text, 0, end + 1))
 }
 
-/** Reads the frame a trace line logged; any other log line is `None`. */
-export const parseTraceLine = (line: string): Option.Option<CapturedFrame> => {
-  const match = TRACE.exec(line)
-  if (match === null) return Option.none()
-  return pipe(
-    logfmtValue(Str.slice(line, match.index + match[0].length)),
-    Option.flatMap(decodeJson),
-    Option.map((frame): CapturedFrame => ({ direction: match[1] === "<-" ? "received" : "sent", frame }))
-  )
+class InvalidLettaFrame extends Schema.TaggedError<InvalidLettaFrame, { readonly brand: unique symbol }>()(
+  "InvalidLettaFrame",
+  { line: Schema.Int }
+) {
+  override get message() {
+    return `Invalid Letta frame at line ${this.line}. Record a new trace with LACP_CAPTURE_WIRE=true and LACP_LOG_LEVEL=trace.`
+  }
 }
 
-/** Sanitize each message before reading the next batch of trace lines. */
+/** Ignore unrelated log lines, but never publish only the readable subset of a Letta trace. */
 export const sanitizedFrames = <E, R>(bytes: Stream.Stream<Uint8Array, E, R>) =>
   bytes.pipe(
     Stream.decodeText(),
     Stream.splitLines,
-    Stream.filterMap(Filter.fromPredicateOption(parseTraceLine)),
-    Stream.map(({ direction, frame }): CapturedFrame => ({ direction, frame: sanitizeFrame(frame) }))
+    Stream.zipWithIndex,
+    Stream.filterMapEffect(([line, index]) => {
+      const match = TRACE.exec(line)
+      if (match === null) return Effect.succeed(Result.failVoid)
+      const frame = match[2] === undefined ? Option.none() : pipe(
+        logfmtValue(Str.slice(line, match.index + match[0].length)),
+        Option.flatMap(decodeJson),
+        Option.filter(isFrame)
+      )
+      if (Option.isNone(frame)) return Effect.fail(new InvalidLettaFrame({ line: index + 1 }))
+      return Effect.succeed(Result.succeed<CapturedFrame>({
+        direction: match[1] === "<-" ? "received" : "sent",
+        frame: sanitizeFrame(frame.value)
+      }))
+    })
   )
 
 const encodeFixture = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown, { space: 2 }))
