@@ -145,6 +145,17 @@ describe("McpClient over Streamable HTTP", () => {
       assert.deepStrictEqual(versions.slice(-2), ["2025-06-18", "2025-06-18"])
     }).pipe(Effect.scoped, Effect.provide(TestLayer)))
 
+  it.live("accepts only the matching unambiguous reply on a POST stream", () =>
+    Effect.gen(function*() {
+      const { held, url } = yield* startHttpServer
+      const mcp = yield* connect({ _tag: "Http", name: "web", url, headers: {} }, options)
+      const other = yield* Effect.forkScoped(mcp.callTool("hold", {}, "30 seconds"))
+      yield* held
+      const result = yield* mcp.callTool("mixed", {}, "10 seconds")
+      assert.deepStrictEqual(result.content, [{ type: "text", text: "correct" }])
+      assert.isUndefined(other.pollUnsafe())
+    }).pipe(Effect.scoped, Effect.provide(TestLayer)))
+
   it.live("interrupts an outstanding POST while the session stays usable", () =>
     Effect.gen(function*() {
       const { aborted, held, url } = yield* startHttpServer

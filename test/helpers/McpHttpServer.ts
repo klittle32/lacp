@@ -14,6 +14,7 @@ const decodeJson = (value: unknown) => Effect.runSync(Schema.decodeUnknownEffect
 
 interface HttpFixture {
   url: string
+  heldId?: unknown
   readonly held: Deferred.Deferred<void>
   readonly aborted: Deferred.Deferred<void>
   /** The `mcp-session-id` header of every POST, in order. */
@@ -78,8 +79,26 @@ const handleMcp = (fixture: HttpFixture) => (req: IncomingMessage, res: ServerRe
       fixture.versions.push(header("mcp-protocol-version"))
       const message: any = decodeJson(body)
       if (message.method === "tools/call" && message.params.name === "hold") {
+        fixture.heldId = message.id
         res.once("close", () => Deferred.doneUnsafe(fixture.aborted, Effect.void))
         Deferred.doneUnsafe(fixture.held, Effect.void)
+        return
+      }
+      if (message.method === "tools/call" && message.params.name === "mixed") {
+        const item = (id: unknown, text: string) => ({
+          jsonrpc: "2.0",
+          id,
+          result: { content: [{ type: "text", text }] }
+        })
+        const frame = (data: unknown) => `data: ${encodeJson(data)}\n\n`
+        send({
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+          body: frame(item(fixture.heldId, "wrong call")) +
+            frame({ ...item(message.id, "ambiguous"), method: "progress" }) +
+            frame({ ...item(message.id, "invalid"), error: { code: 1, message: "both" } }) +
+            frame(item(message.id, "correct"))
+        })
         return
       }
       send(answer(message))
