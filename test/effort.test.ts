@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Array as Arr, Deferred, Effect, Fiber, Layer, Option, pipe, Ref } from "effect"
 import { LettaAppServer } from "../src/letta/AppServer.ts"
+import { LettaRequestFailed } from "../src/letta/Errors.ts"
 import { initializeHybrid, initializeV1, projectDir, sent, setupV2, start, startWith } from "./helpers/AcpClient.ts"
 import * as Fake from "./helpers/FakeLetta.ts"
 
@@ -59,14 +60,18 @@ describe("effort", () => {
       assert.deepStrictEqual((yield* updates(fake)).at(-1), { model_id: "sonnet-low", model_handle: Fake.MODEL })
     }))
 
-  it.live("reports a rejected model with its quoted handle as invalid config", () =>
+  it.live("reports a rejected model with Letta's model_id message as invalid config", () =>
     Effect.gen(function*() {
       const fake = yield* Fake.make
       const { client, sessionId } = yield* setupV2(fake)
       yield* prompt(client, sessionId)
-      yield* fake.on("update_model", () => ({ success: false, error: `Unknown model '${Fake.BYOK_MODEL}'` }))
+      yield* fake.on("update_model", () => ({
+        success: false,
+        error: "Model not found. Provide a valid model_id from list_models or a model_handle."
+      }))
       const reply = yield* set(client, sessionId, "model", Fake.BYOK_MODEL)
       assert.strictEqual(reply.error?.code, -32602)
+      assert.deepStrictEqual(reply.error?.data, { configId: "model", value: Fake.BYOK_MODEL })
     }))
 
   it.live("keeps the effort when switching to a model that sets it with `letta model set`", () =>
@@ -192,8 +197,42 @@ describe("effort", () => {
       yield* fake.on("conversation_update", () => ({ success: false, error: "Invalid reasoning effort 'low'" }))
       const rejected = yield* set(client, sessionId, "reasoning_effort", "low")
       assert.strictEqual(rejected.error?.code, -32602)
+      assert.deepStrictEqual(rejected.error?.data, { configId: "reasoning_effort", value: "low" })
       // `letta model set` refuses levels such a model does not advertise, so it is not used.
       assert.isFalse(Arr.some(yield* Ref.get(fake.cliCalls), (args) => args[1] === "set"))
+    }))
+
+  it.live("reports a BYOK effort CliFailure as invalid config", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      // Letta Code's `letta model set` refusal for an effort the provider rejects.
+      const cli = (args: ReadonlyArray<string>) => {
+        const reasoning = args.indexOf("--reasoning")
+        if (
+          args[0] === "model" && args[1] === "set" &&
+          Option.exists(Arr.get(args, reasoning + 1), (effort) => effort === "low")
+        ) {
+          return Effect.fail(
+            new LettaRequestFailed({
+              command: `letta ${Arr.join(args, " ")}`,
+              reason: "CliFailure",
+              message: "Invalid reasoning effort 'low'"
+            })
+          )
+        }
+        return fake.cli(args)
+      }
+      const client = yield* startWith(LettaAppServer.layerConnection(fake.connection, cli), {
+        config: { agentId: Option.some(Fake.AGENT_ID) }
+      })
+      yield* client.request("initialize", initializeHybrid)
+      const created = yield* client.request("session/new", { cwd: "/work" })
+      const sessionId = created.result.sessionId as string
+      yield* prompt(client, sessionId)
+      yield* set(client, sessionId, "model", Fake.BYOK_MODEL)
+      const rejected = yield* set(client, sessionId, "reasoning_effort", "low")
+      assert.strictEqual(rejected.error?.code, -32602)
+      assert.deepStrictEqual(rejected.error?.data, { configId: "reasoning_effort", value: "low" })
     }))
 
   it.live("accepts the earlier `effort` id", () =>

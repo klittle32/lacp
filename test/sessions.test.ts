@@ -211,6 +211,22 @@ describe("sessions use existing agents only", () => {
       assert.strictEqual((yield* sent(fake, "runtime_start")).length, 0)
     }))
 
+  it.live("treats Letta Cloud's 404 detail as a missing configured agent (-32002)", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const gone = "agent-11111111-2222-4333-8444-555555555555"
+      yield* fake.on(
+        "agent_retrieve",
+        () => ({ success: false, agent: null, error: `404 {"detail":"Agent with ID ${gone} not found"}` })
+      )
+      const client = yield* startOnHost(fake, { agentId: gone, lastAgent: "agent-host" })
+      const created = yield* client.request("session/new", { cwd: yield* projectDir })
+      assert.strictEqual(created.error?.code, NOT_FOUND)
+      assert.include(created.error?.message, gone)
+      assert.include(created.error?.message, "LETTA_AGENT_ID")
+      assert.strictEqual((yield* sent(fake, "runtime_start")).length, 0)
+    }))
+
   it.live("reports a configured agent that cannot be looked up as what it is, not as missing", () =>
     Effect.gen(function*() {
       const fake = yield* Fake.make

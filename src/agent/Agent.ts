@@ -1293,10 +1293,21 @@ export class Agent extends Context.Service<Agent, {
             return yield* handleOf(session, turn, release)
           }
           // Letta's disposition is fixed, but replay may still hold these updates.
-          // Keep buffering finishes until the client has seen the turn begin.
+          // Publish the turn's begin while holding the live gate so a terminal
+          // loop_error that already called completeTurn cannot interleave its
+          // idle with this fiber's UserMessage/running (and wedge foreground).
           const queued = accepted.disposition === "queued"
-          yield* emit(session, { _tag: "UserMessage", messageId: clientMessageId, content: blocks })
-          yield* setForeground(deps, session, "running")
+          const published = yield* Semaphore.withPermits(session.live, 1)(Effect.gen(function*() {
+            if (!owns(session, turn)) return false
+            // Raw client: we already hold `session.live`; `live.emit` would nest.
+            yield* client.emit(session.id, { _tag: "UserMessage", messageId: clientMessageId, content: blocks })
+            if (session.foreground !== "running") {
+              session.foreground = "running"
+              yield* client.emit(session.id, { _tag: "State", state: "running" })
+            }
+            return true
+          }))
+          if (!published) return yield* handleOf(session, turn, release)
           const early = Turn.accept(turn, queued)
           trace.disposition = Option.some(turn.phase._tag === "Queued" ? "queued" : "started")
           yield* TurnTrace.step(trace, "accepted")
@@ -1428,6 +1439,12 @@ export class Agent extends Context.Service<Agent, {
           // Work of Letta's own that was only kept open for its questions ends with them.
           if (Option.isSome(session.heldWork)) {
             yield* completeTurn(deps, session, { stopReason: "cancelled", error: Option.none() }, "cancel")
+            return
+          }
+          // A late publish after a terminal error can leave foreground running with no turn.
+          if (session.foreground !== "idle" && Option.isNone(session.finishing)) {
+            session.foreground = "idle"
+            yield* emit(session, { _tag: "State", state: "idle", stopReason: "cancelled" })
           }
           return
         }
