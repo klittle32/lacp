@@ -29,6 +29,8 @@ export const RequestMessage = Schema.Struct({
 export type RequestMessage = typeof RequestMessage.Type
 
 export const NotificationMessage = Schema.Struct({
+  // A request with an invalid id must not fall through to a notification.
+  id: Schema.optionalKey(Schema.Never),
   jsonrpc: Version,
   method: Schema.String,
   params: Schema.optionalKey(Schema.Unknown)
@@ -36,6 +38,7 @@ export const NotificationMessage = Schema.Struct({
 export type NotificationMessage = typeof NotificationMessage.Type
 
 export const SuccessMessage = Schema.Struct({
+  error: Schema.optionalKey(Schema.Never),
   jsonrpc: Version,
   id: RequestId,
   result: Schema.Unknown
@@ -43,6 +46,7 @@ export const SuccessMessage = Schema.Struct({
 export type SuccessMessage = typeof SuccessMessage.Type
 
 export const FailureMessage = Schema.Struct({
+  result: Schema.optionalKey(Schema.Never),
   jsonrpc: Version,
   id: RequestId,
   error: ErrorObject
