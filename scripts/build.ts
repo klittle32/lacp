@@ -48,10 +48,11 @@ const program = Effect.gen(function*() {
   const handle = yield* spawner.spawn(ChildProcess.make(process.execPath, [entry, "--version"], {
     cwd: root,
     stdin: "ignore",
+    forceKillAfter: "2 seconds",
     stdout: "inherit",
     stderr: "inherit"
   }))
-  const code = yield* handle.exitCode
+  const code = yield* handle.exitCode.pipe(Effect.timeout("15 seconds"))
   if (code !== 0) return yield* Effect.die(`the bundle exited with ${code} on --version`)
   // Keep stdin open until we see the actual stdio response. A banner or a
   // log on stdout must fail this check just as it would break an editor.
@@ -68,6 +69,7 @@ const program = Effect.gen(function*() {
   }))
   const child = yield* spawner.spawn(ChildProcess.make(process.execPath, [entry, "--acp-version", "2"], {
     cwd: root,
+    forceKillAfter: "2 seconds",
     extendEnv: false,
     env: {},
     stdin: { stream: Stream.make(new TextEncoder().encode(`${request}\n`)), endOnDone: false },
