@@ -29,12 +29,12 @@ export const capture = Command.make(
     // Create the file privately from the first byte. Renaming publishes its mode too.
     const directory = yield* fs.makeTempDirectoryScoped({ directory: path.dirname(out) })
     const temporary = path.join(directory, "frames.json")
-    const encoder = new TextEncoder()
-    let total = 0
-    let received = 0
-    yield* Effect.scoped(Effect.gen(function*() {
+    const { received, total } = yield* Effect.scoped(Effect.gen(function*() {
+      const encoder = new TextEncoder()
       const destination = yield* fs.open(temporary, { flag: "wx", mode: 0o600 })
       const write = (text: string) => destination.writeAll(encoder.encode(text))
+      let total = 0
+      let received = 0
       yield* write("[")
       yield* sanitizedFrames(fs.stream(log)).pipe(Stream.runForEach(Effect.fnUntraced(function*(item) {
         const encoded = yield* encodeFixture(item)
@@ -48,6 +48,7 @@ export const capture = Command.make(
         })
       }
       yield* write("\n]\n")
+      return { received, total }
     }))
     yield* fs.rename(temporary, out)
     yield* Effect.logInfo(
