@@ -2,7 +2,7 @@
  * The agent core's errors, as the ACP server maps them onto JSON-RPC errors.
  */
 import { Schema } from "effect"
-import { isAgentNotFound, isAuthFailure, type LettaError } from "../letta/Errors.ts"
+import { isAgentNotFound, isAuthFailure, type LettaError, namesMissingAgent } from "../letta/Errors.ts"
 
 export class SessionNotFound extends Schema.TaggedError<SessionNotFound, { readonly brand: unique symbol }>()(
   "SessionNotFound",
@@ -73,7 +73,9 @@ export const unavailable = (error: LettaError) =>
 
 /** A failed request about `agentId`: Letta not having the agent, or any other failure. */
 export const agentFailure = (agentId: string, hint = "") => (error: LettaError) =>
-  isAgentNotFound(error) ? new AgentNotFound({ message: `Letta has no agent ${agentId}${hint}` }) : unavailable(error)
+  isAgentNotFound(error) && namesMissingAgent(error.message, agentId)
+    ? new AgentNotFound({ message: `Letta has no agent ${agentId}${hint}` })
+    : unavailable(error)
 
 /** Letta rejecting a config change means the value is invalid; any other failure means Letta is unavailable. */
 export const configFailure = (configId: string, value: string) => (error: LettaError) =>

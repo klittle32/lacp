@@ -43,7 +43,13 @@ export type LettaError = LettaNotFound | LettaUnsupported | LettaStartFailed | L
 
 const authPattern = /\b(unauthori[sz]ed|401|api key|not logged in|login|credentials|authenticat)/i
 
-const agentNotFoundPattern = /\bagent\b.*\bnot found\b/i
+export const isAuthMessage = (message: string) => authPattern.test(message)
+
+const agentNotFoundPattern = /^agent (?:with ID )?(\S+) not found[.!]?$/i
+
+/** A missing-agent response must name the agent we actually asked for. */
+export const namesMissingAgent = (message: string, agentId: string) =>
+  agentNotFoundPattern.exec(message)?.[1] === agentId
 
 /**
  * Does this failure mean Letta does not have the agent? Letta Code reports only
