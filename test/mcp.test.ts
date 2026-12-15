@@ -1,6 +1,6 @@
 import { NodePath, NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Array as Arr, Deferred, Effect, Fiber, Layer, Option, Path, pipe, PubSub, Schema, String as Str } from "effect"
+import { Array as Arr, Effect, Layer, Option, Path, pipe, PubSub, Schema, String as Str } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { pathToFileURL } from "node:url"
 import * as Bridge from "../src/mcp/Bridge.ts"
@@ -149,10 +149,11 @@ describe("McpClient over Streamable HTTP", () => {
     Effect.gen(function*() {
       const { aborted, held, url } = yield* startHttpServer
       const mcp = yield* connect({ _tag: "Http", name: "web", url, headers: {} }, options)
-      const call = yield* Effect.forkScoped(mcp.callTool("hold", {}, "30 seconds"))
-      yield* Deferred.await(held)
-      yield* Fiber.interrupt(call)
-      yield* Deferred.await(aborted).pipe(Effect.timeout("2 seconds"))
+      yield* Effect.scoped(Effect.gen(function*() {
+        yield* Effect.forkScoped(mcp.callTool("hold", {}, "30 seconds"))
+        yield* held
+      }))
+      yield* aborted.pipe(Effect.timeout("2 seconds"))
       assert.strictEqual((yield* mcp.tools).length, 1)
     }).pipe(Effect.scoped, Effect.provide(TestLayer)))
 

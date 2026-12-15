@@ -12,7 +12,7 @@ const Json = Schema.fromJsonString(Schema.Unknown)
 const encodeJson = (value: unknown) => Effect.runSync(Schema.encodeEffect(Json)(value))
 const decodeJson = (value: unknown) => Effect.runSync(Schema.decodeUnknownEffect(Json)(value))
 
-export interface HttpFixture {
+interface HttpFixture {
   url: string
   readonly held: Deferred.Deferred<void>
   readonly aborted: Deferred.Deferred<void>
@@ -105,4 +105,10 @@ export const startHttpServer = Effect.acquireRelease(
     })
   }),
   ({ server }) => Effect.callback<void>((resume) => void server.close(() => resume(Effect.void)))
-).pipe(Effect.map(({ fixture }) => fixture))
+).pipe(Effect.map(({ fixture }) => ({
+  url: fixture.url,
+  sessions: fixture.sessions,
+  versions: fixture.versions,
+  held: Deferred.await(fixture.held),
+  aborted: Deferred.await(fixture.aborted)
+})))
