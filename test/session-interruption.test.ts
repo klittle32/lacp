@@ -267,7 +267,7 @@ it.live("starts a fresh v1 tool projection after an interrupted initial replay",
       message_type: "tool_call_message",
       tool_call: { tool_call_id: "tool-1", name: "Read", arguments: "{\"file_path\":\"/work/a\"}" }
     }
-    const tail = []
+    const tail: Array<{ id: string; message_type: string; content: string }> = []
     for (let n = 2; n <= 22; n++) tail.push({ id: `row-${n}`, message_type: "assistant_message", content: "x" })
     yield* fake.on("conversation_messages_list", () => ({
       success: true,
