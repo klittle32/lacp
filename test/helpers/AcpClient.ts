@@ -217,18 +217,15 @@ export const startWith = <E>(
       update: (predicate, from = 0) =>
         Effect.gen(function*() {
           const subscription = yield* PubSub.subscribe(messages)
-          const seen = pipe(
-            yield* Ref.get(updates),
-            Chunk.drop(from),
-            Chunk.toReadonlyArray,
-            Arr.map((p) => p.update),
-            Arr.findFirst(predicate),
-            Option.getOrUndefined
-          )
-          if (seen !== undefined) return seen
+          // An update may already be recorded when its notification arrives. Only the history
+          // determines which updates the cursor includes. Publication just wakes the reader.
+          let cursor = from
           while (true) {
-            const message = yield* PubSub.take(subscription)
-            if (message.method === "session/update" && predicate(message.params.update)) return message.params.update
+            const history = yield* Ref.get(updates)
+            const found = pipe(history, Chunk.drop(cursor), Chunk.findFirst((params) => predicate(params.update)))
+            if (Option.isSome(found)) return found.value.update
+            cursor = Math.max(cursor, history.length)
+            yield* PubSub.take(subscription)
           }
         }).pipe(Effect.scoped),
       agentRequests: Ref.get(agentRequests).pipe(Effect.map(Chunk.toReadonlyArray)),
