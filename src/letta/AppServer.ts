@@ -18,7 +18,7 @@ import {
   Layer,
   Option,
   pipe,
-  PubSub,
+  type PubSub,
   Record as Rec,
   Redacted,
   Schema,
@@ -34,6 +34,7 @@ import { Host } from "../Host.ts"
 import * as Pending from "../jsonrpc/Pending.ts"
 import { LettaDisconnected, type LettaError, LettaRequestFailed, LettaStartFailed } from "./Errors.ts"
 import { LettaExecutable, type LettaInstall, spawnable } from "./Executable.ts"
+import * as FrameRouter from "./FrameRouter.ts"
 import * as Login from "./Login.ts"
 import {
   AppServerInfo,
@@ -73,6 +74,7 @@ export interface LettaConnection {
   /** Sends a command without awaiting a response. */
   send(command: Command): Effect.Effect<void, LettaDisconnected>
   /** Subscribes to all frames that are not responses to `call`s. */
+  readonly watchRuntime: FrameRouter.FrameRouter["watch"]
   readonly subscribe: Effect.Effect<PubSub.Subscription<Frame>, never, Scope.Scope>
   readonly isAlive: Effect.Effect<boolean>
   /** Fails once the connection is lost. */
@@ -316,7 +318,7 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
           )
         )
         const writer = yield* socket.writer
-        const frames = yield* PubSub.unbounded<Frame>()
+        const frames = yield* FrameRouter.make
         let nextId = 0
 
         const route = (text: string) =>
@@ -326,7 +328,7 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
               Option.match(decodeHeader(raw), {
                 onNone: () => Effect.logDebug("Ignoring a Letta frame without a type"),
                 onSome: (header) => {
-                  const publish = PubSub.publish(frames, { header, raw }).pipe(Effect.asVoid)
+                  const publish = frames.publish({ header, raw })
                   // The id of a control request is its own (an approval response answers it), not a call's.
                   if (header.request_id === undefined || header.type === "control_request") return publish
                   const requestId = header.request_id
@@ -417,7 +419,8 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
           info,
           call,
           send,
-          subscribe: PubSub.subscribe(frames),
+          subscribe: frames.subscribe,
+          watchRuntime: frames.watch,
           isAlive: pending.isClosed.pipe(Effect.map((closed) => !closed)),
           closed: pending.closed
         })

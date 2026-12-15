@@ -17,8 +17,9 @@ import {
   Schema,
   String as Str
 } from "effect"
-import type { Frame, LettaConnection, Reply } from "../../src/letta/AppServer.ts"
+import type { LettaConnection, Reply } from "../../src/letta/AppServer.ts"
 import { LettaRequestFailed } from "../../src/letta/Errors.ts"
+import * as FrameRouter from "../../src/letta/FrameRouter.ts"
 import { type Command, FrameHeader } from "../../src/letta/Protocol.ts"
 
 /** Answers a command: with a response, or with an Effect producing one (e.g. one that never ends). */
@@ -205,7 +206,7 @@ export const captured = (conversationId: string, frame: unknown): Record<string,
 }
 
 export const make = Effect.gen(function*() {
-  const frames = yield* PubSub.unbounded<Frame>()
+  const frames = yield* FrameRouter.make
   const runtimes = yield* Ref.make(0)
   const commands = yield* Ref.make<ReadonlyArray<Command>>([])
   const sent = yield* PubSub.unbounded<Command>()
@@ -224,7 +225,7 @@ export const make = Effect.gen(function*() {
   const emit = (frame: Record<string, unknown>) =>
     Schema.decodeUnknownEffect(FrameHeader)(frame).pipe(
       Effect.orDie,
-      Effect.flatMap((header) => PubSub.publish(frames, { header, raw: frame })),
+      Effect.flatMap((header) => frames.publish({ header, raw: frame })),
       Effect.asVoid
     )
 
@@ -395,10 +396,12 @@ export const make = Effect.gen(function*() {
         return decoded
       }),
     send: (command) => record(command),
-    subscribe: Effect.acquireRelease(
-      Ref.update(runtimes, Number.increment),
-      () => Ref.update(runtimes, Number.decrement)
-    ).pipe(Effect.andThen(PubSub.subscribe(frames))),
+    subscribe: frames.subscribe,
+    watchRuntime: (target) =>
+      Effect.acquireRelease(
+        Ref.update(runtimes, Number.increment),
+        () => Ref.update(runtimes, Number.decrement)
+      ).pipe(Effect.andThen(frames.watch(target))),
     isAlive: Effect.succeed(true),
     closed: Effect.never
   }

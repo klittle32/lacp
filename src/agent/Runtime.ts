@@ -41,7 +41,7 @@ export const startRuntime = Effect.fnUntraced(
   function*(conn: LettaConnection, parent: Scope.Scope, target: RuntimeTarget) {
     const scope = yield* Scope.fork(parent)
     return yield* Effect.gen(function*() {
-      const subscription = yield* Scope.provide(conn.subscribe, scope)
+      const { subscription, bind } = yield* Scope.provide(conn.watchRuntime(target.conversationId), scope)
       const response = yield* conn.call(
         (request_id) => ({
           type: "runtime_start",
@@ -67,6 +67,7 @@ export const startRuntime = Effect.fnUntraced(
           auth: false
         })
       }
+      yield* bind(response.runtime.conversation_id)
       const started: StartedRuntime = { scope, subscription, response, runtime: response.runtime }
       return started
     }).pipe(Effect.onError(() => Scope.close(scope, Exit.void)))
