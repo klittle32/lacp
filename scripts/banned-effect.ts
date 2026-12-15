@@ -1,5 +1,8 @@
 import { Array as Arr, Option, pipe, String as Str } from "effect"
 
+/** Only stand-alone JavaScript fixture processes are outside the Effect gate. */
+export const isFixtureProcess = (relative: string) => /^test\/fixtures\/[^/]+\.mjs$/.test(relative)
+
 export interface BannedEffectProblem {
   readonly line: number
   readonly message: string

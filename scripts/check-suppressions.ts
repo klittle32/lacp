@@ -1,6 +1,6 @@
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Array as Arr, Console, Effect, FileSystem, Path, Schema, String as Str } from "effect"
-import { bannedEffectProblems } from "./banned-effect.ts"
+import { bannedEffectProblems, isFixtureProcess } from "./banned-effect.ts"
 import { suppressionProblems } from "./suppressions.ts"
 
 class EffectGateFailed extends Schema.TaggedError<EffectGateFailed, { readonly brand: unique symbol }>()(
@@ -39,9 +39,7 @@ const program = Effect.gen(function*() {
     for (const problem of suppressionProblems(text)) {
       problems.push(`${relative}:${problem.line}: ${problem.message}`)
     }
-    const fixtureScript = Str.startsWith(relative, "test/fixtures/") && !Str.endsWith(relative, ".ts") &&
-      !Str.endsWith(relative, ".tsx")
-    if (!fixtureScript) {
+    if (!isFixtureProcess(relative)) {
       for (const problem of bannedEffectProblems(text, relative)) {
         problems.push(`${relative}:${problem.line}: ${problem.message}`)
       }

@@ -1,10 +1,19 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Array as Arr, pipe } from "effect"
-import { bannedEffectProblems } from "../scripts/banned-effect.ts"
+import { bannedEffectProblems, isFixtureProcess } from "../scripts/banned-effect.ts"
 
 const problemsFor = (source: string, file = "src/example.ts") => bannedEffectProblems(source, file)
 
 describe("banned Effect slips", () => {
+  it("only exempts top-level .mjs fixture processes", () => {
+    assert.isTrue(isFixtureProcess("test/fixtures/server.mjs"))
+    for (const ext of ["js", "cjs", "ts", "tsx", "mts", "cts"]) {
+      assert.isFalse(isFixtureProcess("test/fixtures/server." + ext))
+    }
+    assert.isFalse(isFixtureProcess("test/fixtures/nested/server.mjs"))
+    assert.isFalse(isFixtureProcess("src/server.mjs"))
+  })
+
   it("reports aliased, bracket, and globalThis spellings", () => {
     const source = `
       const { parse, stringify } = JSON
