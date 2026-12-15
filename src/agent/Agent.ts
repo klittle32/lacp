@@ -1216,7 +1216,7 @@ export class Agent extends Context.Service<Agent, {
             const early = turn.phase._tag === "Submitted" ? turn.phase.early : Option.none()
             if (owns(session, turn) && Option.isNone(session.finishing)) session.turn = Option.none()
             session.ownMessages.delete(clientMessageId)
-            return Option.isSome(early) ? onTurnFinished(deps, session, early.value) : Effect.void
+            return Option.isSome(early) ? onTurnFinished(deps, session, early.value.frame) : Effect.void
           })
           // The agent is told the session's roots with the first prompt after they changed (Workspace.ts).
           const listing = session.roots.length === 0 && Option.match(session.toldRoots, {
@@ -1298,12 +1298,12 @@ export class Agent extends Context.Service<Agent, {
             ).pipe(Effect.ignore, Effect.forkIn(layerScope))
             return yield* handleOf(session, turn, release)
           }
-          // Keep buffering a finish while acceptance waits behind replay.
-          // Nothing terminal may overtake these two client updates.
+          // Letta's disposition is fixed, but replay may still hold these updates.
+          // Keep buffering finishes until the client has seen the turn begin.
+          const queued = accepted.disposition === "queued"
           yield* emit(session, { _tag: "UserMessage", messageId: clientMessageId, content: blocks })
           yield* setForeground(deps, session, "running")
-          const early = turn.phase._tag === "Submitted" ? turn.phase.early : Option.none()
-          Turn.accept(turn, accepted.disposition === "queued")
+          const early = Turn.accept(turn, queued)
           trace.disposition = Option.some(turn.phase._tag === "Queued" ? "queued" : "started")
           yield* TurnTrace.step(trace, "accepted")
           if (turn.phase._tag === "Queued") yield* TurnTrace.openWait(trace, "letta_queue")
@@ -1312,8 +1312,7 @@ export class Agent extends Context.Service<Agent, {
             session,
             turn.phase._tag === "Queued" ? "Letta queued the prompt" : "Letta accepted the prompt"
           )
-          // With nothing ahead of it in Letta's queue, an early turn_finished can only be ours.
-          if (Option.isSome(early) && Turn.started(turn)) yield* onTurnFinished(deps, session, early.value)
+          if (Option.isSome(early) && owns(session, turn)) yield* onTurnFinished(deps, session, early.value)
           const handle = yield* handleOf(session, turn, release)
           // A cancel that came before Letta's answer waited for it (see `cancel`).
           if (turn.cancelRequested) yield* handle.cancel
@@ -1423,10 +1422,8 @@ export class Agent extends Context.Service<Agent, {
           return
         }
         const turn = session.turn.value
-        // Letta has not answered the prompt's `input` yet, so nobody knows whether there is a turn
-        // to cancel. Ending it now would report the end of a turn that was never reported as
-        // begun, and Letta's answer would then begin it again. The cancel waits for the answer:
-        // an accepted turn is cancelled right after it began, a refused prompt has none.
+        // Letta may still refuse the prompt, or replay may be holding its running state.
+        // Apply the cancel after publishing an accepted turn. A refused prompt has none.
         if (turn.phase._tag === "Submitted") {
           turn.cancelRequested = true
           yield* logTurn(session, "Cancelling the turn once Letta has answered its prompt")

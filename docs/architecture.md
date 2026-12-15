@@ -676,10 +676,13 @@ Cancellation sends `abort_message` and ends the turn as soon as Letta acknowledg
 of an aborted turn only once the model request settles, which takes as long as the model stays silent. If Letta
 has nothing to abort and never reports the end of the turn, the turn is ended locally after 15 seconds. Either way
 the turn's late output and end are dropped. A queued input (Letta still finishing earlier work) only counts as
-started once Letta dequeues or echoes it, so a `turn_finished` for the earlier work cannot end the new turn. These
-rules are the turn's phases in `src/agent/Turn.ts`: Submitted (sent, not yet acknowledged), Queued, Running, and
-Held (waiting for background work). A Submitted turn is not cancelled until Letta has answered its `input` (see
-"A prompt interrupted while it is inserted").
+started once Letta dequeues or echoes it, so a `turn_finished` for the earlier work cannot end the new turn.
+
+A turn stays Submitted until Letta accepts its `input` and lacp publishes the prompt echo and running state.
+Replay can hold those updates after acknowledgement. Each buffered finish records whether a matching start
+had arrived **before that finish**. For a queued input, only a finish after that start belongs to the prompt.
+An immediately started input needs no separate start signal. The other phases in `src/agent/Turn.ts` are
+Queued, Running and Held (waiting for background work).
 
 ### Compactions
 
@@ -898,8 +901,8 @@ cannot take it back, so the prompt is treated as inserted from the moment its `i
   until it has the turn's handle: the `input` call, the idempotency record, the "told" directories, the
   `user_message` and `running`. Before that it is interruptible only where the table says "withdrawn". An
   interrupt in between used to leave a turn Letta ran with nobody to end it, and the session stayed `running`.
-- **A cancel waits for Letta's answer.** A turn that is `Submitted` is not ended by `Agent.cancel`: the cancel is
-  noted on the turn (`cancelRequested`) and applied when the receipt arrives. Ending it earlier reported an `idle`
+- **A cancel waits for publication.** A cancel while the turn is `Submitted` is recorded on the turn
+  (`cancelRequested`) and applied once lacp has announced the accepted turn. Ending it earlier reported an `idle`
   for a turn that had no `running`, and the receipt then reported `running` with nothing left to end it.
 - **Accepted:** the prompt is inserted as usual (`user_message`, `running`, its key recorded), then cancelled as
   any accepted turn is: `abort_message`, and `idle` with `cancelled`. v2 answers the prompt with its receipt

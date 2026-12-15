@@ -5,7 +5,7 @@
  * (earlier background work), so where a turn is decides which of Letta's
  * reports are its own.
  */
-import { Data, type Deferred, type Option } from "effect"
+import { Data, type Deferred, Option } from "effect"
 import type { ErrorInfo, StopReason } from "../domain/Events.ts"
 import type { TurnFinished } from "../letta/Protocol.ts"
 import type { TurnTrace } from "./TurnTrace.ts"
@@ -17,11 +17,13 @@ export interface TurnResult {
 
 export type Phase = Data.TaggedEnum<{
   /**
-   * Letta has not acknowledged the input yet. It may already have started the
-   * turn, and a `turn_finished` that arrives meanwhile is kept (`early`):
-   * once the input is acknowledged, it is the turn's if the turn had started.
+   * Waiting for Letta's acknowledgement or for the client to be told the
+   * turn began. A finish records whether a matching start had already arrived.
    */
-  Submitted: { readonly started: boolean; readonly early: Option.Option<TurnFinished> }
+  Submitted: {
+    readonly started: boolean
+    readonly early: Option.Option<{ readonly frame: TurnFinished; readonly started: boolean }>
+  }
   /** Acknowledged, but Letta is still on earlier work, whose end is not the turn's. */
   Queued: {}
   Running: {}
@@ -44,8 +46,8 @@ export interface Turn {
   readonly preexisting: ReadonlySet<string>
   phase: Phase
   /**
-   * A cancel arrived while the turn was `Submitted`. It is applied once Letta
-   * has answered the `input`: only then is it known whether there is a turn.
+   * A cancel arrived while the turn was `Submitted`. Apply it once the client
+   * has been told the accepted turn began.
    */
   cancelRequested: boolean
   /** An error Letta reported in the turn's stream, for its end. */
@@ -73,10 +75,15 @@ export const start = (turn: Turn): void => {
   else if (turn.phase._tag === "Queued") turn.phase = Phase.Running()
 }
 
-/** Letta acknowledged the input, queued behind earlier work or not. */
-export const accept = (turn: Turn, queued: boolean): void => {
-  if (turn.phase._tag !== "Submitted") return
-  turn.phase = turn.phase.started || !queued ? Phase.Running() : Phase.Queued()
+/**
+ * The client has been told the turn began. Only replay a finish this input owns.
+ * A queued prompt's later dequeue or echo cannot claim an earlier turn's end.
+ */
+export const accept = (turn: Turn, queued: boolean): Option.Option<TurnFinished> => {
+  const phase = turn.phase
+  if (phase._tag !== "Submitted") return Option.none()
+  turn.phase = phase.started || !queued ? Phase.Running() : Phase.Queued()
+  return Option.flatMap(phase.early, (end) => !queued || end.started ? Option.some(end.frame) : Option.none())
 }
 
 /** Waiting for the turn's background work only: Letta ended it and no follow-up has started. */
