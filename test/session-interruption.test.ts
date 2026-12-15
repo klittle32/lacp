@@ -5,7 +5,6 @@
 import { NodePath, NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { Context, Effect, Exit, Fiber, Layer, Logger, Option, Scheduler, String as Str } from "effect"
-import * as Arr from "effect/Array"
 import * as Digest from "effect/crypto/Digest"
 import * as SecureRandom from "effect/crypto/SecureRandom"
 import { FetchHttpClient } from "effect/http"
@@ -268,7 +267,8 @@ it.live("starts a fresh v1 tool projection after an interrupted initial replay",
       message_type: "tool_call_message",
       tool_call: { tool_call_id: "tool-1", name: "Read", arguments: "{\"file_path\":\"/work/a\"}" }
     }
-    const tail = Arr.map(Arr.range(2, 22), (n) => ({ id: `row-${n}`, message_type: "assistant_message", content: "x" }))
+    const tail = []
+    for (let n = 2; n <= 22; n++) tail.push({ id: `row-${n}`, message_type: "assistant_message", content: "x" })
     yield* fake.on("conversation_messages_list", () => ({
       success: true,
       has_more: false,
