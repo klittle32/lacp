@@ -75,8 +75,12 @@ export const unavailable = (error: LettaError) =>
 export const agentFailure = (agentId: string, hint = "") => (error: LettaError) =>
   isAgentNotFound(error) ? new AgentNotFound({ message: `Letta has no agent ${agentId}${hint}` }) : unavailable(error)
 
-/** Letta rejecting a config change means the value is invalid; any other failure means Letta is unavailable. */
+// A rejected request may be a failed read or a backend error. Only blame a value when
+// a settings write explicitly rejects the model or its reasoning level.
+const rejectedValue = /\b(?:unsupported|invalid|unknown|unrecognized) (?:model|reasoning|effort)\b/i
+
 export const configFailure = (configId: string, value: string) => (error: LettaError) =>
-  error._tag === "LettaRequestFailed" && error.reason === "Rejected" && !isAuthFailure(error)
+  error._tag === "LettaRequestFailed" && error.reason === "Rejected" && !isAuthFailure(error) &&
+    (error.command === "update_model" || error.command === "conversation_update") && rejectedValue.test(error.message)
     ? new InvalidConfigValue({ configId, value })
     : unavailable(error)
