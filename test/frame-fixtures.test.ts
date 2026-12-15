@@ -146,6 +146,8 @@ describe("capture-frames command", () => {
         `${bad}\n${good}`,
         `${good}\n${bad}`,
         `${good}\n${bad}\n${good}`,
+        `${good}\nmessage="letta <-`,
+        `${good}\nmessage="letta ->`,
         `${good}\nmessage="letta ->"`,
         `${good}\nmessage="letta <-" message="420 characters"`
       ]) {
@@ -162,6 +164,30 @@ describe("capture-frames command", () => {
       yield* Effect.flip(run)
       assert.deepStrictEqual(yield* files, ["trace.log"])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("rejects invalid UTF-8 in a frame or at EOF without replacing the fixture", () =>
+    Effect.gen(function*() {
+      const { files, fs, input, out, run } = yield* setup
+      const encode = (text: string) => new TextEncoder().encode(text)
+      const good = encode(`message="letta <-" message={"type":"input"}\n`)
+      yield* fs.writeFileString(out, "original")
+      for (const tail of [
+        [...encode(`message="letta ->" message={"type":"`), 0xff, ...encode(`"}`)],
+        [0xc3]
+      ]) {
+        yield* fs.writeFile(input, Uint8Array.from([...good, ...tail]))
+        assert.strictEqual((yield* Effect.flip(run))._tag, "InvalidTraceEncoding")
+        assert.strictEqual(yield* fs.readFileString(out), "original")
+        assert.sameMembers(yield* files, ["trace.log", "fixture.json"])
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("ignores a direction in the second message of an unrelated log line", () =>
+    Effect.gen(function*() {
+      const log = `level=WARN message="Received a response for an unknown request id" message="letta ->"`
+      const bytes = Stream.succeed(new TextEncoder().encode(log))
+      assert.deepStrictEqual(yield* Stream.runCollect(sanitizedFrames(bytes)), [])
+    }))
 
   it.live("preserves the old fixture if writing the opening bracket, frame or closing bracket fails", () =>
     Effect.gen(function*() {

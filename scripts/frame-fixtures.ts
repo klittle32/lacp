@@ -15,6 +15,7 @@
  */
 import {
   Array as Arr,
+  Channel,
   Effect,
   FileSystem,
   Option,
@@ -221,7 +222,9 @@ export const sanitizeFrame = (frame: unknown): unknown =>
 
 // Check only the discriminator. A capture must keep fields and frame types lacp doesn't yet understand.
 const isFrame = Schema.is(Schema.Struct({ type: Schema.String.check(Schema.isPattern(/\S/)) }))
-const TRACE = /(?:^| )message="letta (<-|->)"( message=)?/
+// Only the first message names the event. A later value can be a user-supplied request id.
+const FIRST_MESSAGE = /(?:^| )message=/
+const TRACE = /^"letta (<-|->)(?:"( message=)?|$)/
 const BARE_WORD = /^\S*/
 
 /** The logfmt value at the start of `text`: a JSON-quoted string, or a bare word. */
@@ -242,17 +245,33 @@ class InvalidLettaFrame extends Schema.TaggedError<InvalidLettaFrame, { readonly
   }
 }
 
+class InvalidTraceEncoding extends Schema.TaggedError<InvalidTraceEncoding, { readonly brand: unique symbol }>()(
+  "InvalidTraceEncoding",
+  {}
+) {
+  override get message() {
+    return "The trace contains invalid UTF-8. Record a new trace before replacing the fixture."
+  }
+}
+
+const isEncodingError = Schema.is(Schema.Struct({ code: Schema.Literal("ERR_ENCODING_INVALID_ENCODED_DATA") }))
+
 /** Ignore unrelated log lines, but never publish only the readable subset of a Letta trace. */
 export const sanitizedFrames = <E, R>(bytes: Stream.Stream<Uint8Array, E, R>) =>
   bytes.pipe(
-    Stream.decodeText(),
+    // Stream.decodeText substitutes U+FFFD. Use the strict channel so corrupt bytes cannot become a valid frame.
+    Stream.pipeThroughChannel(Channel.decodeText<E, unknown>("utf-8", { fatal: true })),
+    Stream.catchDefect((error) => isEncodingError(error) ? Stream.fail(new InvalidTraceEncoding()) : Stream.die(error)),
     Stream.splitLines,
     Stream.zipWithIndex,
     Stream.filterMapEffect(([line, index]) => {
-      const match = TRACE.exec(line)
+      const first = FIRST_MESSAGE.exec(line)
+      if (first === null) return Effect.succeed(Result.failVoid)
+      const message = Str.slice(line, first.index + first[0].length)
+      const match = TRACE.exec(message)
       if (match === null) return Effect.succeed(Result.failVoid)
       const frame = match[2] === undefined ? Option.none() : pipe(
-        logfmtValue(Str.slice(line, match.index + match[0].length)),
+        logfmtValue(Str.slice(message, match[0].length)),
         Option.flatMap(decodeJson),
         Option.filter(isFrame)
       )
