@@ -9,7 +9,7 @@
  */
 import { NodePath, NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Array as Arr, Deferred, Duration, Effect, Exit, Layer, Option, Path, Ref, Schema, Scope } from "effect"
+import { Array as Arr, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Path, Ref, Schema, Scope } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { AcpClient } from "../src/agent/Client.ts"
 import * as Frames from "../src/agent/Frames.ts"
@@ -200,6 +200,32 @@ const setup = Effect.gen(function*() {
 const allowOnce: PermissionDecision = { _tag: "Selected", optionId: "allow" }
 
 describe("operations by request id", () => {
+  it.effect("withdrawal cancels a replacement waiting on the old form's finalizer", () =>
+    Effect.gen(function*() {
+      const operations = yield* Operations.make
+      const cleaning = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const old = Effect.never.pipe(
+        Effect.onInterrupt(() => Deferred.succeed(cleaning, undefined).pipe(Effect.andThen(Deferred.await(release))))
+      )
+      yield* Operations.run(operations, "form", old, { onDone: () => Effect.void, onStopped: () => Effect.void })
+      const events: Array<string> = []
+      const record = (event: string) =>
+        Effect.sync(() => {
+          events.push(event)
+        })
+      const replacement = yield* Operations.run(operations, "form", record("asked"), {
+        onDone: () => record("answered"),
+        onStopped: record
+      }).pipe(Effect.forkChild)
+      yield* Deferred.await(cleaning)
+      const clearing = yield* Operations.clear(operations).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.joinAll([clearing, replacement])
+      assert.deepStrictEqual(events, ["cleared"])
+      assert.isFalse(yield* Operations.has(operations, "form"))
+    }).pipe(Effect.scoped))
+
   it.live("interrupts one MCP call while another finishes normally", () =>
     Effect.gen(function*() {
       const { cancelled, fake, hold, release, session } = yield* setup
