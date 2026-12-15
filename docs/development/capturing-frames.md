@@ -42,6 +42,10 @@ npm run capture:frames -- ~/lacp-trace.log test/fixtures/my-case.json
 
 The output is a JSON array, in log order, of `{ "direction": "received" | "sent", "frame": … }`. `received` frames came from Letta; `sent` ones are lacp's commands. Log lines that are not frames are skipped.
 
+Capture writes a temporary file beside the destination and replaces the fixture only after closing a complete,
+nonempty result. On POSIX, new and replacement fixtures are private to the owner (`0600`). If the log is empty,
+contains only metadata or has no readable Letta frames, the command fails and leaves any existing fixture intact.
+
 ### What is kept
 
 The sanitizer is an allow-list (`scripts/frame-fixtures.ts`). A new field is redacted until someone adds it.

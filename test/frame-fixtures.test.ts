@@ -5,7 +5,21 @@
  */
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Array as Arr, Effect, FileSystem, Option, Path, pipe, Schema, Stream, String as Str } from "effect"
+import {
+  Array as Arr,
+  Deferred,
+  Effect,
+  Fiber,
+  FileSystem,
+  Option,
+  Path,
+  pipe,
+  Schema,
+  Stream,
+  String as Str
+} from "effect"
+import { Command } from "effect/cli"
+import { capture } from "../scripts/capture-frames.ts"
 import {
   type CapturedFrame,
   captureFrames,
@@ -55,13 +69,116 @@ const PRIVATE = [
   "lacp"
 ]
 
+describe("capture-frames command", () => {
+  const command = Command.runWith(capture, { version: "1" })
+  const setup = Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const directory = yield* fs.makeTempDirectoryScoped()
+    const input = path.join(directory, "trace.log")
+    const out = path.join(directory, "fixture.json")
+    const run = Effect.scoped(command([input, out]))
+    const files = fs.readDirectory(directory)
+    return { fs, input, out, run, files }
+  })
+
+  it.live("replaces a private fixture with the sanitized frames and keeps it private", () =>
+    Effect.gen(function*() {
+      const { files, fs, input, out, run } = yield* setup
+      const { frames, log } = yield* capturedLog
+      yield* fs.writeFileString(input, log)
+      yield* fs.writeFileString(out, "[]", { mode: 0o600 })
+      yield* run
+      if (process.platform !== "win32") assert.strictEqual((yield* fs.stat(out)).mode & 0o777, 0o600)
+      assert.deepStrictEqual(yield* Schema.decodeEffect(Json)(yield* fs.readFileString(out)), frames)
+      assert.sameMembers(yield* files, ["trace.log", "fixture.json"])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("leaves the output untouched when the trace is metadata only, malformed or empty", () =>
+    Effect.gen(function*() {
+      const { files, fs, input, out, run } = yield* setup
+      const original = "[{\"direction\":\"sent\",\"frame\":{\"id\":\"original\"}}]\n"
+      for (const line of ["message=\"letta <-\" message=\"420 characters\"", "message=\"letta ->\" message={bad", ""]) {
+        yield* fs.writeFileString(input, line)
+        yield* fs.writeFileString(out, original)
+        const error = yield* Effect.flip(run)
+        assert.strictEqual(error._tag, "NoLettaFrames")
+        assert.strictEqual(yield* fs.readFileString(out), original)
+        assert.sameMembers(yield* files, ["trace.log", "fixture.json"])
+      }
+      yield* fs.remove(out)
+      yield* Effect.flip(run)
+      assert.deepStrictEqual(yield* files, ["trace.log"])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("preserves the old fixture and removes the temporary directory on a write failure", () =>
+    Effect.gen(function*() {
+      const { files, fs, input, out, run } = yield* setup
+      yield* fs.writeFileString(input, (yield* capturedLog).log)
+      yield* fs.writeFileString(out, "original")
+      // Open the real temporary file, but give the writer a read-only descriptor.
+      const error = yield* run.pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          open: (file, options) => fs.open(file, options).pipe(Effect.andThen(fs.open(file)))
+        }),
+        Effect.flip
+      )
+      assert.strictEqual(error._tag, "PlatformError")
+      assert.strictEqual(yield* fs.readFileString(out), "original")
+      assert.sameMembers(yield* files, ["trace.log", "fixture.json"])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("discards a partial fixture on interruption", () =>
+    Effect.gen(function*() {
+      const { files, fs, out, run } = yield* setup
+      yield* fs.writeFileString(out, "original")
+      const waiting = yield* Deferred.make<void>()
+      const first = new TextEncoder().encode("message=\"letta <-\" message={}\n")
+      const blocked = Stream.fromEffect(Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Effect.never)))
+      const fiber = yield* run.pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          stream: () => Stream.concat(Stream.succeed(first), blocked)
+        }),
+        Effect.forkChild
+      )
+      yield* Deferred.await(waiting)
+      yield* Fiber.interrupt(fiber)
+      assert.strictEqual(yield* fs.readFileString(out), "original")
+      assert.deepStrictEqual(yield* files, ["fixture.json"])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
 describe("frame fixtures", () => {
-  it.effect("streaming capture handles split UTF-8 characters and lines", () =>
+  it.effect("streaming capture handles single bytes and split lines", () =>
     Effect.gen(function*() {
       const { frames, log } = yield* capturedLog
-      const bytes = new TextEncoder().encode(`ignored ☃\n${log}`)
+      const bytes = new TextEncoder().encode(log)
       const chunks = Stream.fromIterable(bytes).pipe(Stream.map((byte) => Uint8Array.of(byte)))
       assert.deepStrictEqual(yield* Stream.runCollect(sanitizedFrames(chunks)), frames)
+    }))
+
+  it.effect.prop("a split UTF-8 space inside a frame still triggers credential redaction", [
+    Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 16 })))
+  ], ([sizes]) =>
+    Effect.gen(function*() {
+      // U+00A0 matches the whitespace in Bearer credentials. Replacement characters would yield TEXT instead.
+      const raw = yield* Schema.encodeEffect(Json)({ id: "kept", content: "Bearer\u00a0canary" })
+      const line = `message="letta <-" message=${yield* Schema.encodeEffect(Json)(raw)}\r\n`
+      const bytes = new TextEncoder().encode(line)
+      const split = bytes.indexOf(0xc2) + 1
+      const chunks: Array<Uint8Array> = []
+      let offset = 0
+      for (const size of sizes) {
+        if (offset + size >= split) break
+        chunks.push(bytes.subarray(offset, offset + size))
+        offset += size
+      }
+      chunks.push(bytes.subarray(offset, split), bytes.subarray(split))
+      assert.deepStrictEqual(yield* Stream.runCollect(sanitizedFrames(Stream.fromIterable(chunks))), [
+        { direction: "received", frame: { id: "kept", content: SECRET } }
+      ])
     }))
 
   it.effect("reads the frames of a trace log in order and skips every other line", () =>
