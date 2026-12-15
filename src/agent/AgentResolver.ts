@@ -9,9 +9,9 @@ import { Array as Arr, Context, Effect, FileSystem, Layer, Option, Path, pipe, R
 import { LacpConfig } from "../Config.ts"
 import { Host } from "../Host.ts"
 import type { LettaConnection } from "../letta/AppServer.ts"
-import { isAuthMessage, namesMissingAgent } from "../letta/Errors.ts"
+import { LettaRequestFailed } from "../letta/Errors.ts"
 import { AgentRetrieveResponse, type AgentState } from "../letta/Protocol.ts"
-import { agentFailure, AgentNotFound, AgentUnavailable } from "./Errors.ts"
+import { agentFailure, AgentNotFound, type AgentUnavailable } from "./Errors.ts"
 
 /** The agents the host's Letta Code last used, from its settings files. */
 const HostSettings = Schema.Struct({
@@ -86,11 +86,10 @@ export class AgentResolver extends Context.Service<AgentResolver, {
         const response = yield* retrieved(conn, agentId).pipe(Effect.mapError(agentFailure(agentId, hint)))
         if (response.agent === null) {
           // success is optional. Classify a named absence just like a rejected call.
-          if (
-            response.error !== undefined && response.error !== null && response.error !== "" &&
-            !namesMissingAgent(response.error, agentId)
-          ) {
-            return yield* new AgentUnavailable({ message: response.error, auth: isAuthMessage(response.error) })
+          if (response.error !== undefined && response.error !== null && response.error !== "") {
+            return yield* agentFailure(agentId, hint)(
+              new LettaRequestFailed({ command: "agent_retrieve", reason: "Rejected", message: response.error })
+            )
           }
           return yield* new AgentNotFound({ message: `Letta has no agent ${agentId}${hint}` })
         }

@@ -59,6 +59,16 @@ describe("effort", () => {
       assert.deepStrictEqual((yield* updates(fake)).at(-1), { model_id: "sonnet-low", model_handle: Fake.MODEL })
     }))
 
+  it.live("reports a rejected model with its quoted handle as invalid config", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const { client, sessionId } = yield* setupV2(fake)
+      yield* prompt(client, sessionId)
+      yield* fake.on("update_model", () => ({ success: false, error: `Unknown model '${Fake.BYOK_MODEL}'` }))
+      const reply = yield* set(client, sessionId, "model", Fake.BYOK_MODEL)
+      assert.strictEqual(reply.error?.code, -32602)
+    }))
+
   it.live("keeps the effort when switching to a model that sets it with `letta model set`", () =>
     Effect.gen(function*() {
       const fake = yield* Fake.make
@@ -179,6 +189,9 @@ describe("effort", () => {
       assert.strictEqual(update.conversation_id, conversation)
       assert.strictEqual(update.body.model, "lc-xai/grok-4.7")
       assert.deepStrictEqual(update.body.model_settings.reasoning_effort, "high")
+      yield* fake.on("conversation_update", () => ({ success: false, error: "Invalid reasoning effort 'low'" }))
+      const rejected = yield* set(client, sessionId, "reasoning_effort", "low")
+      assert.strictEqual(rejected.error?.code, -32602)
       // `letta model set` refuses levels such a model does not advertise, so it is not used.
       assert.isFalse(Arr.some(yield* Ref.get(fake.cliCalls), (args) => args[1] === "set"))
     }))

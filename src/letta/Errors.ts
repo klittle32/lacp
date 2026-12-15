@@ -31,10 +31,11 @@ export class LettaDisconnected
   })
 {}
 
-/** An App Server command returned `success: false` or an undecodable response. */
+/** A request failed. Only an explicit rejection establishes that the argument was refused. */
 export class LettaRequestFailed
   extends Schema.TaggedError<LettaRequestFailed, { readonly brand: unique symbol }>()("LettaRequestFailed", {
     command: Schema.String,
+    reason: Schema.Literals(["Rejected", "Timeout", "InvalidResponse", "CliFailure"]),
     message: Schema.String
   })
 {}
@@ -43,23 +44,29 @@ export type LettaError = LettaNotFound | LettaUnsupported | LettaStartFailed | L
 
 const authPattern = /\b(unauthori[sz]ed|401|api key|not logged in|login|credentials|authenticat)/i
 
-export const isAuthMessage = (message: string) => authPattern.test(message)
-
 const agentNotFoundPattern = /^agent (?:with ID )?(\S+) not found[.!]?$/i
-
-/** A missing-agent response must name the agent we actually asked for. */
-export const namesMissingAgent = (message: string, agentId: string) =>
-  agentNotFoundPattern.exec(message)?.[1] === agentId
 
 /**
  * Does this failure mean Letta does not have the agent? Letta Code reports only
  * a message (`Agent <id> not found`, on Letta Cloud `Agent with ID <id> not
  * found`), so anything else, a bare 404 included, counts as a failure to look it up.
  */
-export const isAgentNotFound = (error: LettaError): boolean =>
-  error._tag === "LettaRequestFailed" && agentNotFoundPattern.test(error.message)
+export const isAgentNotFound = (error: LettaError, agentId: string): boolean =>
+  error._tag === "LettaRequestFailed" && error.reason === "Rejected" &&
+  agentNotFoundPattern.exec(error.message)?.[1] === agentId
 
 /** Heuristic: does this Letta failure mean the user needs to sign in? */
 export const isAuthFailure = (error: LettaError): boolean =>
-  (error._tag === "LettaStartFailed" || error._tag === "LettaRequestFailed") &&
+  (error._tag === "LettaStartFailed" ||
+    (error._tag === "LettaRequestFailed" && error.reason !== "Timeout" && error.reason !== "InvalidResponse")) &&
   authPattern.test(`${error.message} ${"output" in error ? error.output ?? "" : ""}`)
+
+// Letta can name the rejected value in quotes or after a colon. A rejected
+// read or an "invalid model endpoint" error says nothing about the value.
+const rejectedValue =
+  /^(?:unsupported|invalid|unknown|unrecognized) (?:model|reasoning effort|effort)(?:[.!]?|: .+| (?:'[^']+'|"[^"]+")[.!]?)$/i
+
+export const isSettingRejected = (error: LettaError): boolean =>
+  error._tag === "LettaRequestFailed" && error.reason === "Rejected" &&
+  (error.command === "update_model" || error.command === "conversation_update") &&
+  !isAuthFailure(error) && rejectedValue.test(error.message)
