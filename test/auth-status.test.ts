@@ -24,9 +24,9 @@ import {
   String as Str
 } from "effect"
 import { TestClock } from "effect/testing"
-import { type Credential, type Evidence, resolve } from "../src/agent/AuthStatus.ts"
-import type { LacpConfigShape } from "../src/Config.ts"
-import type { HostShape } from "../src/Host.ts"
+import { AuthStatus, type Credential, type Evidence, resolve } from "../src/agent/AuthStatus.ts"
+import { LacpConfig, type LacpConfigShape } from "../src/Config.ts"
+import { Host, type HostShape } from "../src/Host.ts"
 import { LettaAppServer, type LettaConnection } from "../src/letta/AppServer.ts"
 import { type LettaError, LettaStartFailed } from "../src/letta/Errors.ts"
 import * as Login from "../src/letta/Login.ts"
@@ -398,6 +398,60 @@ describe("auth/status_update", () => {
       yield* Ref.set(connection, Effect.succeed(fake.connection))
       assert.isDefined((yield* newSession(client)).result.sessionId)
       assert.deepStrictEqual(yield* statusUpdates(client), [{ state: "not_required" }])
+    }))
+
+  it.effect("a late refusal cannot overwrite sign-in, and restart lock time counts toward the deadline", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const reading = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const restarting = yield* Deferred.make<void>()
+      const resume = yield* Deferred.make<void>()
+      let block = false
+      const server = LettaAppServer.of({
+        connection: Effect.succeed(fake.connection),
+        warmup: Effect.void,
+        cli: fake.cli,
+        runtime: Effect.gen(function*() {
+          if (block) {
+            block = false
+            yield* Deferred.succeed(reading, undefined)
+            yield* Deferred.await(release)
+          }
+          return Option.some("node" as const)
+        }),
+        restart: Deferred.succeed(restarting, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+      })
+      const layer = AuthStatus.layer.pipe(
+        Layer.provide(Layer.succeed(LettaAppServer, server)),
+        Layer.provide(Host.layerTest()),
+        Layer.provide(LacpConfig.layerTest()),
+        Layer.provide(NodeServices.layer)
+      )
+      yield* Effect.gen(function*() {
+        const auth = yield* AuthStatus
+        yield* auth.current
+        yield* auth.refused
+        const updates: Array<string> = []
+        yield* auth.listen((status) =>
+          Effect.sync(() => {
+            updates.push(status.state)
+          })
+        )
+        block = true
+        const old = yield* auth.refused.pipe(Effect.forkChild)
+        yield* Deferred.await(reading)
+        const login = yield* auth.signedIn.pipe(Effect.forkChild)
+        yield* Deferred.await(restarting)
+        const request = yield* auth.current.pipe(Effect.forkChild)
+        yield* TestClock.adjust("11 seconds")
+        assert.strictEqual((yield* Fiber.join(request)).state, "unknown")
+        yield* Deferred.succeed(resume, undefined)
+        yield* Fiber.join(login)
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.join(old)
+        assert.deepStrictEqual(updates, ["not_required"])
+      }).pipe(Effect.provide(layer))
     }))
 
   it.live("restarts backend discovery without cancelling an auth/status request", () =>

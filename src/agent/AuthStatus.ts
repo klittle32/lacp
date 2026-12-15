@@ -158,7 +158,14 @@ export class AuthStatus extends Context.Service<AuthStatus, {
       const path = yield* Path.Path
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const layerScope = yield* Effect.scope
-      const observed = yield* Ref.make<Observed>({ _tag: "Nothing" })
+      // Reserve a revision before any credential read. A later sign-in or session
+      // outcome supersedes that refusal even if both logins use the same store.
+      const observed = yield* Ref.make<{ readonly revision: number; readonly value: Observed }>({
+        revision: 0,
+        value: { _tag: "Nothing" }
+      })
+      const observe = (value?: Observed) =>
+        Ref.updateAndGet(observed, (last) => ({ revision: last.revision + 1, value: value ?? last.value }))
       const backendSeen = yield* Ref.make(Option.none<string>())
       const listener = yield* Ref.make(Option.none<(status: AuthStatusReport) => Effect.Effect<void>>())
 
@@ -206,7 +213,7 @@ export class AuthStatus extends Context.Service<AuthStatus, {
 
       const report = Effect.gen(function*() {
         const has = yield* credential
-        const seen = yield* Ref.get(observed)
+        const { value: seen } = yield* Ref.get(observed)
         // A refusal says nothing about a credential that was not there when it happened.
         const evidence: Evidence = seen._tag === "Accepted"
           ? "accepted"
@@ -252,24 +259,34 @@ export class AuthStatus extends Context.Service<AuthStatus, {
 
       const checkBackend = Effect.gen(function*() {
         if (Option.isNone(chosenBackend)) {
-          let pending = yield* lookup
+          // Waiting for a restart to release the lock counts against the same
+          // budget. The restart itself announces if we never acquired a lookup.
+          let notify: Effect.Effect<unknown> = Effect.void
           const wait = Effect.gen(function*() {
-            while (!(yield* pending.ready)) pending = yield* lookup
+            while (true) {
+              const pending = yield* lookup
+              notify = pending.notify
+              if (yield* pending.ready) return
+            }
           })
-          // A restart does not grant another full wait budget.
-          if (Option.isNone(yield* Effect.timeoutOption(wait, LETTA_WAIT))) yield* pending.notify
+          if (Option.isNone(yield* Effect.timeoutOption(wait, LETTA_WAIT))) yield* notify
         }
       })
-      const current = Effect.andThen(checkBackend, report)
+      const current = Effect.gen(function*() {
+        yield* checkBackend
+        // A fresh snapshot supersedes any older notification still reading credentials.
+        announcement++
+        return yield* report
+      })
 
       const restart = SynchronizedRef.updateEffect(looking, (existing) =>
         Effect.gen(function*() {
           generation++
           announcement++
+          yield* Ref.set(backendSeen, Option.none())
+          yield* observe({ _tag: "Nothing" })
           if (Option.isSome(existing)) yield* Fiber.interrupt(existing.value.fiber)
           yield* appServer.restart
-          yield* Ref.set(backendSeen, Option.none())
-          yield* Ref.set(observed, { _tag: "Nothing" })
           return Option.none()
         }).pipe(Effect.uninterruptible))
 
@@ -285,22 +302,29 @@ export class AuthStatus extends Context.Service<AuthStatus, {
       return AuthStatus.of({
         current,
         listen: (hear) => Ref.set(listener, Option.some(hear)),
-        refused: credential.pipe(
-          Effect.flatMap((has) => Ref.set(observed, { _tag: "Refused", key: keyOf(has) })),
-          Effect.andThen(announce)
-        ),
-        accepted: Ref.set(observed, { _tag: "Accepted" }).pipe(
+        refused: Effect.gen(function*() {
+          const { revision } = yield* observe()
+          const key = keyOf(yield* credential)
+          const committed = yield* Ref.modify(observed, (last) =>
+            last.revision === revision
+              ? [true, { revision, value: { _tag: "Refused", key } }] as const
+              : [false, last] as const)
+          if (committed) yield* announce
+        }),
+        accepted: observe({ _tag: "Accepted" }).pipe(
           // The session's connection is up, so this returns at once.
           Effect.andThen(Option.isNone(chosenBackend) ? learnBackend : Effect.void),
           Effect.andThen(announce)
         ),
-        signedIn: Ref.get(observed).pipe(
-          Effect.flatMap((seen) => seen._tag === "Refused" ? startOver : announce)
+        signedIn: observe().pipe(
+          Effect.flatMap(({ value }) => value._tag === "Refused" ? startOver : announce)
         ),
         settle: Effect.gen(function*() {
-          const seen = yield* Ref.get(observed)
-          if (seen._tag !== "Refused") return
-          if (keyOf(yield* credential) !== seen.key) yield* startOver
+          const { revision, value } = yield* Ref.get(observed)
+          if (value._tag !== "Refused") return
+          if (keyOf(yield* credential) !== value.key && (yield* Ref.get(observed)).revision === revision) {
+            yield* startOver
+          }
         })
       })
     })
