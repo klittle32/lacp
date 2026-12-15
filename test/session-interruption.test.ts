@@ -4,7 +4,8 @@
  */
 import { NodePath, NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Array as Arr, Context, Effect, Exit, Fiber, Layer, Logger, Option, Scheduler, String as Str } from "effect"
+import { Context, Effect, Exit, Fiber, Layer, Logger, Option, Scheduler, String as Str } from "effect"
+import * as Arr from "effect/Array"
 import * as Digest from "effect/crypto/Digest"
 import * as SecureRandom from "effect/crypto/SecureRandom"
 import { FetchHttpClient } from "effect/http"
