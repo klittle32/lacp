@@ -108,13 +108,8 @@ export const connect = Effect.fnUntraced(function*(server: McpServerConfig, opti
     // Invalidate without blocking the peer that serves the replies. One
     // pending signal covers any burst while the current list is in flight.
     Method.handleNotification(Mcp.ToolsListChanged, () => Queue.offer(invalidations, undefined).pipe(Effect.asVoid)),
-    Method.handleNotification(
-      Mcp.LogMessage,
-      (message) =>
-        Effect.logDebug(
-          `[mcp:${server.name}] ${message.level}: ${typeof message.data === "string" ? message.data : ""}`
-        )
-    )
+    // The peer already records the complete notification when raw capture is enabled.
+    Method.handleNotification(Mcp.LogMessage, () => Effect.logDebug(`[mcp:${server.name}] notifications/message`))
   ])
   yield* Effect.forkScoped(peer.serve(dispatcher))
 

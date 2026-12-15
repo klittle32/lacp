@@ -1,6 +1,19 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Array as Arr, Deferred, Effect, Option, PubSub, Queue, Schema, Stream, String as Str } from "effect"
+import {
+  Array as Arr,
+  ConfigProvider,
+  Deferred,
+  Effect,
+  Logger,
+  Option,
+  PubSub,
+  Queue,
+  References,
+  Schema,
+  Stream,
+  String as Str
+} from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import * as Bridge from "../src/mcp/Bridge.ts"
@@ -48,7 +61,14 @@ const catalogClient = (
       if (pending === method) pending = undefined
       const body = yield* encode(response)
       if (notify) {
-        const events = `data: ${yield* encode(changed)}\n\ndata: ${body}\n\n`
+        const log = params.name === "signalLog"
+          ? `data: ${yield* encode({
+            jsonrpc: "2.0",
+            method: Mcp.LogMessage.name,
+            params: { level: "info", data: "server-canary" }
+          })}\n\n`
+          : ""
+        const events = `${log}data: ${yield* encode(changed)}\n\ndata: ${body}\n\n`
         return reply(new Response(events, { headers: { "content-type": "text/event-stream" } }))
       }
       return reply(new Response(body, { headers: { "content-type": "application/json" } }))
@@ -82,6 +102,32 @@ const editors = Effect.fnUntraced(function*(initial: ReadonlyArray<string>) {
 })
 
 describe("MCP catalogs", () => {
+  it.effect("keeps MCP notification data and tool arguments out of logs unless wire capture is enabled", () =>
+    Effect.gen(function*() {
+      for (const capture of [false, true]) {
+        const lines: Array<string> = []
+        let revision = 0
+        const client = catalogClient(() => Effect.succeed({ tools: tools(String(revision++)) }))
+        yield* Effect.gen(function*() {
+          const mcp = yield* connect(server("a.test"), options)
+          const updates = yield* mcp.changes
+          yield* mcp.callTool("signalLog", { text: "client-canary" }, "5 seconds")
+          // The FIFO worker handles the log notification before the catalog invalidation.
+          yield* PubSub.take(updates)
+        }).pipe(
+          Effect.scoped,
+          Effect.provideService(HttpClient.HttpClient, client),
+          Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ LACP_CAPTURE_WIRE: String(capture) }))),
+          Effect.provideService(References.MinimumLogLevel, "Trace"),
+          Effect.provide(Logger.layer([Logger.map(Logger.formatLogFmt, (line) => void lines.push(line))]))
+        )
+        const log = Arr.join(lines, "\n")
+        assert.include(log, "[mcp:editor] notifications/message")
+        assert.strictEqual(Str.includes(log, "server-canary"), capture)
+        assert.strictEqual(Str.includes(log, "client-canary"), capture)
+      }
+    }).pipe(Effect.provide(NodeServices.layer)))
+
   it.effect("never redirects an old name to a different connection with the same label", () =>
     Effect.gen(function*() {
       const { bridge, update } = yield* editors(["delete"])
