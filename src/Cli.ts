@@ -106,8 +106,8 @@ const flags = {
     Flag.Boolean("echo-prompts"),
     "LACP_ECHO_PROMPTS",
     Config.Boolean,
-    "Echo ACP v2 prompt content (on by default). T3 Code always gets the message ID."
-  ).pipe(Flag.withDefault(true)),
+    "Echo ACP v2 prompt content (on by default). T3 Code uses the message ID to finish the turn."
+  ).pipe(Flag.withDefault(LacpConfig.defaults.echoPrompts)),
   waitForBackground: envFlag(
     Flag.Boolean("wait-for-background"),
     "LACP_WAIT_FOR_BACKGROUND",
