@@ -6,7 +6,7 @@
  */
 import { NodeServices } from "@effect/platform-node"
 import { assert, layer as withLayer } from "@effect/vitest"
-import { Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
+import { Deferred, Effect, Fiber, FileSystem, Layer, Option, Path, Schema } from "effect"
 import { Journal } from "../src/Journal.ts"
 import { Remote } from "../src/Remote.ts"
 
@@ -44,6 +44,85 @@ const attempts = Effect.flatMap(Remote, (remote) => remote.attempts(MESSAGE))
 const stillOpen = Effect.flatMap(Journal, (journal) => Effect.map(journal.open(SESSION), Option.isSome))
 
 withLayer(NodeServices.layer)("the journal candidate", (it) => {
+  it.effect("serializes acceptance and worker updates", () =>
+    Effect.gen(function*() {
+      const dir = yield* directory
+      yield* process_(
+        dir,
+        Effect.gen(function*() {
+          const journal = yield* Journal
+          yield* journal.intend(SESSION, MESSAGE)
+          yield* Effect.all([journal.accept(SESSION, MESSAGE), journal.owe(SESSION, MESSAGE, ["worker"])], {
+            concurrency: 2
+          })
+          assert.deepStrictEqual(
+            yield* journal.open(SESSION),
+            Option.some({ messageId: MESSAGE, accepted: true, workers: ["worker"] })
+          )
+        })
+      )
+      const fs = yield* FileSystem.FileSystem
+      assert.deepStrictEqual(yield* fs.readDirectory(dir), [`session-${SESSION}.json`])
+    }))
+
+  it.effect("claims a stopped turn once with workers added during lookup", () =>
+    Effect.gen(function*() {
+      const dir = yield* directory
+      yield* process_(
+        dir,
+        Effect.gen(function*() {
+          const journal = yield* Journal
+          const remote = yield* Remote
+          yield* journal.intend(SESSION, MESSAGE)
+          const entered = yield* Deferred.make<void>()
+          const resume = yield* Deferred.make<void>()
+          const delayed = journal.reconcile(SESSION).pipe(Effect.provideService(
+            Remote,
+            Remote.of({
+              ...remote,
+              lookup: () =>
+                Deferred.succeed(entered, undefined).pipe(
+                  Effect.andThen(Deferred.await(resume)),
+                  Effect.as({ _tag: "Interrupted" } as const)
+                )
+            })
+          ))
+          const first = yield* delayed.pipe(Effect.forkChild)
+          yield* Deferred.await(entered)
+          yield* journal.owe(SESSION, MESSAGE, ["worker"])
+          yield* Deferred.succeed(resume, undefined)
+          assert.deepStrictEqual(yield* Fiber.join(first), {
+            _tag: "Interrupted",
+            messageId: MESSAGE,
+            lostReports: ["worker"]
+          })
+          assert.deepStrictEqual(yield* delayed, { _tag: "Nothing" })
+        })
+      )
+    }))
+
+  it.effect("leaves damaged records untouched", () =>
+    Effect.gen(function*() {
+      const dir = yield* directory
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const file = path.join(dir, `session-${SESSION}.json`)
+      yield* fs.writeFileString(file, "{")
+      const attempt = yield* Effect.exit(
+        process_(dir, Effect.flatMap(Journal, (journal) => journal.intend(SESSION, MESSAGE)))
+      )
+      assert.strictEqual(attempt._tag, "Failure")
+      assert.strictEqual(yield* fs.readFileString(file), "{")
+      const damaged = new TextEncoder().encode(`{"sessionId":"${SESSION}","extra":"x"}`)
+      damaged[damaged.length - 3] = 0xff
+      yield* fs.writeFile(file, damaged)
+      const corrupt = yield* Effect.exit(
+        process_(dir, Effect.flatMap(Journal, (journal) => journal.intend(SESSION, MESSAGE)))
+      )
+      assert.strictEqual(corrupt._tag, "Failure")
+      assert.deepStrictEqual(yield* fs.readFile(file), damaged)
+    }))
+
   it.effect("stopped before the send: the prompt was never taken, and nothing is sent for it", () =>
     Effect.gen(function*() {
       const dir = yield* directory
