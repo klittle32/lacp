@@ -4,6 +4,7 @@ import { LettaAppServer } from "../src/letta/AppServer.ts"
 import { LettaRequestFailed } from "../src/letta/Errors.ts"
 import { initializeHybrid, initializeV1, projectDir, sent, setupV2, start, startWith } from "./helpers/AcpClient.ts"
 import * as Fake from "./helpers/FakeLetta.ts"
+import * as LettaMessages from "./helpers/LettaMessages.ts"
 
 /** `session/set_config_option` as T3 Code sends it (v2). */
 const set = (client: Effect.Success<ReturnType<typeof start>>, sessionId: string, configId: string, value: string) =>
@@ -67,7 +68,7 @@ describe("effort", () => {
       yield* prompt(client, sessionId)
       yield* fake.on("update_model", () => ({
         success: false,
-        error: "Model not found. Provide a valid model_id from list_models or a model_handle."
+        error: LettaMessages.modelNotFound
       }))
       const reply = yield* set(client, sessionId, "model", Fake.BYOK_MODEL)
       assert.strictEqual(reply.error?.code, -32602)
@@ -194,7 +195,10 @@ describe("effort", () => {
       assert.strictEqual(update.conversation_id, conversation)
       assert.strictEqual(update.body.model, "lc-xai/grok-4.7")
       assert.deepStrictEqual(update.body.model_settings.reasoning_effort, "high")
-      yield* fake.on("conversation_update", () => ({ success: false, error: "Invalid reasoning effort 'low'" }))
+      yield* fake.on(
+        "conversation_update",
+        () => ({ success: false, error: LettaMessages.invalidReasoningEffort("low") })
+      )
       const rejected = yield* set(client, sessionId, "reasoning_effort", "low")
       assert.strictEqual(rejected.error?.code, -32602)
       assert.deepStrictEqual(rejected.error?.data, { configId: "reasoning_effort", value: "low" })
@@ -216,7 +220,7 @@ describe("effort", () => {
             new LettaRequestFailed({
               command: `letta ${Arr.join(args, " ")}`,
               reason: "CliFailure",
-              message: "Invalid reasoning effort 'low'"
+              message: LettaMessages.invalidReasoningEffort("low")
             })
           )
         }
