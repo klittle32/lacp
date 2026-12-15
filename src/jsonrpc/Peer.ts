@@ -9,7 +9,7 @@
  * MCP, which reuses this peer for its connections).
  *
  * Ordering guarantees:
- * - notifications are handled inline, in arrival order;
+ * - application notifications run in arrival order, independently of the reader;
  * - requests run concurrently, each in its own fiber;
  * - outgoing messages are written in the order they are produced.
  */
@@ -22,6 +22,7 @@ import {
   FiberSet,
   Layer,
   Option,
+  Queue,
   Result,
   Schema,
   type Scope,
@@ -84,7 +85,10 @@ const CurrentResponse = Context.Reference<Option.Option<FollowUps>>("lacp/jsonrp
   defaultValue: () => Option.none()
 })
 
-/** Enqueue work after the successful RPC response, including its enclosing batch. */
+/**
+ * Run work after the ACP stdout sink consumes the successful response or
+ * its entire batch. This cannot establish receipt by the remote application.
+ */
 export const afterResponse = (task: Effect.Effect<void>) =>
   Effect.flatMap(
     CurrentResponse,
@@ -130,11 +134,41 @@ export const makePeer = Effect.fnUntraced(function*(
   const decodeMessage = Schema.decodeUnknownResult(Message)
   const decodeCancel = Schema.decodeUnknownResult(CancelRequest.params)
 
+  // Neither the reader nor an interruption finalizer may wait on stdout.
+  // Separate FIFO workers keep application notifications ordered even when a
+  // handler writes or calls back into the peer. Protocol cancellations and
+  // responses still take effect directly in the reader.
+  const overloaded = yield* Deferred.make<void>()
+  const worker = Effect.gen(function*() {
+    const jobs = yield* Queue.dropping<Effect.Effect<void>>(64)
+    yield* Queue.take(jobs).pipe(
+      Effect.flatten,
+      Effect.forever({ disableYield: true }),
+      Effect.forkScoped({ startImmediately: true })
+    )
+    return (job: Effect.Effect<void>, bestEffort = false) =>
+      Queue.offer(jobs, job).pipe(Effect.flatMap((accepted) => {
+        // Start an idle worker in arrival order, without waiting for a busy one.
+        if (accepted) return Queue.flush(jobs)
+        // Cancellation is advisory. Losing required replies or notifications
+        // would desynchronize the peer, so terminate it on sustained overload.
+        return bestEffort
+          ? Effect.logWarning("Skipping cancellation on a saturated connection")
+          : Deferred.succeed(overloaded, undefined).pipe(Effect.asVoid)
+      }))
+  })
+  const control = yield* worker
+  const notify = yield* worker
+
   const sendLine = (message: Outgoing) =>
     encodeLine(message).pipe(
       Effect.tap((line) => Effect.logTrace(`${label} ->`, line)),
       Effect.flatMap((line) => transport.send(line)),
-      Effect.mapError(() => RpcError.internal("Failed to encode outgoing JSON-RPC message"))
+      Effect.mapError((error) =>
+        RpcError.internal(
+          error._tag === "TransportClosed" ? "Connection closed" : "Failed to encode outgoing JSON-RPC message"
+        )
+      )
     )
 
   const write = (message: Outgoing) =>
@@ -205,8 +239,10 @@ export const makePeer = Effect.fnUntraced(function*(
       // Unknown notifications are ignored, as JSON-RPC requires.
       onNone: () => Effect.logDebug(`Ignoring unknown notification ${message.method}`),
       onSome: (run) =>
-        run(message.params).pipe(
-          Effect.catchCause((cause) => Effect.logWarning(`Notification ${message.method} failed`, cause))
+        notify(
+          run(message.params).pipe(
+            Effect.catchCause((cause) => Effect.logWarning(`Notification ${message.method} failed`, cause))
+          )
         )
     })
   }
@@ -247,7 +283,7 @@ export const makePeer = Effect.fnUntraced(function*(
     Effect.logTrace(`${label} <-`, line).pipe(
       Effect.andThen(decodeLine(line)),
       Effect.matchEffect({
-        onFailure: (error) => write(failure(null, RpcError.parseError({ reason: error.message }))),
+        onFailure: (error) => control(write(failure(null, RpcError.parseError({ reason: error.message })))),
         onSuccess: (json) => {
           if (!Arr.isArray(json)) {
             return classify(dispatcher, json).pipe(
@@ -258,7 +294,9 @@ export const makePeer = Effect.fnUntraced(function*(
               }))
             )
           }
-          if (json.length === 0) return write(failure(null, RpcError.invalidRequest({ reason: "empty batch" })))
+          if (json.length === 0) {
+            return control(write(failure(null, RpcError.invalidRequest({ reason: "empty batch" }))))
+          }
           // A batch: answered by one array holding a response per request.
           return Effect.forEach(json, (raw) => classify(dispatcher, raw)).pipe(
             Effect.map((items) => Arr.flatMap(items, Option.toArray)),
@@ -280,7 +318,7 @@ export const makePeer = Effect.fnUntraced(function*(
 
   const sendCancel = (id: number) =>
     Schema.encodeEffect(CancelRequest.params)({ requestId: id }).pipe(
-      Effect.flatMap((params) => write({ jsonrpc: "2.0", method: cancelMethod, params })),
+      Effect.flatMap((params) => control(write({ jsonrpc: "2.0", method: cancelMethod, params }), true)),
       Effect.ignore
     )
 
@@ -319,6 +357,7 @@ export const makePeer = Effect.fnUntraced(function*(
     serve: (dispatcher) =>
       transport.incoming.pipe(
         Stream.runForEach((line) => handleLine(dispatcher, line)),
+        Effect.raceFirst(Deferred.await(overloaded).pipe(Effect.andThen(Effect.logError("JSON-RPC peer overloaded")))),
         Effect.ensuring(closePending)
       )
   }
