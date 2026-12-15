@@ -19,7 +19,7 @@
  *   there too: the entry's own `reasoning_effort` is copied from the hosted
  *   model's first preset and selects nothing.
  */
-import { Array as Arr, Equal, Option, Order, pipe, Predicate, Schema, String as Str } from "effect"
+import { Array as Arr, Equal, Option, Order, pipe, Predicate, Record as Rec, Schema, String as Str } from "effect"
 import type { SelectChoice } from "../domain/Events.ts"
 import type { ModelEntry, ModelSettings } from "./Protocol.ts"
 
@@ -122,16 +122,17 @@ export const catalog = (
     if (group === undefined) groups.set(key, { first: entry, entries: [entry] })
     else group.entries.push(entry)
   }
-  const variants = new Map<string, number>()
-  for (const { first } of groups.values()) variants.set(first.handle, (variants.get(first.handle) ?? 0) + 1)
-
+  // Keep the original order within a handle. A row without a window
+  // applies to every variant, and hosted fallback prefers the first one.
+  const byHandle = Arr.groupBy(groups.values(), ({ first }) => first.handle)
+  const byModel = Arr.groupBy(rows, (row) => row.handle)
   const reportedFor = (handle: string, contextWindow: Option.Option<number>) =>
     pipe(
-      rows,
+      Rec.get(byModel, handle),
+      Option.getOrElse((): ReadonlyArray<ModelListRow> => []),
       Arr.filter((row) =>
-        row.handle === handle &&
-        (Option.isNone(contextWindow) || row.context_window_limit == null ||
-          row.context_window_limit === contextWindow.value)
+        Option.isNone(contextWindow) || row.context_window_limit == null ||
+        row.context_window_limit === contextWindow.value
       ),
       Arr.flatMap((row) => Arr.flatMap(row.reasoning_levels ?? [], (level) => Option.toArray(decodeEffort(level))))
     )
@@ -149,12 +150,13 @@ export const catalog = (
 
   /** The levels of a hosted model, matching the context window where one of its variants does. */
   const hostedLevels = (handle: string, contextWindow: Option.Option<number>): ReadonlyArray<Effort> => {
-    const hosted = Arr.filter(Array.from(groups.values()), ({ first }) => first.handle === handle)
+    const matching = Rec.get(byHandle, handle)
+    if (Option.isNone(matching)) return []
+    const hosted = matching.value
     const group = Option.getOrElse(
       Arr.findFirst(hosted, ({ first }) => Equal.equals(contextWindowOf(first), contextWindow)),
       () => hosted[0]
     )
-    if (group === undefined) return []
     const reported = reportedFor(handle, contextWindowOf(group.first))
     return reported.length > 0 ? inOrder(reported) : Arr.map(presetsOf(group.entries), (p) => p.effort)
   }
@@ -162,7 +164,7 @@ export const catalog = (
   return Array.from(groups.values(), ({ entries: group, first }): ModelChoice => {
     const handle = first.handle
     const contextWindow = contextWindowOf(first)
-    const several = (variants.get(handle) ?? 0) > 1
+    const several = Option.exists(Rec.get(byHandle, handle), (variants) => variants.length > 1)
     const hosted = hostedHandle(first)
     const presets = hosted === undefined ? presetsOf(group) : []
     const reported = reportedFor(handle, contextWindow)
@@ -300,8 +302,8 @@ export const effortChoices = (levels: ReadonlyArray<Effort>): Array<SelectChoice
  * medium, else the first, as Letta Code preselects in its model picker.
  */
 export const shownEffort = (levels: ReadonlyArray<Effort>, effort: Option.Option<Effort>): Effort | undefined =>
-  Option.isSome(effort) && levels.includes(effort.value)
+  Option.isSome(effort) && Arr.contains(levels, effort.value)
     ? effort.value
-    : levels.includes("medium")
+    : Arr.contains(levels, "medium")
     ? "medium"
     : levels[0]

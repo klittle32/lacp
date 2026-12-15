@@ -41,6 +41,19 @@ describe("Models.catalog", () => {
     ])
   })
 
+  it("combines shared and window-specific rows only for the matching handle", () => {
+    const handle = "anthropic/claude-opus"
+    const choices = Models.catalog(
+      [opus("low"), opus("high", 1_000_000)],
+      [
+        { handle: "other", id: "other", reasoning_levels: ["minimal"] },
+        { handle, id: "default", reasoning_levels: ["medium"] },
+        { handle, id: "wide", context_window_limit: 1_000_000, reasoning_levels: ["high"] }
+      ]
+    )
+    assert.deepStrictEqual(Arr.map(choices, (choice) => choice.levels), [["medium"], ["medium", "high"]])
+  })
+
   it("takes the levels `letta model list` reports, for models without presets too", () => {
     const [byok] = Models.catalog(
       [entry("my-openai/gpt-5", "my-openai/gpt-5")],

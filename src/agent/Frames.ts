@@ -59,7 +59,7 @@ import * as Translator from "../letta/Translator.ts"
 import type { AcpClient } from "./Client.ts"
 import * as Operations from "./Operations.ts"
 import type { Attachment, Session } from "./Session.ts"
-import { configOptions, decodePermissionMode } from "./Settings.ts"
+import { configOptions, decodePermissionMode, shownMode } from "./Settings.ts"
 import type { TurnResult } from "./Turn.ts"
 import * as Turn from "./Turn.ts"
 import * as TurnTrace from "./TurnTrace.ts"
@@ -884,7 +884,7 @@ const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame:
           continue
         }
         turn.value.error = Option.some(item.message)
-        if (!Turn.started(turn.value) && item.clientMessageIds.includes(turn.value.clientMessageId)) {
+        if (!Turn.started(turn.value) && Arr.contains(item.clientMessageIds, turn.value.clientMessageId)) {
           yield* completeTurn(deps, session, {
             stopReason: "error",
             error: Option.some({ code: -32603, message: item.message })
@@ -952,7 +952,7 @@ export const interruptMcpCall = (session: Session, requestId: string): Effect.Ef
 
 const onDeviceStatus = Effect.fnUntraced(function*(deps: Deps, session: Session, frame: DeviceStatus) {
   const status = frame.device_status
-  const before = configOptions(session.settings)
+  const before = shownMode(session.settings)
   const mode = Option.flatMap(Option.fromUndefinedOr(status.current_permission_mode), decodePermissionMode)
   if (Option.isSome(mode)) session.settings.mode = mode
   const commands = Commands.fromDeviceStatus(status)
@@ -963,8 +963,11 @@ const onDeviceStatus = Effect.fnUntraced(function*(deps: Deps, session: Session,
   // A session's first report goes out with its setup, unless the client already has the setup.
   if (firstReport && !session.announced) return
   if (commandsChanged) yield* emit(deps, session, { _tag: "AvailableCommands", commands })
-  const after = configOptions(session.settings)
-  if (!Equal.equals(before, after)) yield* emit(deps, session, { _tag: "ConfigOptions", options: after })
+  // Device status can change only the permission mode. Do not build and
+  // compare two complete model catalogs for every status heartbeat.
+  if (before !== shownMode(session.settings)) {
+    yield* emit(deps, session, { _tag: "ConfigOptions", options: configOptions(session.settings) })
+  }
 })
 
 const onLoopStatus = (deps: Deps, session: Session, frame: LoopStatus) =>
