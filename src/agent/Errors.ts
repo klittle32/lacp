@@ -77,7 +77,7 @@ export const agentFailure = (agentId: string, hint = "") => (error: LettaError) 
 
 // A rejected request may be a failed read or a backend error. Only blame a value when
 // a settings write explicitly rejects the model or its reasoning level.
-const rejectedValue = /\b(?:unsupported|invalid|unknown|unrecognized) (?:model|reasoning|effort)\b/i
+const rejectedValue = /^(?:unsupported|invalid|unknown|unrecognized) (?:model|reasoning effort|effort)(?:[.!]?|: .+)$/i
 
 export const configFailure = (configId: string, value: string) => (error: LettaError) =>
   error._tag === "LettaRequestFailed" && error.reason === "Rejected" && !isAuthFailure(error) &&

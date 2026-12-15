@@ -18,6 +18,7 @@ describe("App Server failure classification", () => {
       classify(failure("Rejected", "invalid effort", "conversation_update"))._tag,
       "InvalidConfigValue"
     )
+    assert.strictEqual(classify(failure("Rejected", "invalid model endpoint"))._tag, "AgentUnavailable")
     assert.strictEqual(classify(failure("Timeout", "timed out"))._tag, "AgentUnavailable")
     assert.strictEqual(classify(failure("Rejected", "401 Unauthorized"))._tag, "AgentUnavailable")
   })
