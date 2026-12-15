@@ -115,6 +115,8 @@ export interface Session {
    * session interrupts the rest.
    */
   readonly questions: Operations.Operations
+  /** Question tool calls already claimed for an answer or dismissal in this turn. */
+  readonly answeredQuestions: Set<string>
   /**
    * The bridged MCP tool calls in flight, by Letta's `request_id`. They
    * outlive the turn; closing the session interrupts them.
@@ -286,6 +288,7 @@ export const makeSession = Effect.fnUntraced(function*(input: SessionInput) {
     live: yield* Semaphore.make(1),
     permissions: yield* Scope.provide(Operations.make, input.scope),
     questions: yield* Scope.provide(Operations.make, input.scope),
+    answeredQuestions: new Set(),
     mcpCalls: yield* Scope.provide(Operations.make, input.scope),
     grace: yield* Scope.provide(FiberHandle.make<void, never>(), input.scope),
     attachment: Option.none(),

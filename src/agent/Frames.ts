@@ -363,6 +363,7 @@ export const completeTurn = Effect.fnUntraced(function*(
   // Nor about its questions: the client's forms are withdrawn, and Letta waits for no answer.
   yield* withdrawQuestions(session)
   session.answers.clear()
+  session.answeredQuestions.clear()
   session.heldWork = Option.none()
 })
 
@@ -606,6 +607,12 @@ export const interruptApproval = (session: Session, requestId: string): Effect.E
  */
 const answerQuestions = Effect.fnUntraced(
   function*(deps: Deps, session: Session, receipt: Questions.Receipt, answers: Option.Option<Record<string, string>>) {
+    // A replacement may have waited for the previous operation's uninterruptible answer.
+    if (session.answeredQuestions.has(receipt.toolCallId)) {
+      session.openQuestions = Math.max(0, session.openQuestions - 1)
+      return
+    }
+    session.answeredQuestions.add(receipt.toolCallId)
     const said = Option.isSome(answers) ? "answered" : "dismissed"
     const clientMessageId = yield* deps.uuid
     // Move directly from an open form to an answer in flight. An end
@@ -689,34 +696,37 @@ const onQuestion = Effect.fnUntraced(function*(deps: Deps, session: Session, rec
     yield* logTurn(session, "Letta posted questions; this client is not asked them")
     return
   }
+  if (session.answeredQuestions.has(receipt.toolCallId)) return
   session.openQuestions += 1
-  if (Questions.ambiguous(receipt)) {
-    yield* emit(deps, session, {
-      _tag: "Notice",
-      severity: "warning",
-      title: "Questions dismissed",
-      description: "Two questions had identical text. Letta could not tell their answers apart."
-    })
-    yield* answerQuestions(deps, session, receipt, Option.none())
-    return
-  }
-  if (Questions.asksForSecret(receipt)) {
-    yield* logTurn(session, "Letta posted a question that asks for a secret; it is not put in a form", "Info")
-    yield* answerQuestions(deps, session, receipt, Option.none())
-    return
-  }
-  yield* logTurn(session, "Waiting for the client to answer Letta's questions")
+  // Even a local dismissal replaces the form for this id. Wait for that operation
+  // to stop before deciding whether this receipt still needs an answer.
+  const ask = Effect.gen(function*(): Effect.fn.Return<QuestionOutcome> {
+    if (session.answeredQuestions.has(receipt.toolCallId)) return { _tag: "Declined" }
+    if (Questions.ambiguous(receipt)) {
+      yield* emit(deps, session, {
+        _tag: "Notice",
+        severity: "warning",
+        title: "Questions dismissed",
+        description: "Two questions had identical text. Letta could not tell their answers apart."
+      })
+      return { _tag: "Declined" }
+    }
+    if (Questions.asksForSecret(receipt)) {
+      yield* logTurn(session, "Letta posted a question that asks for a secret; it is not put in a form", "Info")
+      return { _tag: "Declined" }
+    }
+    yield* logTurn(session, "Waiting for the client to answer Letta's questions")
+    return yield* deps.client.askQuestions(session.id, Questions.request(receipt)).pipe(
+      TurnTrace.waiting(traceOf(session), "question", receipt.toolCallId),
+      Effect.tap((outcome) => logTurn(session, `The client settled Letta's questions: ${outcome._tag}`))
+    )
+  })
   yield* Operations.run(
     session.questions,
     receipt.toolCallId,
-    deps.client.askQuestions(session.id, Questions.request(receipt)).pipe(
-      TurnTrace.waiting(traceOf(session), "question", receipt.toolCallId)
-    ),
+    ask,
     {
-      onDone: (outcome) =>
-        logTurn(session, `The client settled Letta's questions: ${outcome._tag}`).pipe(
-          Effect.andThen(answerQuestions(deps, session, receipt, answersIn(receipt, outcome)))
-        ),
+      onDone: (outcome) => answerQuestions(deps, session, receipt, answersIn(receipt, outcome)),
       onStopped: (why) =>
         why === "interrupted"
           ? logTurn(session, "Letta's questions were interrupted").pipe(

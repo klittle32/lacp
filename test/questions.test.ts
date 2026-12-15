@@ -624,6 +624,22 @@ describe("questions as forms", () => {
   })
 
   describe("never a form", () => {
+    it.live("a repeated ambiguous receipt replaces an open form and sends one dismissal", () =>
+      Effect.gen(function*() {
+        const s = yield* asking(unanswered)
+        const id = "call-replaced"
+        const form = yield* ask(s, id, [LIBRARY])
+        const ambiguous = [LIBRARY, { ...LIBRARY, header: "Another" }]
+        yield* Q.post(s.fake, s.conversation, id, ambiguous)
+        yield* cancelOf(s.client, form)
+        assert.strictEqual((yield* replyTo(s, id)).reply.status, "dismissed")
+        yield* s.client.respond(form.id, { action: "accept", content: { q1: "Effect" } })
+        yield* Q.post(s.fake, s.conversation, id, ambiguous)
+        // Processing a later receipt establishes a frame barrier for the duplicate.
+        yield* ask(s, "next-call", [LIBRARY])
+        assert.lengthOf(yield* Q.answersSent(s.fake), 1)
+      }))
+
     it.live("dismisses questions whose answers would overwrite each other", () =>
       Effect.gen(function*() {
         const s = yield* asking(unanswered)
