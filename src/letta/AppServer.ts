@@ -198,6 +198,8 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
         for (const [key, value] of Rec.toEntries(host.env)) {
           if (value !== undefined && !AMBIENT_LETTA_VARS.has(key)) env[key] = value
         }
+        // Preserve an explicit empty override of .env, including a host value containing only spaces.
+        if (env["LETTA_API_KEY"] !== undefined && !Login.hasEnvironmentKey(env)) env["LETTA_API_KEY"] = ""
         if (config.auth === "api-key" && Option.isSome(config.apiKey)) {
           env["LETTA_API_KEY"] = Redacted.value(config.apiKey.value)
         }
