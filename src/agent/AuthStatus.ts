@@ -216,19 +216,30 @@ export class AuthStatus extends Context.Service<AuthStatus, {
         return resolve({ backend: yield* backend, credential: has, evidence })
       })
 
-      const announce = Ref.get(listener).pipe(
-        Effect.flatMap(Option.match({
-          onNone: () => Effect.void,
-          onSome: (hear) => Effect.flatMap(report, hear)
-        }))
-      )
+      // A keychain read may finish after a newer login check has already announced.
+      // Do not hold the lookup lock across credential IO or a listener callback.
+      let announcement = 0
+      const announce = Effect.gen(function*() {
+        const hear = yield* Ref.get(listener)
+        if (Option.isNone(hear)) return
+        const ticket = ++announcement
+        const status = yield* report
+        if (ticket === announcement) yield* hear.value(status)
+      })
 
       // The App Server already owns the connection. Share only an ongoing
       // lookup and its one late notification, keeping credential reads fresh.
+      let generation = 0
       const begin = Effect.gen(function*() {
+        const started = generation
         const fiber = yield* Effect.forkIn(Effect.interruptible(learnBackend), layerScope)
-        const ready = Fiber.join(fiber)
-        const notify = yield* Effect.cached(Effect.forkIn(Effect.andThen(ready, announce), layerScope))
+        // Restart interrupts the shared lookup, never the RPC fibers waiting for it.
+        // Other failures or interruption of the caller still propagate.
+        const ready = Fiber.await(fiber).pipe(
+          Effect.flatMap((exit) => started === generation ? Effect.as(exit, true) : Effect.succeed(false))
+        )
+        const late = Effect.flatMap(ready, (current) => current ? announce : Effect.void)
+        const notify = yield* Effect.cached(Effect.forkIn(late, layerScope))
         return { fiber, ready, notify }
       })
       const looking = yield* SynchronizedRef.make(Option.none<Effect.Success<typeof begin>>())
@@ -241,27 +252,32 @@ export class AuthStatus extends Context.Service<AuthStatus, {
 
       const checkBackend = Effect.gen(function*() {
         if (Option.isNone(chosenBackend)) {
-          const pending = yield* lookup
-          const answered = yield* Effect.timeoutOption(pending.ready, LETTA_WAIT)
-          if (Option.isNone(answered)) yield* pending.notify
+          let pending = yield* lookup
+          const wait = Effect.gen(function*() {
+            while (!(yield* pending.ready)) pending = yield* lookup
+          })
+          // A restart does not grant another full wait budget.
+          if (Option.isNone(yield* Effect.timeoutOption(wait, LETTA_WAIT))) yield* pending.notify
         }
       })
       const current = Effect.andThen(checkBackend, report)
 
       const restart = SynchronizedRef.updateEffect(looking, (existing) =>
         Effect.gen(function*() {
+          generation++
+          announcement++
           if (Option.isSome(existing)) yield* Fiber.interrupt(existing.value.fiber)
           yield* appServer.restart
           yield* Ref.set(backendSeen, Option.none())
+          yield* Ref.set(observed, { _tag: "Nothing" })
           return Option.none()
-        }))
+        }).pipe(Effect.uninterruptible))
 
       /** Forgets a refusal and restarts the App Server, which read its login when it started. */
       const startOver = Effect.logInfo(
         "Restarting the Letta Code App Server so that it reads the Letta login again"
       ).pipe(
         Effect.andThen(restart),
-        Effect.andThen(Ref.set(observed, { _tag: "Nothing" })),
         Effect.andThen(checkBackend),
         Effect.andThen(announce)
       )

@@ -400,6 +400,41 @@ describe("auth/status_update", () => {
       assert.deepStrictEqual(yield* statusUpdates(client), [{ state: "not_required" }])
     }))
 
+  it.live("restarts backend discovery without cancelling an auth/status request", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const entered = yield* Deferred.make<void>()
+      const holding = yield* Ref.make(false)
+      const client = yield* startWith(
+        Layer.succeed(
+          LettaAppServer,
+          LettaAppServer.of({
+            connection: Effect.gen(function*() {
+              if (yield* Ref.get(holding)) {
+                yield* Deferred.succeed(entered, undefined)
+                return yield* Effect.never
+              }
+              return fake.connection
+            }),
+            warmup: Effect.void,
+            cli: fake.cli,
+            runtime: Effect.succeedSome("node"),
+            restart: Ref.set(holding, false).pipe(Effect.andThen(fake.restart))
+          })
+        ),
+        { config: { agentId: Option.some(Fake.AGENT_ID) }, host: { home: "/nonexistent-home", cwd: "/work" } }
+      )
+      yield* connect(client, initializeTerminal)
+      yield* lettaAnswers(fake, REJECTED)
+      assert.strictEqual((yield* newSession(client)).error?.code, -32000)
+      yield* Ref.set(holding, true)
+      const waiting = yield* client.start("auth/status")
+      yield* Deferred.await(entered)
+      assert.deepStrictEqual((yield* client.request("auth/login", { methodId: "letta-setup" })).result, {})
+      assert.strictEqual((yield* waiting.response).result.state, "not_required")
+      assert.strictEqual(yield* Ref.get(fake.restarts), 1)
+    }))
+
   it.effect("answers unknown while Letta Code is slow to start, then sends what it turns out to be", () =>
     Effect.gen(function*() {
       const fake = yield* Fake.make
