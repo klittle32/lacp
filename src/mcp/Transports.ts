@@ -90,8 +90,8 @@ const decodeCancel = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Str
 const decodeLine = Schema.decodeUnknownOption(LineJson)
 const absent = Schema.optionalKey(Schema.Never)
 const isReply = Schema.is(Schema.Union([
-  Schema.Struct({ ...SuccessMessage.fields, method: absent, error: absent }),
-  Schema.Struct({ ...FailureMessage.fields, method: absent, result: absent })
+  Schema.Struct({ ...SuccessMessage.fields, method: absent }),
+  Schema.Struct({ ...FailureMessage.fields, method: absent })
 ]))
 const isServerMessage = Schema.is(Schema.Struct({
   jsonrpc: Schema.Literal("2.0"),

@@ -37,8 +37,9 @@ export const NotificationMessage = Schema.Struct({
 })
 export type NotificationMessage = typeof NotificationMessage.Type
 
+// Some peers serialize both `result` and `error`, with null for the one that does not apply.
 export const SuccessMessage = Schema.Struct({
-  error: Schema.optionalKey(Schema.Never),
+  error: Schema.optionalKey(Schema.Null),
   jsonrpc: Version,
   id: RequestId,
   result: Schema.Unknown
@@ -46,7 +47,7 @@ export const SuccessMessage = Schema.Struct({
 export type SuccessMessage = typeof SuccessMessage.Type
 
 export const FailureMessage = Schema.Struct({
-  result: Schema.optionalKey(Schema.Never),
+  result: Schema.optionalKey(Schema.Null),
   jsonrpc: Version,
   id: RequestId,
   error: ErrorObject
