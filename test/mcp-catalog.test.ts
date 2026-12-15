@@ -5,6 +5,7 @@ import {
   ConfigProvider,
   Deferred,
   Effect,
+  Layer,
   Logger,
   Option,
   Path,
@@ -15,7 +16,7 @@ import {
   Stream,
   String as Str
 } from "effect"
-import { HttpClient, HttpClientResponse } from "effect/http"
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import * as Bridge from "../src/mcp/Bridge.ts"
 import { connect } from "../src/mcp/McpClient.ts"
@@ -353,9 +354,10 @@ describe("MCP catalogs", () => {
       assert.strictEqual(closed.message, "Connection closed")
       yield* TestClock.adjust("10 minutes")
       assert.isAtMost(Arr.filter(lines, (line) => Str.includes(line, "tools/list failed")).length, 1)
-    }).pipe(
-      Effect.provide(NodeServices.layer),
-      Effect.provide(Logger.layer([Logger.map(Logger.formatLogFmt, (line) => void lines.push(line))]))
-    )
+    }).pipe(Effect.provide(Layer.mergeAll(
+      NodeServices.layer,
+      FetchHttpClient.layer,
+      Logger.layer([Logger.map(Logger.formatLogFmt, (line) => void lines.push(line))])
+    )))
   })
 })
