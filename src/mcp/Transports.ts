@@ -61,7 +61,7 @@ export const stdio = Effect.fnUntraced(function*(config: Stdio, cwd: string) {
           Stream.fromEffect(Effect.logDebug(`[mcp:${config.name}] stdout closed`, cause)).pipe(Stream.drain)
         )
       ),
-      send: (line) => Queue.offer(stdin, encoder.encode(`${line}\n`)).pipe(Effect.asVoid)
+      send: (line) => Queue.offer(stdin, encoder.encode(`${line}\n`)).pipe(Effect.flatMap(Transport.checkOffer))
     }),
     initialized: () => Effect.void
   }

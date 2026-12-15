@@ -1,5 +1,19 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Array as Arr, type Cause, Context, Deferred, Effect, Fiber, Layer, Queue, Schema, String as Str } from "effect"
+import {
+  Array as Arr,
+  type Cause,
+  Context,
+  Deferred,
+  Effect,
+  Fiber,
+  Layer,
+  Queue,
+  Schema,
+  Sink,
+  Stdio,
+  Stream,
+  String as Str
+} from "effect"
 import { RpcError } from "../src/jsonrpc/JsonRpc.ts"
 import * as Method from "../src/jsonrpc/Method.ts"
 import { JsonRpcPeer } from "../src/jsonrpc/Peer.ts"
@@ -142,6 +156,32 @@ describe("JsonRpcPeer", () => {
       const cancel = yield* receive
       assert.deepStrictEqual(cancel, { jsonrpc: "2.0", method: "$/cancel_request", params: { requestId: outgoing.id } })
     }))
+
+  it.live("a failed stdout closes the peer even when stdin stays open", () =>
+    Effect.gen(function*() {
+      const stdio = Stdio.layerTest({
+        stdin: Stream.never,
+        stdout: () => Sink.forEach(() => Effect.die("closed test pipe"))
+      })
+      const context = yield* Layer.build(
+        JsonRpcPeer.layer.pipe(Layer.provide(Transport.layerStdio), Layer.provide(stdio))
+      )
+      const peer = Context.get(context, JsonRpcPeer)
+      const serving = yield* Effect.forkScoped(peer.serve(Method.router([])))
+      const failed = yield* peer.request(Ask, { q: "pending" }).pipe(Effect.flip)
+      assert.strictEqual(failed.message, "Connection closed")
+      yield* Fiber.join(serving)
+      const late = yield* peer.request(Ask, { q: "later" }).pipe(Effect.flip)
+      assert.strictEqual(late.message, "Connection closed")
+    }).pipe(Effect.timeout("2 seconds")))
+
+  it.live("unencodable requests fail before waiting for an answer", () =>
+    Effect.gen(function*() {
+      const { peer } = yield* harness
+      const invalid = Method.request("invalid", Schema.Unknown, Schema.Unknown)
+      const error = yield* peer.request(invalid, { value: 1n }).pipe(Effect.flip)
+      assert.include(error.message, "encode outgoing")
+    }).pipe(Effect.timeout("2 seconds")))
 
   it.live("fails requests at once after the connection is gone", () =>
     Effect.gen(function*() {
