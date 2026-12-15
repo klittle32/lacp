@@ -6,11 +6,23 @@
  * - Streamable HTTP: each message is POSTed; the reply is JSON or an SSE stream.
  *   Server-initiated messages arrive on an optional GET event stream.
  */
-import { type Cause, Effect, FiberSet, Option, Queue, Schema, type Scope, Stream, String as Str } from "effect"
+import {
+  type Cause,
+  Effect,
+  FiberMap,
+  FiberSet,
+  Option,
+  Queue,
+  Result,
+  Schema,
+  type Scope,
+  Stream,
+  String as Str
+} from "effect"
 import { Sse } from "effect/encoding"
 import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { LineJson, RequestId } from "../jsonrpc/JsonRpc.ts"
+import { FailureMessage, LineJson, RequestId, SuccessMessage } from "../jsonrpc/JsonRpc.ts"
 import { Transport } from "../jsonrpc/Transport.ts"
 import { McpError, type McpServerConfig } from "./Config.ts"
 
@@ -71,6 +83,23 @@ export const stdio = Effect.fnUntraced(function*(config: Stdio, cwd: string) {
 const decodeRequestId = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ id: RequestId, method: Schema.String }))
 )
+const decodeCancel = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({
+  method: Schema.Literal("notifications/cancelled"),
+  params: Schema.Struct({ requestId: RequestId })
+})))
+const decodeLine = Schema.decodeUnknownOption(LineJson)
+const absent = Schema.optionalKey(Schema.Never)
+const isReply = Schema.is(Schema.Union([
+  Schema.Struct({ ...SuccessMessage.fields, method: absent, error: absent }),
+  Schema.Struct({ ...FailureMessage.fields, method: absent, result: absent })
+]))
+const isServerMessage = Schema.is(Schema.Struct({
+  jsonrpc: Schema.Literal("2.0"),
+  id: Schema.optionalKey(RequestId),
+  method: Schema.String,
+  error: absent,
+  result: absent
+}))
 const encodeJson = Schema.encodeEffect(LineJson)
 
 /** Connects to a Streamable HTTP MCP endpoint. */
@@ -79,9 +108,11 @@ export const http = Effect.fnUntraced(function*(config: Http): Effect.fn.Return<
   never,
   HttpClient.HttpClient | Scope.Scope
 > {
-  const client = yield* HttpClient.HttpClient
+  // Even an unread error or 202 body belongs to just this exchange.
+  const client = HttpClient.withScope(yield* HttpClient.HttpClient)
   const incoming = yield* Queue.unbounded<string, Cause.Done>()
   const fibers = yield* FiberSet.make()
+  const requests = yield* FiberMap.make<RequestId>()
   let sessionId: string | undefined
   let protocolVersion: string | undefined
 
@@ -97,13 +128,25 @@ export const http = Effect.fnUntraced(function*(config: Http): Effect.fn.Return<
     if (id !== undefined && id !== "") sessionId = id
   }
 
-  /** Feeds each SSE `data` payload to the peer as one message. */
-  const readEvents = (response: HttpClientResponse.HttpClientResponse) =>
+  // The peer is shared by all streams. GET and unrelated POSTs must never
+  // resolve another request, even if their payload contains a pending id.
+  const eventFor = (id?: RequestId) => ({ data }: { readonly data: string }) => {
+    const message = decodeLine(data)
+    if (Option.isNone(message)) return Result.failVoid
+    if (isServerMessage(message.value)) return Result.succeed({ data, reply: false })
+    return id !== undefined && isReply(message.value) && message.value.id === id
+      ? Result.succeed({ data, reply: true }) :
+      Result.failVoid
+  }
+
+  const readEvents = (response: HttpClientResponse.HttpClientResponse, id?: RequestId) =>
     response.stream.pipe(
       Stream.decodeText(),
       Stream.pipeThroughChannel(Sse.decode()),
-      Stream.runForEach((event) => (Str.trim(event.data) === "" ? Effect.void : Queue.offer(incoming, event.data))),
-      Effect.catch((error) => Effect.logDebug(`[mcp:${config.name}] event stream ended`, error))
+      Stream.filterMap(eventFor(id)),
+      Stream.takeUntil((event) => event.reply),
+      Stream.tap(({ data }) => Queue.offer(incoming, data)),
+      Stream.runLast
     )
 
   /** A failed POST of a request still has to answer it, or the caller would wait forever. */
@@ -126,26 +169,50 @@ export const http = Effect.fnUntraced(function*(config: Http): Effect.fn.Return<
         )
       )
       remember(response)
-      if (response.status === 202) return
+      const request = decodeRequestId(line)
       if (response.status >= 400) {
-        const body = yield* response.text.pipe(Effect.orElseSucceed(() => ""))
-        yield* failRequest(
-          line,
-          `HTTP ${response.status} from ${config.url}${body === "" ? "" : `: ${Str.slice(body, 0, 500)}`}`
-        )
+        // Bodies and endpoint URLs may contain credentials. Never echo them.
+        yield* failRequest(line, `HTTP ${response.status} from MCP server`)
+        return
+      }
+      if (response.status === 202 || response.status === 204) {
+        if (Option.isSome(request)) yield* failRequest(line, "Missing MCP response")
         return
       }
       const type = response.headers["content-type"] ?? ""
       if (Str.includes(type, "text/event-stream")) {
-        yield* readEvents(response)
+        const last = yield* readEvents(response, Option.getOrUndefined(Option.map(request, (r) => r.id)))
+        if (
+          Option.isSome(request) && !Option.exists(last, (event) => event.reply)
+        ) {
+          yield* failRequest(line, "MCP stream ended before its response")
+        }
         return
       }
+      if (Option.isNone(request)) return
       const body = yield* response.text
-      if (Str.trim(body) !== "") yield* Queue.offer(incoming, body)
+      if (!Option.exists(decodeLine(body), (r) => isReply(r) && r.id === request.value.id)) {
+        yield* failRequest(line, "Missing or invalid MCP response")
+        return
+      }
+      yield* Queue.offer(incoming, body)
     },
-    (effect, line) =>
-      Effect.catch(effect, (error) => failRequest(line, `Request to ${config.url} failed: ${error.message}`))
+    Effect.scoped,
+    (effect, line) => Effect.catch(effect, () => failRequest(line, "MCP HTTP request failed"))
   )
+
+  // The peer sends notifications/cancelled on interruption and timeout.
+  // Stop the HTTP read as well, even when the remote ignores cancellation.
+  const send = Effect.fnUntraced(function*(line: string) {
+    const request = decodeRequestId(line)
+    if (Option.isSome(request)) {
+      yield* FiberMap.run(requests, request.value.id)(post(line))
+      return
+    }
+    const cancelled = decodeCancel(line)
+    if (Option.isSome(cancelled)) yield* FiberMap.remove(requests, cancelled.value.params.requestId)
+    yield* FiberSet.run(fibers)(post(line))
+  })
 
   /** The optional GET stream for server-initiated messages (405 means the server has none). */
   const listen = Effect.gen(function*() {
@@ -154,12 +221,13 @@ export const http = Effect.fnUntraced(function*(config: Http): Effect.fn.Return<
     )
     if (response.status !== 200) return
     yield* readEvents(response)
-  }).pipe(Effect.ignore)
+  }).pipe(Effect.scoped, Effect.ignore)
 
   yield* Effect.addFinalizer(() =>
     sessionId === undefined
       ? Effect.void
       : client.execute(HttpClientRequest.delete(config.url).pipe(HttpClientRequest.setHeaders(headers("*/*")))).pipe(
+        Effect.scoped,
         Effect.timeoutOption("2 seconds"),
         Effect.ignore
       )
@@ -168,7 +236,7 @@ export const http = Effect.fnUntraced(function*(config: Http): Effect.fn.Return<
   const open: OpenTransport = {
     transport: Transport.of({
       incoming: Stream.fromQueue(incoming),
-      send: (line) => post(line).pipe(FiberSet.run(fibers), Effect.asVoid)
+      send
     }),
     initialized: (version) =>
       Effect.sync(() => {
