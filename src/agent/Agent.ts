@@ -41,6 +41,7 @@ import { LacpConfig } from "../Config.ts"
 import * as ClientProfile from "../domain/ClientProfile.ts"
 import type { Command, ConfigOption, SessionEvent } from "../domain/Events.ts"
 import { Host } from "../Host.ts"
+import { afterResponse } from "../jsonrpc/Peer.ts"
 import { LettaAppServer, type LettaConnection } from "../letta/AppServer.ts"
 import * as Commands from "../letta/Commands.ts"
 import * as Dropped from "../letta/Dropped.ts"
@@ -345,6 +346,7 @@ export class Agent extends Context.Service<Agent, {
    * waits its turn at the session's gate to the client, so it is the state
    * the client has been told: events held for a replay are out first.
    */
+  snapshot(sessionId: string): Effect.Effect<void>
   foreground(sessionId: string): Effect.Effect<"idle" | "running" | "requires_action">
 }>()("lacp/agent/Agent") {
   static readonly layer = Layer.effect(
@@ -517,19 +519,21 @@ export class Agent extends Context.Service<Agent, {
        * updates, right after the response.
        */
       const publish = Effect.fnUntraced(function*(session: Session, history: Option.Option<ReplayResult>) {
-        yield* Effect.gen(function*() {
-          if (session.commands.length > 0) {
-            yield* emit(session, { _tag: "AvailableCommands", commands: session.commands })
-          }
-          for (const failure of session.mcp.failures) {
-            yield* emit(session, {
-              _tag: "Notice",
-              severity: "warning",
-              title: `MCP server "${failure.server}" is unavailable`,
-              description: failure.message
-            })
-          }
-        }).pipe(Effect.delay("10 millis"), Effect.forkIn(session.scope))
+        yield* afterResponse(
+          Effect.gen(function*() {
+            if (session.commands.length > 0) {
+              yield* emit(session, { _tag: "AvailableCommands", commands: session.commands })
+            }
+            for (const failure of session.mcp.failures) {
+              yield* emit(session, {
+                _tag: "Notice",
+                severity: "warning",
+                title: `MCP server "${failure.server}" is unavailable`,
+                description: failure.message
+              })
+            }
+          }).pipe(Effect.forkIn(session.scope), Effect.asVoid)
+        )
         session.announced = true
         return {
           sessionId: session.id,
@@ -1288,6 +1292,10 @@ export class Agent extends Context.Service<Agent, {
             ).pipe(Effect.ignore, Effect.forkIn(layerScope))
             return yield* handleOf(session, turn, release)
           }
+          // Keep buffering a finish while acceptance waits behind replay.
+          // Nothing terminal may overtake these two client updates.
+          yield* emit(session, { _tag: "UserMessage", messageId: clientMessageId, content: blocks })
+          yield* setForeground(deps, session, "running")
           const early = turn.phase._tag === "Submitted" ? turn.phase.early : Option.none()
           Turn.accept(turn, accepted.disposition === "queued")
           trace.disposition = Option.some(turn.phase._tag === "Queued" ? "queued" : "started")
@@ -1298,8 +1306,6 @@ export class Agent extends Context.Service<Agent, {
             session,
             turn.phase._tag === "Queued" ? "Letta queued the prompt" : "Letta accepted the prompt"
           )
-          yield* emit(session, { _tag: "UserMessage", messageId: clientMessageId, content: blocks })
-          yield* setForeground(deps, session, "running")
           // With nothing ahead of it in Letta's queue, an early turn_finished can only be ours.
           if (Option.isSome(early) && Turn.started(turn)) yield* onTurnFinished(deps, session, early.value)
           const handle = yield* handleOf(session, turn, release)
@@ -1714,6 +1720,12 @@ export class Agent extends Context.Service<Agent, {
         closeSession,
         deleteSession,
         forkSession,
+        snapshot: (sessionId) =>
+          whenLive(sessionId)(
+            Effect.suspend(() =>
+              client.emit(sessionId, { _tag: "State", state: sessions.get(sessionId)?.foreground ?? "idle" })
+            )
+          ),
         foreground: (sessionId) => whenLive(sessionId)(Effect.sync(() => sessions.get(sessionId)?.foreground ?? "idle"))
       })
     })

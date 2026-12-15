@@ -79,6 +79,24 @@ export interface PeerShape {
   serve(dispatcher: Dispatcher): Effect.Effect<void>
 }
 
+type FollowUps = Array<Effect.Effect<void>>
+const CurrentResponse = Context.Reference<Option.Option<FollowUps>>("lacp/jsonrpc/CurrentResponse", {
+  defaultValue: () => Option.none()
+})
+
+/** Enqueue work after the successful RPC response, including its enclosing batch. */
+export const afterResponse = (task: Effect.Effect<void>) =>
+  Effect.flatMap(
+    CurrentResponse,
+    Option.match({
+      onNone: () => task,
+      onSome: (tasks) =>
+        Effect.sync(() => {
+          tasks.push(task)
+        })
+    })
+  )
+
 /** Builds a peer on the current {@link Transport}; it lives as long as the enclosing scope. */
 export const makePeer = Effect.fnUntraced(function*(
   options: PeerOptions = {}
@@ -92,6 +110,20 @@ export const makePeer = Effect.fnUntraced(function*(
   /** Incoming requests in flight, with the signal that cancels them. */
   const inflight = new Map<string, Deferred.Deferred<void>>()
   let nextId = 0
+
+  // Attach to the exact response object, never a reusable wire ID. Failed
+  // or cancelled handlers and abandoned writes have no callbacks to run.
+  const followUps = new WeakMap<ResponseMessage, FollowUps>()
+  const sent = (message: Outgoing) => Effect.suspend(() => {
+    const replies: ReadonlyArray<Message> = "jsonrpc" in message ? [message] : message
+    return Effect.forEach(replies, (reply) => {
+      if ("method" in reply) return Effect.void
+      const tasks = followUps.get(reply)
+      if (tasks === undefined) return Effect.void
+      followUps.delete(reply)
+      return Effect.all(tasks, { discard: true })
+    }, { discard: true })
+  })
 
   const encodeLine = Schema.encodeEffect(OutgoingJson)
   const decodeLine = Schema.decodeUnknownEffect(LineJson)
@@ -107,8 +139,21 @@ export const makePeer = Effect.fnUntraced(function*(
 
   const write = (message: Outgoing) =>
     sendLine(message).pipe(
+      Effect.tap(() => sent(message)),
       Effect.catch((error) => Effect.logError(error.message))
     )
+
+  const answering = (id: RequestId) => (task: Effect.Effect<unknown, RpcError>) => {
+    const tasks: FollowUps = []
+    return task.pipe(
+      Effect.provideService(CurrentResponse, Option.some(tasks)),
+      Effect.map((result): ResponseMessage => {
+        const response: ResponseMessage = { jsonrpc: "2.0", id, result }
+        if (tasks.length > 0) followUps.set(response, tasks)
+        return response
+      })
+    )
+  }
 
   const failure = (id: RequestId, error: RpcError): FailureMessage => ({
     jsonrpc: "2.0",
@@ -130,7 +175,7 @@ export const makePeer = Effect.fnUntraced(function*(
       const cancel = yield* Deferred.make<void>()
       inflight.set(key, cancel)
       const run: Effect.Effect<ResponseMessage> = handler.value(message.params).pipe(
-        Effect.map((result): ResponseMessage => ({ jsonrpc: "2.0", id: message.id, result })),
+        answering(message.id),
         // Interruption (shutdown) propagates and produces no response.
         Effect.catch((error) => Effect.succeed(failure(message.id, error))),
         Effect.catchDefect((defect) =>
