@@ -76,14 +76,15 @@ export class Journal extends Context.Service<Journal, {
         const locks = yield* RcMap.make({ lookup: (_id: string) => Semaphore.make(1) })
         const exclusive = <A, E, R>(sessionId: string, task: Effect.Effect<A, E, R>) =>
           RcMap.get(locks, sessionId).pipe(
-            Effect.flatMap((lock) => Semaphore.withPermits(lock, 1)(task)),
+            Effect.flatMap((lock) => lock.withPermit(task)),
             Effect.scoped
           )
 
         // A damaged or inaccessible record is a persistence failure, never
         // permission to overwrite a turn. Keep the spike's fail-fast contract.
         const read = (sessionId: string) =>
-          fs.readFileString(fileOf(sessionId)).pipe(
+          fs.readFile(fileOf(sessionId)).pipe(
+            Effect.map((bytes) => new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
             Effect.flatMap(Schema.decodeUnknownEffect(RecordJson)),
             Effect.catchTag(
               "PlatformError",
@@ -140,14 +141,22 @@ export class Journal extends Context.Service<Journal, {
           reconcile: Effect.fn("Journal.reconcile")(function*(sessionId) {
             const turn = yield* open(sessionId)
             if (Option.isNone(turn)) return { _tag: "Nothing" }
-            const { messageId, workers } = turn.value
+            const { messageId } = turn.value
             const remote = yield* Remote
             const state = yield* remote.lookup(messageId)
-            if (state._tag === "Running") return { _tag: "Running", messageId }
-            yield* update(sessionId, onTurn(messageId, () => Option.none()))
-            // `accepted` is not consulted: the remote is the authority on whether it has the prompt.
-            if (state._tag === "Unknown") return { _tag: "NeverSent", messageId }
-            return { _tag: state._tag, messageId, lostReports: workers }
+            // Keep the remote lookup outside the lock. Claim the current turn and
+            // its latest worker list together, even when two recoveries overlap.
+            return yield* exclusive(
+              sessionId,
+              Effect.gen(function*(): Effect.fn.Return<Outcome> {
+                const { openTurn, ...rest } = yield* read(sessionId)
+                if (openTurn?.messageId !== messageId) return { _tag: "Nothing" }
+                if (state._tag === "Running") return { _tag: "Running", messageId }
+                yield* write(rest)
+                if (state._tag === "Unknown") return { _tag: "NeverSent", messageId }
+                return { _tag: state._tag, messageId, lostReports: openTurn.workers }
+              })
+            )
           })
         })
       })
