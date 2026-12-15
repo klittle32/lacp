@@ -202,6 +202,7 @@ const doctorVerdict = Effect.fnUntraced(function*(
   if (!doctor.ok && !doctor.lettaMissing) {
     return yield* new VerifyFailed({ message: `doctor failed; see ${evidence}` })
   }
+  return yield* Effect.void
 })
 
 const runDrive = Effect.fnUntraced(function*(root: string, evidence: string, feature: Exclude<FeatureId, "doctor">) {
@@ -315,8 +316,9 @@ const prove = Effect.fnUntraced(function*(feature: FeatureId, runIdOption: Optio
   yield* Console.log(`run-id: ${runId}`)
   yield* Console.log(`evidence: ${dirs.evidence}`)
   yield* Console.log(`scratch: ${dirs.scratch}`)
-  if (feature === "doctor") return yield* doctorVerdict(doctor, dirs.evidence)
-  yield* Console.log(`feature ${feature}: pass (harness FakeLetta)`)
+  return yield* feature === "doctor"
+    ? doctorVerdict(doctor, dirs.evidence)
+    : Console.log(`feature ${feature}: pass (harness FakeLetta)`)
 })
 
 const driveOnly = Effect.fnUntraced(function*(feature: FeatureId, runIdOption: Option.Option<string>) {
