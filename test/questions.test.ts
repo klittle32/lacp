@@ -12,7 +12,18 @@
  */
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Array as Arr, Effect, Fiber, FileSystem, Option, pipe, Record as Rec, Ref, String as Str } from "effect"
+import {
+  Array as Arr,
+  Effect,
+  Fiber,
+  FileSystem,
+  Option,
+  pipe,
+  Record as Rec,
+  Ref,
+  Scheduler,
+  String as Str
+} from "effect"
 import { LettaAppServer } from "../src/letta/AppServer.ts"
 import * as Questions from "../src/letta/Questions.ts"
 import {
@@ -277,6 +288,41 @@ describe("questions as forms", () => {
         assert.deepStrictEqual(yield* s.client.agentNotifications, [])
       }))
 
+    it.live("a call Letta posts again after its answer opens no second form", () =>
+      Effect.gen(function*() {
+        const s = yield* asking(answering({ action: "accept", content: { q1: "Effect" } }))
+        yield* ask(s, "call-again", [LIBRARY])
+        yield* replyTo(s, "call-again")
+        yield* Q.post(s.fake, s.conversation, "call-again", [LIBRARY])
+        // Processing a later receipt establishes a frame barrier for the repeat.
+        yield* ask(s, "next-call", [LIBRARY])
+        yield* replyTo(s, "next-call")
+        const again = Arr.filter(yield* forms(s.client), (m) => m.params.toolCallId === "call-again")
+        assert.lengthOf(again, 1)
+        assert.lengthOf(Arr.filter(yield* Q.answersSent(s.fake), Q.isAnswerTo("call-again")), 1)
+      }))
+
+    it.live("a later turn that reuses an answered call's id is asked again", () =>
+      Effect.gen(function*() {
+        // Some providers number tool calls per response, so a later turn can repeat an id.
+        const id = "call-0"
+        const s = yield* asking(unanswered)
+        const first = yield* ask(s, id, [LIBRARY])
+        const waiting = yield* endLettaTurn(s)
+        yield* s.client.respond(first.id, { action: "accept", content: { q1: "Effect" } })
+        const { command } = yield* replyTo(s, id)
+        yield* Q.answerTurn(s.fake, s.conversation, command, "Effect it is.")
+        yield* s.client.update(idle, waiting)
+        yield* s.client.dispatched
+
+        yield* s.client.request("session/prompt", { sessionId: s.sessionId, prompt: text("next") })
+        yield* Q.post(s.fake, s.conversation, id, [FEATURES], "local-run-2")
+        // Processing a later receipt establishes a frame barrier for the repeat.
+        yield* ask(s, "call-1", [LIBRARY], "local-run-2")
+        const asked = Arr.filter(yield* forms(s.client), (m) => m.params.toolCallId === id)
+        assert.deepStrictEqual(Arr.map(asked, (m) => m.params.message), [LIBRARY.question, FEATURES.question])
+      }))
+
     const mappings: ReadonlyArray<{
       readonly name: string
       readonly content: unknown
@@ -474,6 +520,30 @@ describe("questions as forms", () => {
         yield* s.client.update(idle)
         yield* s.client.dispatched
         assert.deepStrictEqual(yield* Q.answersSent(s.fake), [])
+        assert.deepStrictEqual(states(yield* s.client.updates), ["running", "idle"])
+      }))
+
+    it.live("a cancellation the turn's end overtakes while an answer is on its way tells Letta nothing", () =>
+      Effect.gen(function*() {
+        const s = yield* asking(unanswered)
+        const form = yield* ask(s, "call-overtaken", [LIBRARY])
+        const delivery = yield* s.fake.gate("input")
+        yield* s.client.respond(form.id, { action: "accept", content: { q1: "Effect" } })
+        yield* delivery.entered
+        // The cancellation waits for the answer on its way to Letta.
+        const cancel = yield* s.client.agent.cancel(s.sessionId, "keep").pipe(
+          Effect.provideService(Scheduler.PreventSchedulerYield, true),
+          Effect.forkChild({ startImmediately: true })
+        )
+        // Meanwhile Letta's turn fails, and its end waits for that answer too.
+        const from = (yield* s.client.updates).length
+        yield* s.fake.emit(Fake.turnFinished(s.conversation, "error", { run_id: RUN, error: "The model failed" }))
+        yield* s.client.update(idle, from)
+        yield* delivery.open
+        yield* Fiber.join(cancel)
+        yield* s.client.dispatched
+        const abort = yield* s.fake.waitFor((c) => c.type === "abort_message").pipe(Effect.timeoutOption("100 millis"))
+        assert.isTrue(Option.isNone(abort))
         assert.deepStrictEqual(states(yield* s.client.updates), ["running", "idle"])
       }))
   })
