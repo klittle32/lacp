@@ -21,6 +21,9 @@ import { Effect, Fiber, FiberMap, Option, type Scope } from "effect"
 export type Stop = "interrupted" | "replaced" | "cleared" | "closed"
 
 export interface Operations {
+  /** A replacement that is still awaiting its predecessor belongs to the old generation. */
+  generation: number
+  clearing: number
   readonly fibers: FiberMap.FiberMap<string, void, never>
   /** Why a fiber is being stopped; one that was not told is stopped by its scope closing. */
   readonly stops: WeakMap<Fiber.Fiber<unknown, unknown>, Stop>
@@ -29,7 +32,7 @@ export interface Operations {
 /** An empty collection; closing the current scope stops its operations (`closed`). */
 export const make: Effect.Effect<Operations, never, Scope.Scope> = Effect.map(
   FiberMap.make<string, void, never>(),
-  (fibers): Operations => ({ fibers, stops: new WeakMap() })
+  (fibers): Operations => ({ fibers, stops: new WeakMap(), generation: 0, clearing: 0 })
 )
 
 /** Tells a fiber why it is stopped; the first reason stands. */
@@ -65,19 +68,27 @@ export const run = <A>(
     readonly onStopped: (why: Stop) => Effect.Effect<void>
   }
 ): Effect.Effect<void> =>
-  stop(operations, id, "replaced").pipe(
-    Effect.andThen(
-      Effect.uninterruptibleMask((restore) =>
-        restore(work).pipe(
-          Effect.onInterrupt(() =>
-            Effect.withFiber((fiber) => handlers.onStopped(operations.stops.get(fiber) ?? "closed"))
-          ),
-          Effect.flatMap(handlers.onDone)
-        )
-      ).pipe(FiberMap.run(operations.fibers, id))
-    ),
-    Effect.asVoid
-  )
+  Effect.suspend(() => {
+    if (operations.clearing > 0) return handlers.onStopped("cleared")
+    const generation = operations.generation
+    const run = Effect.uninterruptibleMask((restore) =>
+      restore(work).pipe(
+        Effect.onInterrupt(() =>
+          Effect.withFiber((fiber) => handlers.onStopped(operations.stops.get(fiber) ?? "closed"))
+        ),
+        Effect.flatMap(handlers.onDone)
+      )
+    )
+    return stop(operations, id, "replaced").pipe(
+      Effect.andThen(() => {
+        // clear may have interrupted the same predecessor while we waited.
+        if (generation !== operations.generation) return handlers.onStopped("cleared")
+        return FiberMap.run(operations.fibers, id)(
+          Effect.suspend(() => generation === operations.generation ? run : handlers.onStopped("cleared"))
+        ).pipe(Effect.asVoid)
+      })
+    )
+  })
 
 /**
  * Interrupts the operation `id` (`interrupted`) and waits until it has ended,
@@ -89,10 +100,17 @@ export const interrupt = (operations: Operations, id: string): Effect.Effect<voi
 
 /** Stops every operation (`cleared`) and waits until they have ended. */
 export const clear = (operations: Operations): Effect.Effect<void> =>
-  Effect.suspend(() => {
-    for (const [, fiber] of operations.fibers) mark(operations, fiber, "cleared")
-    return FiberMap.clear(operations.fibers)
-  })
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      operations.generation++
+      operations.clearing++
+      for (const [, fiber] of operations.fibers) mark(operations, fiber, "cleared")
+    }),
+    () => FiberMap.clear(operations.fibers),
+    () => Effect.sync(() => {
+      operations.clearing--
+    })
+  )
 
 /** Whether the operation `id` is in flight. */
 export const has = (operations: Operations, id: string): Effect.Effect<boolean> => FiberMap.has(operations.fibers, id)
