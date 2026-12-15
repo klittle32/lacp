@@ -117,9 +117,9 @@ const keyOf = (credential: Credential): string =>
 type Observation =
   | { readonly _tag: "Nothing" }
   | { readonly _tag: "Accepted" }
-  | { readonly _tag: "Refused"; readonly key: string }
+  | { readonly _tag: "Refused"; readonly key: string; readonly ticket: number }
 
-type Observed = Observation | { readonly _tag: "Probing"; readonly previous: Observation }
+const observations = (last: Observation, epoch = 0) => ({ last, epoch, issued: 0, pending: 0 })
 
 type Listener = (status: AuthStatusReport, isCurrent: () => boolean) => Effect.Effect<void>
 
@@ -161,7 +161,10 @@ export class AuthStatus extends Context.Service<AuthStatus, {
       const path = yield* Path.Path
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const layerScope = yield* Effect.scope
-      const observed = yield* Ref.make<Observed>({ _tag: "Nothing" })
+      const observed = yield* Ref.make(observations({ _tag: "Nothing" }))
+      // Acceptance and restart invalidate every older probe, including its finalizer.
+      const resetEvidence = (last: Observation) => Ref.update(observed, (state) => observations(last, state.epoch + 1))
+      const evidenceNow = Ref.get(observed).pipe(Effect.map((state) => state.last))
       const backendSeen = yield* Ref.make(Option.none<string>())
       const listener = yield* Ref.make(Option.none<Listener>())
 
@@ -209,7 +212,7 @@ export class AuthStatus extends Context.Service<AuthStatus, {
 
       const report = Effect.gen(function*() {
         const has = yield* credential
-        const seen = yield* Ref.get(observed)
+        const seen = yield* evidenceNow
         // A refusal says nothing about a credential that was not there when it happened.
         const evidence: Evidence = seen._tag === "Accepted"
           ? "accepted"
@@ -283,7 +286,7 @@ export class AuthStatus extends Context.Service<AuthStatus, {
           generation++
           announcement++
           yield* Ref.set(backendSeen, Option.none())
-          yield* Ref.set(observed, { _tag: "Nothing" })
+          yield* resetEvidence({ _tag: "Nothing" })
           if (Option.isSome(existing)) yield* Fiber.interrupt(existing.value.fiber)
           yield* appServer.restart
           return Option.none()
@@ -302,41 +305,41 @@ export class AuthStatus extends Context.Service<AuthStatus, {
         current,
         listen: (hear) => Ref.set(listener, Option.some(hear)),
         refused: Effect.gen(function*() {
-          // Reserve the refusal before IO so a concurrent login restarts even on
-          // the first refusal. Only this exact reservation may publish its key.
+          // Count pending probes for sign-in, but keep the newest completed
+          // evidence until a later probe actually succeeds.
           const committed = yield* Effect.acquireUseRelease(
-            Ref.modify(observed, (last) => {
-              // Never restore a superseded probe when two lookups are cancelled.
-              const previous = last._tag === "Probing" ? last.previous : last
-              const pending = { _tag: "Probing", previous } as const
-              return [pending, pending] as const
+            Ref.updateAndGet(observed, (state) => ({
+              ...state,
+              pending: state.pending + 1,
+              issued: state.issued + 1
+            })),
+            ({ epoch, issued: ticket }) => Effect.gen(function*() {
+              const key = keyOf(yield* credential)
+              return yield* Ref.modify(observed, (state) => {
+                const last = state.last
+                if (epoch !== state.epoch || (last._tag === "Refused" && last.ticket > ticket)) {
+                  return [false, state] as const
+                }
+                return [true, { ...state, last: { _tag: "Refused", key, ticket } }] as const
+              })
             }),
-            (pending) =>
-              Effect.flatMap(
-                credential,
-                (has) =>
-                  Ref.modify(
-                    observed,
-                    (last) =>
-                      last === pending ? [true, { _tag: "Refused", key: keyOf(has) }] as const : [false, last] as const
-                  )
-              ),
-            (pending) => Ref.update(observed, (last) => last === pending ? pending.previous : last)
+            ({ epoch }) =>
+              Ref.update(observed, (state) => state.epoch === epoch ? { ...state, pending: state.pending - 1 } : state)
           )
           if (committed) yield* announce
         }),
-        accepted: Ref.set(observed, { _tag: "Accepted" }).pipe(
+        accepted: resetEvidence({ _tag: "Accepted" }).pipe(
           // The session's connection is up, so this returns at once.
           Effect.andThen(Option.isNone(chosenBackend) ? learnBackend : Effect.void),
           Effect.andThen(announce)
         ),
         signedIn: Ref.get(observed).pipe(
-          Effect.flatMap((seen) => seen._tag === "Refused" || seen._tag === "Probing" ? startOver : announce)
+          Effect.flatMap(({ last, pending }) => last._tag === "Refused" || pending > 0 ? startOver : announce)
         ),
         settle: Effect.gen(function*() {
-          const seen = yield* Ref.get(observed)
+          const seen = yield* evidenceNow
           if (seen._tag !== "Refused") return
-          if (keyOf(yield* credential) !== seen.key && (yield* Ref.get(observed)) === seen) yield* startOver
+          if (keyOf(yield* credential) !== seen.key && (yield* evidenceNow) === seen) yield* startOver
         })
       })
     })

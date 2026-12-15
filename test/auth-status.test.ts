@@ -403,17 +403,14 @@ describe("auth/status_update", () => {
   const withCredentialGate = Effect.gen(function*() {
     const fake = yield* Fake.make
     const home = yield* makeHome()
-    const gate = yield* Ref.make(Option.none<Deferred.Deferred<void>>())
+    const gate = yield* Ref.make(Option.none<Effect.Effect<void>>())
     const server = LettaAppServer.of({
       connection: Effect.succeed({ ...fake.connection, info: { ...fake.connection.info, backend: "api" } }),
       warmup: Effect.void,
       cli: fake.cli,
       runtime: Effect.gen(function*() {
         const pending = yield* Ref.getAndSet(gate, Option.none())
-        if (Option.isSome(pending)) {
-          yield* Deferred.succeed(pending.value, undefined)
-          return yield* Effect.never
-        }
+        if (Option.isSome(pending)) yield* pending.value
         return Option.some("node" as const)
       }),
       restart: fake.restart
@@ -426,10 +423,17 @@ describe("auth/status_update", () => {
     )
     const pause = <A>(probe: Effect.Effect<A>) => Effect.gen(function*() {
       const entered = yield* Deferred.make<void>()
-      yield* Ref.set(gate, Option.some(entered))
+      const release = yield* Deferred.make<void>()
+      yield* Ref.set(
+        gate,
+        Option.some(Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))))
+      )
       const fiber = yield* Effect.forkChild(probe)
       yield* Deferred.await(entered)
-      return fiber
+      return {
+        cancel: Fiber.interrupt(fiber),
+        finish: Deferred.succeed(release, undefined).pipe(Effect.andThen(Fiber.join(fiber)))
+      }
     })
     return { layer, pause, home, restarts: fake.restarts }
   })
@@ -442,12 +446,43 @@ describe("auth/status_update", () => {
         yield* auth.refused
         const first = yield* pause(auth.refused)
         const second = yield* pause(auth.refused)
-        yield* Fiber.interrupt(first)
-        yield* Fiber.interrupt(second)
+        yield* first.cancel
+        yield* second.cancel
         yield* writeSettings(home, STORED_LOGIN)
         yield* auth.settle
         assert.strictEqual(yield* Ref.get(restarts), 1)
         yield* auth.settle
+        assert.strictEqual(yield* Ref.get(restarts), 1)
+      }).pipe(Effect.provide(layer))
+    }))
+
+  it.effect("a completed refusal survives cancellation of a newer probe", () =>
+    Effect.gen(function*() {
+      const { layer, pause, home, restarts } = yield* withCredentialGate
+      yield* Effect.gen(function*() {
+        const auth = yield* AuthStatus
+        const first = yield* pause(auth.refused)
+        const second = yield* pause(auth.refused)
+        yield* first.finish
+        yield* second.cancel
+        yield* writeSettings(home, STORED_LOGIN)
+        yield* auth.settle
+        assert.strictEqual(yield* Ref.get(restarts), 1)
+      }).pipe(Effect.provide(layer))
+    }))
+
+  it.effect("a late probe cannot replace a newer completed refusal", () =>
+    Effect.gen(function*() {
+      const { layer, pause, home, restarts } = yield* withCredentialGate
+      yield* Effect.gen(function*() {
+        const auth = yield* AuthStatus
+        const first = yield* pause(auth.refused)
+        yield* writeSettings(home, STORED_LOGIN)
+        yield* auth.refused
+        yield* first.finish
+        yield* auth.settle
+        assert.strictEqual(yield* Ref.get(restarts), 0)
+        yield* auth.signedIn
         assert.strictEqual(yield* Ref.get(restarts), 1)
       }).pipe(Effect.provide(layer))
     }))
@@ -468,7 +503,7 @@ describe("auth/status_update", () => {
         }))
         const login = yield* Effect.forkChild(auth.signedIn)
         yield* Deferred.await(queued)
-        yield* Fiber.interrupt(yield* pause(auth.current))
+        yield* (yield* pause(auth.current)).cancel
         yield* Deferred.succeed(send, undefined)
         yield* Fiber.join(login)
         assert.deepStrictEqual(updates, ["unauthenticated"])
