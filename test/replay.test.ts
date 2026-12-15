@@ -365,6 +365,58 @@ describe("replay reports whether it reached the start of the conversation", () =
     return { fake, client }
   })
 
+  it.live("keeps identical chunks on separate pages with advancing cursors", () =>
+    Effect.gen(function*() {
+      const { fake, client } = yield* opened
+      let calls = 0
+      yield* fake.on("conversation_messages_list", () => ({
+        ...history([]),
+        messages: [{ ...row("m1"), content: "ha" }],
+        has_more: ++calls === 1,
+        next_before: calls === 1 ? "c1" : null
+      }))
+      assert.deepStrictEqual(yield* load(client), Option.some({ complete: true }))
+      assert.deepStrictEqual(chunkTexts(yield* settled(client)), ["ha", "ha"])
+    }))
+
+  for (const repeated of [false, true]) {
+    it.live(`keeps separate chunks of the same message but skips page overlap (repeated: ${repeated})`, () =>
+      Effect.gen(function*() {
+        const { fake, client } = yield* opened
+        let calls = 0
+        yield* fake.on("conversation_messages_list", () =>
+          ++calls === 1
+            ? { ...history(["m2"]), has_more: true, next_before: "m2" }
+            : {
+              ...history([]),
+              has_more: repeated,
+              next_before: repeated ? "m2" : null,
+              messages: [row("m2"), { ...row("m1"), content: "end" }, { ...row("m1"), content: "start" }]
+            })
+        assert.deepStrictEqual(yield* load(client), Option.some({ complete: !repeated }))
+        assert.deepStrictEqual(chunkTexts(yield* settled(client)), ["start", "end", "History m2"])
+      }))
+  }
+
+  for (const empty of [false, true]) {
+    it.live(`stops at a repeated cursor without duplicating rows (empty page: ${empty})`, () =>
+      Effect.gen(function*() {
+        const { fake, client } = yield* opened
+        let calls = 0
+        yield* fake.on("conversation_messages_list", () => {
+          calls++
+          return {
+            ...history(calls > 1 && empty ? [] : ["m1"]),
+            has_more: calls < 4,
+            next_before: "m1"
+          }
+        })
+        assert.deepStrictEqual(yield* load(client), Option.some({ complete: false }))
+        assert.strictEqual(calls, 2)
+        assert.deepStrictEqual(chunkTexts(yield* settled(client)), ["History m1"])
+      }))
+  }
+
   it.live("reports an empty history as complete, and no history when none was asked for", () =>
     Effect.gen(function*() {
       const { client } = yield* opened
@@ -409,6 +461,25 @@ describe("replay reports whether it reached the start of the conversation", () =
         ["session_info_update"]
       )
     }))
+
+  for (const cursor of [null, "m1", "next"]) {
+    it.live(`validates an empty lookahead at the cap (cursor: ${cursor})`, () =>
+      Effect.gen(function*() {
+        const { fake, client } = yield* opened
+        const pages = paged(REPLAY_PAGE_CAP * PAGE_SIZE, { moreAtEnd: true })
+        let advanced = false
+        yield* fake.on("conversation_messages_list", (command: any) => {
+          if (command.query.before === "m1") return { ...history([]), has_more: true, next_before: cursor }
+          if (command.query.before === "next") {
+            advanced = true
+            return history(["older"])
+          }
+          return pages(command)
+        })
+        assert.deepStrictEqual(yield* load(client), Option.some({ complete: false }))
+        assert.strictEqual(advanced, cursor === "next")
+      }))
+  }
 
   it.live("reports a history of exactly the cap as complete", () =>
     Effect.gen(function*() {
