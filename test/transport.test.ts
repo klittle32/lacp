@@ -201,12 +201,11 @@ describe("stdio transport", () => {
         const { close, ended, entered, eof, failInput, feed, gate, peer, release, written } = yield* gated
         const interrupted = yield* Deferred.make<void>()
         const started: Array<number> = []
+        const block = Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)))
         const serving = yield* Effect.forkChild(peer.serve(Method.router([
-          Method.handleNotification(Note, ({ n }) => Effect.gen(function*() {
+          Method.handleNotification(Note, ({ n }) => Effect.suspend(() => {
             started.push(n)
-            if (n === 1) {
-              return yield* Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)))
-            }
+            return n === 1 ? block : Effect.void
           }))
         ])))
         yield* feed("{\"jsonrpc\":\"2.0\",\"method\":\"note\",\"params\":{\"n\":1}}")
