@@ -15,6 +15,7 @@
  */
 import {
   Array as Arr,
+  Cause,
   Context,
   Deferred,
   Duration,
@@ -48,6 +49,13 @@ import * as Pending from "./Pending.ts"
 import { Transport } from "./Transport.ts"
 
 const CancelParams = Schema.Struct({ requestId: RequestIdSchema, reason: Schema.optionalKey(Schema.String) })
+
+// A broken response can still identify its waiter. Never claim a request in the opposite direction.
+const responseFields = { id: RequestIdSchema, method: Schema.optionalKey(Schema.Never) }
+const looksLikeResponse = Schema.is(Schema.Union([
+  Schema.Struct({ ...responseFields, result: Schema.Unknown }),
+  Schema.Struct({ ...responseFields, error: Schema.Unknown })
+]))
 
 /** `$/cancel_request`: ACP's protocol-level cancellation, valid in both directions. */
 const CancelRequest = notification("$/cancel_request", CancelParams)
@@ -126,7 +134,7 @@ export const makePeer = Effect.fnUntraced(function*(
     inflight.set(key, cancel)
     return Effect.gen(function*() {
       if (yield* Deferred.isDone(cancel)) return failure(message.id, RpcError.cancelled())
-      const run: Effect.Effect<ResponseMessage> = handler.value(message.params).pipe(
+      const run: Effect.Effect<ResponseMessage> = Effect.suspend(() => handler.value(message.params)).pipe(
         Effect.map((result): ResponseMessage => ({ jsonrpc: "2.0", id: message.id, result })),
         // Interruption (shutdown) propagates and produces no response.
         Effect.catch((error) => Effect.succeed(failure(message.id, error))),
@@ -137,7 +145,14 @@ export const makePeer = Effect.fnUntraced(function*(
         )
       )
       return yield* run.pipe(
-        Effect.raceFirst(Deferred.await(cancel).pipe(Effect.as(failure(message.id, RpcError.cancelled()))))
+        Effect.raceFirst(Deferred.await(cancel).pipe(Effect.as(failure(message.id, RpcError.cancelled())))),
+        // A handler may interrupt itself. Isolate that cancellation so the rest of the batch runs
+        // and releases its reservations. External interruption of this worker still propagates.
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.succeed(failure(message.id, RpcError.cancelled()))
+            : Effect.failCause(cause)
+        )
       )
     }).pipe(Effect.ensuring(Effect.sync(() => inflight.delete(key))))
   }
@@ -183,7 +198,13 @@ export const makePeer = Effect.fnUntraced(function*(
     raw: unknown
   ): Effect.Effect<Option.Option<Effect.Effect<ResponseMessage>>> =>
     Result.match(decodeMessage(raw), {
-      onFailure: () => Effect.succeedSome(Effect.succeed(failure(idOf(raw), RpcError.invalidRequest()))),
+      onFailure: () => {
+        const invalid = () => Option.some(Effect.succeed(failure(idOf(raw), RpcError.invalidRequest())))
+        if (!looksLikeResponse(raw)) return Effect.succeed(invalid())
+        return pending.fail(idKey(raw.id), RpcError.internal("Invalid JSON-RPC response")).pipe(
+          Effect.map((handled) => handled ? Option.none() : invalid())
+        )
+      },
       onSuccess: (message) => {
         if (isRequest(message)) return Effect.sync(() => Option.some(prepare(dispatcher, message)))
         if (isNotification(message)) return handleNotification(dispatcher, message).pipe(Effect.as(Option.none()))
@@ -208,7 +229,7 @@ export const makePeer = Effect.fnUntraced(function*(
           if (json.length === 0) return write(failure(null, RpcError.invalidRequest({ reason: "empty batch" })))
           // A batch: answered by one array holding a response per request.
           return Effect.forEach(json, (raw) => classify(dispatcher, raw)).pipe(
-            Effect.map((items) => Arr.flatMap(items, Option.toArray)),
+            Effect.map(Arr.getSomes),
             Effect.flatMap((items) =>
               Effect.all(items, { concurrency: 16 }).pipe(
                 Effect.flatMap((responses) => Arr.isReadonlyArrayNonEmpty(responses) ? write(responses) : Effect.void),

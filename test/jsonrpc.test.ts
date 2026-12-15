@@ -126,6 +126,41 @@ describe("JsonRpcPeer", () => {
       assert.deepStrictEqual(reply.map((r: any) => r.result.text), ["a", "b"])
     }))
 
+  it.live("an interrupted handler cannot abandon queued requests or keep their IDs reserved", () =>
+    Effect.gen(function*() {
+      const { peer, receive, send } = yield* harness
+      yield* Effect.forkScoped(peer.serve(Method.router([
+        Method.handle(Slow, () => Effect.interrupt),
+        Method.handle(Echo, Effect.succeed)
+      ])))
+      const last = { jsonrpc: "2.0", id: 40, method: "echo", params: { text: "last" } }
+      yield* send([
+        { jsonrpc: "2.0", id: 0, method: "slow" },
+        ...Arr.makeBy(39, (i) => ({ ...last, id: i + 1 })),
+        last
+      ])
+      const batch = yield* receive
+      assert.strictEqual(batch.length, 41)
+      assert.strictEqual(batch[0].error.code, -32800)
+      assert.deepStrictEqual(batch[40].result, last.params)
+      yield* send(last)
+      assert.deepStrictEqual((yield* receive).result, last.params)
+    }))
+
+  it.live("fails a pending request locally on a malformed reply without answering the reply", () =>
+    Effect.gen(function*() {
+      const { peer, receive, send } = yield* harness
+      yield* Effect.forkScoped(peer.serve(Method.router([Method.handle(Echo, Effect.succeed)])))
+      const ask = yield* peer.request(Ask, { q: "why?" }).pipe(Effect.flip, Effect.forkChild)
+      const { id } = yield* receive
+      yield* send([
+        { jsonrpc: "2.0", id, result: { a: "bad" }, error: { code: 1, message: "both" } },
+        { jsonrpc: "2.0", id, method: "echo", params: { text: "separate" } }
+      ])
+      assert.deepStrictEqual(yield* receive, [{ jsonrpc: "2.0", id, result: { text: "separate" } }])
+      assert.strictEqual((yield* Fiber.join(ask)).code, -32603)
+    }))
+
   it.live("cancels an in-flight request with $/cancel_request (-32800)", () =>
     Effect.gen(function*() {
       const { peer, receive, send } = yield* harness
