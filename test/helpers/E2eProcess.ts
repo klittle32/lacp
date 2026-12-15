@@ -3,11 +3,13 @@ import { assert } from "@effect/vitest"
 import { Effect, Schema, Stream, String as Str } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 
+// Scoped release must also terminate a fixture that ignores the initial signal.
+const forceKillAfter = "2 seconds"
 const CreatedAgent = Schema.fromJsonString(Schema.Struct({ id: Schema.String }))
 
 export const bunAvailable = Effect.gen(function*() {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  return (yield* spawner.exitCode(ChildProcess.make("bun", ["--version"]))) === 0
+  return (yield* spawner.exitCode(ChildProcess.make("bun", ["--version"], { forceKillAfter }))) === 0
 }).pipe(Effect.timeout("5 seconds"), Effect.orElseSucceed(() => false))
 
 /** Letta's offline deterministic backend, or a model endpoint on the local backend. */
@@ -18,6 +20,7 @@ export const serveFixture = Effect.fnUntraced(function*(script: string) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   // Acquire the process in the caller's scope before reading a single byte.
   const child = yield* spawner.spawn(ChildProcess.make(process.execPath, [script], {
+    forceKillAfter,
     stdin: "ignore",
     stdout: "pipe",
     stderr: "inherit"
@@ -47,6 +50,7 @@ const runLetta = Effect.fnUntraced(
     const child = yield* spawner.spawn(ChildProcess.make(letta ?? "letta", ["--backend", "local", ...args], {
       cwd,
       env,
+      forceKillAfter,
       extendEnv: false,
       stdin: "ignore",
       stdout: "pipe",
