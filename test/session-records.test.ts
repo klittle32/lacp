@@ -99,6 +99,32 @@ const pairFiles = (sessionId: string, conversationId: string) => ({
 
 describe("session records", () => {
   live(
+    "recovers the resumed alias and roots if a crash left its index unwritten",
+    Effect.gen(function*() {
+      const dir = yield* home
+      const record = { sessionId: "lacp-a", conversationId: "conv-a", additionalDirectories: ["/extra"] }
+      yield* leave(dir, { "session-lacp-a.json": record })
+      const ids = yield* store(dir)
+      assert.deepStrictEqual(yield* ids.conversationOf("lacp-a"), Option.some("conv-a"))
+      assert.deepStrictEqual(yield* ids.sessionOf("conv-a"), Option.some("lacp-a"))
+      assert.deepStrictEqual(yield* ids.listing("conv-a"), Option.some(record))
+      yield* ids.remove("lacp-a")
+      assert.deepStrictEqual(yield* ids.sessionOf("conv-a"), Option.none())
+    })
+  )
+
+  live(
+    "a cold alias read cannot displace the newer index on disk",
+    Effect.gen(function*() {
+      const dir = yield* home
+      yield* leave(dir, { ...pairFiles("lacp-old", "conv"), ...pairFiles("lacp-new", "conv") })
+      const ids = yield* store(dir)
+      yield* ids.read("lacp-old")
+      assert.deepStrictEqual(yield* ids.sessionOf("conv"), Option.some("lacp-new"))
+    })
+  )
+
+  live(
     "reading an older alias cannot replace the conversation's current index",
     Effect.gen(function*() {
       const dir = yield* home

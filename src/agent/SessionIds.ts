@@ -160,6 +160,9 @@ export class SessionIds extends Context.Service<SessionIds, {
       const records = new Map<string, Option.Option<Stored>>()
       /** The session whose record names a conversation, for the records above. */
       const sessions = new Map<string, string>()
+      // A crash can leave a session file without its index. A loaded alias
+      // is a fallback only after checking for a newer authoritative index.
+      const loadedAliases = new Map<string, string>()
       /** Sessions whose file a newer lacp wrote. It is never overwritten. */
       const newer = new Set<string>()
       /** Files already warned about, so a bad one is reported once and not at each `session/list`. */
@@ -243,6 +246,8 @@ export class SessionIds extends Context.Service<SessionIds, {
         // A second session can name this conversation. Its index, not whichever
         // session file finished loading last, decides the listed alias.
         records.set(sessionId, stored)
+        const conversation = stored.value.conversationId
+        if (conversation !== undefined && conversation !== sessionId) loadedAliases.set(conversation, sessionId)
         return stored
       })
 
@@ -281,6 +286,7 @@ export class SessionIds extends Context.Service<SessionIds, {
 
       /** Drops the index entry of a conversation, if it is this session's. */
       const unindex = Effect.fnUntraced(function*(sessionId: string, conversationId: string) {
+        if (loadedAliases.get(conversationId) === sessionId) loadedAliases.delete(conversationId)
         if (conversationId === sessionId || !safe(conversationId)) {
           if (sessions.get(conversationId) === sessionId) sessions.delete(conversationId)
           return
@@ -330,13 +336,14 @@ export class SessionIds extends Context.Service<SessionIds, {
         if (Option.isSome(sessionId)) yield* load(sessionId.value)
         // A write may have superseded either disk read. Validate against the
         // current record before caching a reverse lookup.
-        const id = sessions.get(conversationId) ?? Option.getOrUndefined(sessionId)
+        const indexedId = sessions.get(conversationId) ?? Option.getOrUndefined(sessionId)
+        const id = indexedId ?? loadedAliases.get(conversationId)
         if (id === undefined) return Option.none<string>()
         const current = records.get(id)
         if (current === undefined || !Option.exists(current, (record) => record.conversationId === conversationId)) {
           return Option.none<string>()
         }
-        sessions.set(conversationId, id)
+        if (indexedId !== undefined) sessions.set(conversationId, id)
         return Option.some(id)
       })
 
@@ -346,12 +353,12 @@ export class SessionIds extends Context.Service<SessionIds, {
         if (dropped.has(conversationId)) return Option.none<SessionRecord>()
         const own = yield* load(conversationId)
         if (Option.exists(own, (record) => record.deletedAt !== undefined)) return Option.none<SessionRecord>()
-        yield* sessionOf(conversationId)
+        const resolved = yield* sessionOf(conversationId)
         const latest = records.get(conversationId) ?? own
         if (dropped.has(conversationId) || Option.exists(latest, (record) => record.deletedAt !== undefined)) {
           return Option.none<SessionRecord>()
         }
-        const alias = sessions.get(conversationId)
+        const alias = sessions.get(conversationId) ?? Option.getOrUndefined(resolved)
         if (alias !== undefined) {
           const record = records.get(alias)
           if (record !== undefined && Option.exists(record, (r) => r.conversationId === conversationId)) return record
