@@ -19,9 +19,13 @@ interface Write {
 export class Transport extends Context.Service<Transport, {
   /** Incoming non-empty lines, without the trailing newline. Ends on EOF. */
   readonly incoming: Stream.Stream<string>
+  /** Completes on output failure or expiry of the transport's shared drain deadline. */
+  readonly stopped?: Effect.Effect<void>
   /** Sends a complete line. ACP stdio waits for the sink to consume it, not for remote receipt. */
   send(line: string): Effect.Effect<void, TransportClosed>
 }>()("lacp/jsonrpc/Transport") {
+  static readonly drainTimeout = "1 second"
+
   /** A queue can reject both a new offer and one already waiting for space. */
   static readonly checkOffer = (accepted: boolean) => accepted ? Effect.void : Effect.fail(new TransportClosed())
 
@@ -36,7 +40,10 @@ export class Transport extends Context.Service<Transport, {
       // needs stdout before the transport finalizer can run.
       const draining = yield* Deferred.make<void>()
       const drain = Deferred.succeed(draining, undefined)
-      const deadline = Deferred.await(draining).pipe(Effect.andThen(Effect.sleep("1 second")))
+      const deadline = Deferred.await(draining).pipe(
+        Effect.andThen(Effect.sleep(Transport.drainTimeout)),
+        Effect.andThen(Effect.logWarning("Stdio drain deadline reached"))
+      )
       // Keep one sink (and its error listener) for the entire connection. Node's
       // stdout sink pulls again after write accepted the previous line and any
       // required drain completed. It does not wait for a remote acknowledgement.
@@ -70,13 +77,16 @@ export class Transport extends Context.Service<Transport, {
         Stream.splitLines,
         Stream.filter((line) => Str.trim(line).length > 0),
         Stream.catchCause((cause) =>
-          Stream.fromEffect(Effect.logError("stdin reader failed", cause)).pipe(Stream.drain)
+          Stream.fromEffect(
+            Effect.logError("stdin reader failed", cause).pipe(Effect.andThen(Fiber.interrupt(writer)))
+          ).pipe(Stream.drain)
         ),
         Stream.ensuring(drain)
       )
       const closed = Deferred.await(stopped).pipe(Effect.andThen(Effect.fail(new TransportClosed())))
       return Transport.of({
         incoming,
+        stopped: Deferred.await(stopped),
         send: Effect.fnUntraced(function*(line) {
           const written = yield* Deferred.make<void>()
           yield* Queue.offer(outbox, { line, written }).pipe(Effect.flatMap(Transport.checkOffer))
