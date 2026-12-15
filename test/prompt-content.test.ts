@@ -44,6 +44,10 @@ describe("prompt content", () => {
       // Not advertised: a client that checks (Zed) never sends audio.
       assert.deepStrictEqual(init.result.capabilities.session.prompt, { image: {}, embeddedContext: {} })
       const sessionId = (yield* client.request("session/new", { cwd: "/work" })).result.sessionId as string
+      // Session setup follows the response. Observe it before checking
+      // that the rejected prompt itself produces no updates.
+      yield* client.update((u) => u.sessionUpdate === "available_commands_update")
+      yield* client.dispatched
       const from = (yield* client.updates).length
 
       const media = wav(120)

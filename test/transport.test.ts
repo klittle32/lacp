@@ -18,7 +18,7 @@ import {
 } from "effect"
 import { TestClock } from "effect/testing"
 import * as Method from "../src/jsonrpc/Method.ts"
-import { JsonRpcPeer } from "../src/jsonrpc/Peer.ts"
+import { afterResponse, JsonRpcPeer } from "../src/jsonrpc/Peer.ts"
 import { Transport } from "../src/jsonrpc/Transport.ts"
 
 const Ask = Method.request("ask", Schema.Void, Schema.String)
@@ -74,6 +74,81 @@ const gated = Effect.gen(function*() {
 })
 
 describe("stdio transport", () => {
+  for (const batch of [false, true]) {
+    for (const fails of [false, true]) {
+      it.effect(`runs follow-ups only after the ${batch ? "batch" : "single reply"} reaches stdout (${fails ? "failure" : "success"})`, () =>
+        Effect.gen(function*() {
+          const { close, entered, feed, gate, peer, release, written } = yield* gated
+          const completed = yield* Deferred.make<void>()
+          const calls: Array<number> = []
+          const echo = Method.request("echo", Schema.Struct({ n: Schema.Int }), Schema.Int)
+          const serving = yield* Effect.forkChild(peer.serve(Method.router([
+            Method.handle(echo, ({ n }) =>
+              afterResponse(Effect.gen(function*() {
+                calls.push(n)
+                if (calls.length === (batch ? 2 : 1)) yield* Deferred.succeed(completed, undefined)
+              })).pipe(Effect.as(n)))
+          ])))
+          const request = (n: number) => ({ jsonrpc: "2.0", id: n, method: "echo", params: { n } })
+          yield* feed(
+            yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
+              batch ? [request(1), request(2)] : request(1)
+            )
+          )
+          yield* entered
+          assert.deepStrictEqual(calls, [])
+          if (fails) {
+            yield* Deferred.die(gate, "closed pipe")
+            yield* Fiber.join(serving)
+            yield* close
+            assert.deepStrictEqual(calls, [])
+            assert.deepStrictEqual(written, [])
+          } else {
+            yield* release
+            yield* Deferred.await(completed)
+            assert.strictEqual(written.length, 1)
+            assert.deepStrictEqual(calls, batch ? [1, 2] : [1])
+          }
+        }))
+    }
+  }
+
+  it.effect("closes registration when the handler returns, even for a child that outlives it", () =>
+    Effect.gen(function*() {
+      const { entered, feed, peer, release } = yield* gated
+      const scope = yield* Effect.scope
+      const registered = yield* Deferred.make<void>()
+      const dispatched = yield* Deferred.make<void>()
+      const calls: Array<string> = []
+      const record = (label: string) => afterResponse(Effect.sync(() => void calls.push(label)))
+      const echo = Method.request("echo", Schema.Struct({ n: Schema.Int }), Schema.Int)
+      yield* Effect.forkChild(peer.serve(Method.router([
+        Method.handle(echo, ({ n }) => Effect.gen(function*() {
+          if (n === 1) {
+            yield* record("handler")
+            yield* entered.pipe(
+              Effect.andThen(record("child")),
+              Effect.andThen(Deferred.succeed(registered, undefined)),
+              Effect.forkIn(scope)
+            )
+          } else {
+            // The second reply dispatches after all follow-ups on the first.
+            yield* afterResponse(Deferred.succeed(dispatched, undefined).pipe(Effect.asVoid))
+          }
+          return n
+        }))
+      ])))
+      yield* feed(
+        yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
+          Arr.map([1, 2], (n) => ({ jsonrpc: "2.0", id: n, method: "echo", params: { n } }))
+        )
+      )
+      yield* Deferred.await(registered)
+      yield* release
+      yield* Deferred.await(dispatched)
+      assert.deepStrictEqual(calls, ["handler"])
+    }))
+
   it.effect("distinguishes a rejected output offer from encoding failure", () =>
     Effect.gen(function*() {
       const input = yield* Queue.unbounded<string, Cause.Done>()

@@ -41,6 +41,7 @@ import { LacpConfig } from "../Config.ts"
 import * as ClientProfile from "../domain/ClientProfile.ts"
 import type { Command, ConfigOption, SessionEvent } from "../domain/Events.ts"
 import { Host } from "../Host.ts"
+import { afterResponse } from "../jsonrpc/Peer.ts"
 import { LettaAppServer, type LettaConnection } from "../letta/AppServer.ts"
 import * as Commands from "../letta/Commands.ts"
 import * as Dropped from "../letta/Dropped.ts"
@@ -345,6 +346,7 @@ export class Agent extends Context.Service<Agent, {
    * waits its turn at the session's gate to the client, so it is the state
    * the client has been told: events held for a replay are out first.
    */
+  snapshot(sessionId: string): Effect.Effect<void>
   foreground(sessionId: string): Effect.Effect<"idle" | "running" | "requires_action">
 }>()("lacp/agent/Agent") {
   static readonly layer = Layer.effect(
@@ -517,19 +519,21 @@ export class Agent extends Context.Service<Agent, {
        * updates, right after the response.
        */
       const publish = Effect.fnUntraced(function*(session: Session, history: Option.Option<ReplayResult>) {
-        yield* Effect.gen(function*() {
-          if (session.commands.length > 0) {
-            yield* emit(session, { _tag: "AvailableCommands", commands: session.commands })
-          }
-          for (const failure of session.mcp.failures) {
-            yield* emit(session, {
-              _tag: "Notice",
-              severity: "warning",
-              title: `MCP server "${failure.server}" is unavailable`,
-              description: failure.message
-            })
-          }
-        }).pipe(Effect.delay("10 millis"), Effect.forkIn(session.scope))
+        yield* afterResponse(
+          Effect.gen(function*() {
+            if (session.commands.length > 0) {
+              yield* emit(session, { _tag: "AvailableCommands", commands: session.commands })
+            }
+            for (const failure of session.mcp.failures) {
+              yield* emit(session, {
+                _tag: "Notice",
+                severity: "warning",
+                title: `MCP server "${failure.server}" is unavailable`,
+                description: failure.message
+              })
+            }
+          }).pipe(Effect.forkIn(session.scope), Effect.asVoid)
+        )
         session.announced = true
         return {
           sessionId: session.id,
@@ -1212,7 +1216,7 @@ export class Agent extends Context.Service<Agent, {
             const early = turn.phase._tag === "Submitted" ? turn.phase.early : Option.none()
             if (owns(session, turn) && Option.isNone(session.finishing)) session.turn = Option.none()
             session.ownMessages.delete(clientMessageId)
-            return Option.isSome(early) ? onTurnFinished(deps, session, early.value) : Effect.void
+            return Option.isSome(early) ? onTurnFinished(deps, session, early.value.frame) : Effect.void
           })
           // The agent is told the session's roots with the first prompt after they changed (Workspace.ts).
           const listing = session.roots.length === 0 && Option.match(session.toldRoots, {
@@ -1294,8 +1298,12 @@ export class Agent extends Context.Service<Agent, {
             ).pipe(Effect.ignore, Effect.forkIn(layerScope))
             return yield* handleOf(session, turn, release)
           }
-          const early = turn.phase._tag === "Submitted" ? turn.phase.early : Option.none()
-          Turn.accept(turn, accepted.disposition === "queued")
+          // Letta's disposition is fixed, but replay may still hold these updates.
+          // Keep buffering finishes until the client has seen the turn begin.
+          const queued = accepted.disposition === "queued"
+          yield* emit(session, { _tag: "UserMessage", messageId: clientMessageId, content: blocks })
+          yield* setForeground(deps, session, "running")
+          const early = Turn.accept(turn, queued)
           trace.disposition = Option.some(turn.phase._tag === "Queued" ? "queued" : "started")
           yield* TurnTrace.step(trace, "accepted")
           if (turn.phase._tag === "Queued") yield* TurnTrace.openWait(trace, "letta_queue")
@@ -1304,10 +1312,7 @@ export class Agent extends Context.Service<Agent, {
             session,
             turn.phase._tag === "Queued" ? "Letta queued the prompt" : "Letta accepted the prompt"
           )
-          yield* emit(session, { _tag: "UserMessage", messageId: clientMessageId, content: blocks })
-          yield* setForeground(deps, session, "running")
-          // With nothing ahead of it in Letta's queue, an early turn_finished can only be ours.
-          if (Option.isSome(early) && Turn.started(turn)) yield* onTurnFinished(deps, session, early.value)
+          if (Option.isSome(early) && owns(session, turn)) yield* onTurnFinished(deps, session, early.value)
           const handle = yield* handleOf(session, turn, release)
           // A cancel that came before Letta's answer waited for it (see `cancel`).
           if (turn.cancelRequested) yield* handle.cancel
@@ -1417,10 +1422,8 @@ export class Agent extends Context.Service<Agent, {
           return
         }
         const turn = session.turn.value
-        // Letta has not answered the prompt's `input` yet, so nobody knows whether there is a turn
-        // to cancel. Ending it now would report the end of a turn that was never reported as
-        // begun, and Letta's answer would then begin it again. The cancel waits for the answer:
-        // an accepted turn is cancelled right after it began, a refused prompt has none.
+        // Letta may still refuse the prompt, or replay may be holding its running state.
+        // Apply the cancel after publishing an accepted turn. A refused prompt has none.
         if (turn.phase._tag === "Submitted") {
           turn.cancelRequested = true
           yield* logTurn(session, "Cancelling the turn once Letta has answered its prompt")
@@ -1723,6 +1726,12 @@ export class Agent extends Context.Service<Agent, {
         closeSession,
         deleteSession,
         forkSession,
+        snapshot: (sessionId) =>
+          whenLive(sessionId)(
+            Effect.suspend(() =>
+              client.emit(sessionId, { _tag: "State", state: sessions.get(sessionId)?.foreground ?? "idle" })
+            )
+          ),
         foreground: (sessionId) => whenLive(sessionId)(Effect.sync(() => sessions.get(sessionId)?.foreground ?? "idle"))
       })
     })

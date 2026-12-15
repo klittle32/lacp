@@ -460,7 +460,8 @@ export const onTurnFinished = Effect.fnUntraced(function*(deps: Deps, session: S
   // Nothing is running, so this is the late end of a turn lacp ended before seeing any of its runs.
   if (Option.isNone(turn) && session.foreground === "idle") return
   if (Option.isSome(turn) && turn.value.phase._tag === "Submitted") {
-    turn.value.phase = Turn.Phase.Submitted({ ...turn.value.phase, early: Option.some(frame) })
+    const { started } = turn.value.phase
+    turn.value.phase = Turn.Phase.Submitted({ started, early: Option.some({ frame, started }) })
     return
   }
   // A turn that finished before ours was dequeued belongs to earlier (background) work.
