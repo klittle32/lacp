@@ -15,6 +15,7 @@ import {
   text
 } from "./helpers/AcpClient.ts"
 import * as Fake from "./helpers/FakeLetta.ts"
+import * as T3Settle from "./helpers/T3Settle.ts"
 
 const agentInfo = { name: AGENT_NAME, title: AGENT_TITLE, version: VERSION }
 
@@ -636,6 +637,52 @@ describe("ACP v2 sessions", () => {
       )
     }))
 
+  // Full wire replay: settle gates plus post-settle continuation reopen (#75 case F).
+  it.live("T3 wire settle settles a shell turn and does not reopen after idle", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const { client, sessionId } = yield* setupV2(fake, { echoPrompts: false })
+      const receipt = yield* client.request("session/prompt", { sessionId, prompt: text("run") })
+      assert.isString(receipt.result.messageId)
+      const conversation = yield* fake.conversation
+      yield* fake.emit({
+        type: "control_request",
+        request_id: "perm-wire-1",
+        runtime: Fake.runtime(conversation),
+        request: {
+          subtype: "can_use_tool",
+          tool_name: "Bash",
+          input: { command: "Write-Output hi", description: "PowerShell-shaped shell" },
+          tool_call_id: "wire-1",
+          permission_suggestions: [],
+          blocked_path: null
+        }
+      })
+      yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "requires_action", 0)
+      yield* fake.waitFor((c: any) => c.type === "input" && c.payload.kind === "approval_response")
+      yield* fake.emit(
+        Fake.delta(conversation, { message_type: "client_tool_start", tool_call_id: "wire-1", tool_name: "Bash" })
+      )
+      yield* fake.emit(Fake.delta(conversation, {
+        message_type: "tool_return_message",
+        id: "tool-return-wire-1",
+        tool_call_id: "wire-1",
+        status: "success",
+        tool_return: "hi\n"
+      }))
+      yield* fake.emit(
+        Fake.delta(conversation, { message_type: "assistant_message", id: "a-wire-1", content: "done" })
+      )
+      yield* fake.emit(Fake.turnFinished(conversation))
+      yield* client.update(idle)
+      yield* client.dispatched
+      // Whole connection wire: initialize (sets followAgentWorkState) through idle.
+      const view = T3Settle.replay(yield* client.wire)
+      assert.lengthOf(view.settled, 1)
+      assert.strictEqual(view.settled[0]?.status, "completed")
+      assert.isUndefined(view.open)
+      assert.lengthOf(view.reopened, 0)
+    }))
   it.live("omits the prompt echo for other clients when echoPrompts is false", () =>
     Effect.gen(function*() {
       const fake = yield* Fake.make
