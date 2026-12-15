@@ -59,3 +59,13 @@ export const isAuthFailure = (error: LettaError): boolean =>
   (error._tag === "LettaStartFailed" ||
     (error._tag === "LettaRequestFailed" && error.reason !== "Timeout" && error.reason !== "InvalidResponse")) &&
   authPattern.test(`${error.message} ${"output" in error ? error.output ?? "" : ""}`)
+
+// Letta can name the rejected value in quotes or after a colon. A rejected
+// read or an "invalid model endpoint" error says nothing about the value.
+const rejectedValue =
+  /^(?:unsupported|invalid|unknown|unrecognized) (?:model|reasoning effort|effort)(?:[.!]?|: .+| (?:'[^']+'|"[^"]+")[.!]?)$/i
+
+export const isSettingRejected = (error: LettaError): boolean =>
+  error._tag === "LettaRequestFailed" && error.reason === "Rejected" &&
+  (error.command === "update_model" || error.command === "conversation_update") &&
+  !isAuthFailure(error) && rejectedValue.test(error.message)

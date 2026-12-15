@@ -2,7 +2,7 @@
  * The agent core's errors, as the ACP server maps them onto JSON-RPC errors.
  */
 import { Schema } from "effect"
-import { isAgentNotFound, isAuthFailure, type LettaError } from "../letta/Errors.ts"
+import { isAgentNotFound, isAuthFailure, isSettingRejected, type LettaError } from "../letta/Errors.ts"
 
 export class SessionNotFound extends Schema.TaggedError<SessionNotFound, { readonly brand: unique symbol }>()(
   "SessionNotFound",
@@ -75,12 +75,5 @@ export const unavailable = (error: LettaError) =>
 export const agentFailure = (agentId: string, hint = "") => (error: LettaError) =>
   isAgentNotFound(error) ? new AgentNotFound({ message: `Letta has no agent ${agentId}${hint}` }) : unavailable(error)
 
-// A rejected request may be a failed read or a backend error. Only blame a value when
-// a settings write explicitly rejects the model or its reasoning level.
-const rejectedValue = /^(?:unsupported|invalid|unknown|unrecognized) (?:model|reasoning effort|effort)(?:[.!]?|: .+)$/i
-
 export const configFailure = (configId: string, value: string) => (error: LettaError) =>
-  error._tag === "LettaRequestFailed" && error.reason === "Rejected" && !isAuthFailure(error) &&
-    (error.command === "update_model" || error.command === "conversation_update") && rejectedValue.test(error.message)
-    ? new InvalidConfigValue({ configId, value })
-    : unavailable(error)
+  isSettingRejected(error) ? new InvalidConfigValue({ configId, value }) : unavailable(error)
