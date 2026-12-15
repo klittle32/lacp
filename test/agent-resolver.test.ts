@@ -142,6 +142,13 @@ describe("AgentResolver", () => {
       yield* fake.on("agent_retrieve", (command: any) => missing(command.agent_id))
       const absent = yield* resolver.retrieve(fake.connection, "agent-x").pipe(Effect.flip)
       assert.strictEqual(absent._tag, "AgentNotFound")
+      for (const error of ["Agent authentication credentials not found", "Agent agent-y not found"]) {
+        yield* fake.on("agent_retrieve", () => ({ success: false, agent: null, error }))
+        assert.strictEqual(
+          (yield* resolver.retrieve(fake.connection, "agent-x").pipe(Effect.flip))._tag,
+          "AgentUnavailable"
+        )
+      }
       yield* fake.on("agent_retrieve", () => ({ success: false, agent: null, error: "socket hang up" }))
       const unreachable = yield* resolver.retrieve(fake.connection, "agent-x").pipe(Effect.flip)
       assert.strictEqual(unreachable._tag, "AgentUnavailable")

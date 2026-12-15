@@ -43,7 +43,7 @@ export type LettaError = LettaNotFound | LettaUnsupported | LettaStartFailed | L
 
 const authPattern = /\b(unauthori[sz]ed|401|api key|not logged in|login|credentials|authenticat)/i
 
-const agentNotFoundPattern = /\bagent\b.*\bnot found\b/i
+const agentNotFoundPattern = /^agent (?:with ID )?(\S+) not found[.!]?$/i
 
 /**
  * Does this failure mean Letta does not have the agent? Letta Code reports only
