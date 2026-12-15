@@ -4,7 +4,7 @@
  */
 import { NodePath, NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Context, Effect, Exit, Fiber, Layer, Logger, Option, Scheduler, String as Str } from "effect"
+import { Array as Arr, Context, Effect, Exit, Fiber, Layer, Logger, Option, Scheduler, String as Str } from "effect"
 import * as Digest from "effect/crypto/Digest"
 import * as SecureRandom from "effect/crypto/SecureRandom"
 import { FetchHttpClient } from "effect/http"
@@ -17,7 +17,7 @@ import { LacpConfig } from "../src/Config.ts"
 import { Host } from "../src/Host.ts"
 import { LettaAppServer } from "../src/letta/AppServer.ts"
 import * as Bridge from "../src/mcp/Bridge.ts"
-import { projectDir } from "./helpers/AcpClient.ts"
+import { initializeV1, projectDir, start } from "./helpers/AcpClient.ts"
 import * as Fake from "./helpers/FakeLetta.ts"
 
 /** Runs `effect` in a fiber of its own, which it may interrupt, and returns how that ended. */
@@ -255,3 +255,35 @@ describe("interrupting at any step", () => {
     60_000
   )
 })
+
+it.live("starts a fresh v1 tool projection after an interrupted initial replay", () =>
+  Effect.gen(function*() {
+    const fake = yield* Fake.make
+    const client = yield* start(fake)
+    yield* client.request("initialize", initializeV1)
+    const input = { sessionId: "conv-old", cwd: "/work", roots: [], mcpServers: [], replay: true }
+    const tool = {
+      id: "row-1",
+      message_type: "tool_call_message",
+      tool_call: { tool_call_id: "tool-1", name: "Read", arguments: "{\"file_path\":\"/work/a\"}" }
+    }
+    const tail = Arr.map(Arr.range(2, 22), (n) => ({ id: `row-${n}`, message_type: "assistant_message", content: "x" }))
+    yield* fake.on("conversation_messages_list", () => ({
+      success: true,
+      has_more: false,
+      next_before: null,
+      messages: [...tail, tool]
+    }))
+    const load = yield* client.agent.loadSession(input).pipe(
+      Effect.provideService(Scheduler.MaxOpsBeforeYield, 25),
+      Effect.forkChild
+    )
+    const isTool = (update: any) => update.toolCallId === "tool-1"
+    yield* client.update(isTool)
+    yield* Fiber.interrupt(load)
+    assert.strictEqual(yield* fake.runtimes, 0)
+    yield* client.dispatched
+    const from = (yield* client.updates).length
+    yield* client.agent.loadSession(input)
+    assert.strictEqual((yield* client.update(isTool, from)).sessionUpdate, "tool_call")
+  }))

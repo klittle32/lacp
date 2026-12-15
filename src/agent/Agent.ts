@@ -487,6 +487,8 @@ export class Agent extends Context.Service<Agent, {
               clientInfo: { name: AGENT_NAME, title: AGENT_TITLE, version: VERSION }
             }).pipe(Scope.provide(scope))
           ], { concurrency: "unbounded" }).pipe(
+            // Replay can publish v1 tool state before opening completes. Every scope exit must release it.
+            Effect.tap(() => Scope.addFinalizer(scope, client.release(input.sessionId))),
             Effect.flatMap(([conn, mcp]) => open(scope, conn, mcp)),
             // `open` may have registered the session already; a closed one must not be found again.
             Effect.onError(() =>
@@ -1514,7 +1516,7 @@ export class Agent extends Context.Service<Agent, {
         yield* Effect.uninterruptible(Effect.suspend(() => {
           sessions.delete(sessionId)
           session.closed = true
-          return Scope.close(session.scope, Exit.void).pipe(Effect.ensuring(client.release(sessionId)))
+          return Scope.close(session.scope, Exit.void)
         }))
       })
 
