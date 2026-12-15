@@ -86,9 +86,9 @@ describe("banned Effect slips", () => {
   })
 
   it("allows only the Node module each boundary file needs", () => {
-    assert.deepStrictEqual(
-      problemsFor("import { spawn } from \"node:child_process\"\n", "test/helpers/E2eProcess.ts"),
-      []
+    assert.strictEqual(
+      problemsFor("import { spawn } from \"node:child_process\"\n", "test/helpers/E2eProcess.ts").length,
+      1
     )
     assert.strictEqual(
       problemsFor("import { readFileSync } from \"node:fs\"\n", "test/helpers/E2eProcess.ts").length,

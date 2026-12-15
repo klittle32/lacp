@@ -99,14 +99,6 @@
     },
     {
       "files": [
-        "test/helpers/E2eProcess.ts"
-      ],
-      "rules": {
-        "effecttsgo/node-builtin-import": "off"
-      }
-    },
-    {
-      "files": [
         "test/helpers/McpHttpServer.ts"
       ],
       "rules": {

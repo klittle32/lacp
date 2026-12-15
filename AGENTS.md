@@ -77,11 +77,8 @@ read configuration with `Config` or the `Host` service.
 `process.env` property in `src/main.ts` is the one allowed capture. `test/fixtures/*.mjs` stays out of the gate
 because those files are the fake Letta and MCP processes. A `.ts` file in that directory is checked.
 
-Two files may import one Node module the Effect rule cannot replace. `scripts/banned-effect.ts` rejects any other banned
-module in those files. The oxlint override and the `tsconfig.json` language-service override are what let the allowed
-import through:
+Only the HTTP fixture server needs a Node module exception in `scripts/banned-effect.ts`, oxlint and tsconfig.json:
 
-- `test/helpers/E2eProcess.ts` may import `node:child_process` to spawn `letta` and the scripted model.
 - `test/helpers/McpHttpServer.ts` may import `node:http` to serve the MCP fixture. `HttpClient` does not serve.
 
 Do not add another allowed module without a reason written next to it in this file.
