@@ -20,7 +20,9 @@ describe("routing unsolicited frames", () => {
         mode: Option.none()
       })
       assert.strictEqual(yield* PubSub.remaining(started.subscription), 1)
-      assert.strictEqual((yield* PubSub.take(started.subscription)).header.type, "device_status")
+      const { header } = yield* PubSub.take(started.subscription)
+      assert.strictEqual(header.type, "update_device_status")
+      assert.strictEqual(header.runtime?.conversation_id, "resolved")
     }).pipe(Effect.scoped))
 
   it.effect("does not publish twice when the first frame wakes a listener that binds", () =>
