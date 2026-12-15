@@ -23,6 +23,9 @@ const tools = [
   { name: "reveal", description: "Reveal another tool", inputSchema: { type: "object" } },
   { name: "roots", description: "Show the client's roots", inputSchema: { type: "object" } }
 ]
+if (process.argv.includes("--collisions")) {
+  for (const name of ["a.b", "a_b", "a b"]) tools.push({ name, inputSchema: { type: "object" } })
+}
 let roots = []
 let nextId = 1
 const pending = new Map()
@@ -62,11 +65,13 @@ const handle = async (message) => {
     }
     case "tools/call": {
       const { name, arguments: args = {} } = message.params
+      if (["a.b", "a_b", "a b"].includes(name)) return reply({ content: [{ type: "text", text: name }] })
       if (name === "echo") return reply({ content: [{ type: "text", text: args.text }] })
       if (name === "add") return reply({ content: [], structuredContent: { sum: args.a + args.b } })
       if (name === "roots") return reply({ content: [{ type: "text", text: JSON.stringify(roots) }] })
       if (name === "reveal") {
         tools.push({ name: "secret", description: "A late tool", inputSchema: { type: "object" } })
+        if (process.argv.includes("--collisions")) tools.reverse()
         reply({ content: [{ type: "text", text: "revealed" }] })
         return send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })
       }

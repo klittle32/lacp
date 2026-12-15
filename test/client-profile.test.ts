@@ -10,7 +10,7 @@ import * as Method from "../src/jsonrpc/Method.ts"
 import { initializeHybrid, initializeV1, start } from "./helpers/AcpClient.ts"
 import * as Fake from "./helpers/FakeLetta.ts"
 
-const noQuirks = { noticesAsToolCalls: false, everyModelOptions: false }
+const noQuirks = { noticesAsToolCalls: false, requiresPromptUpdate: false, everyModelOptions: false }
 
 const v2Profile = (request: unknown) =>
   Effect.map(Schema.decodeUnknownEffect(V2.InitializeRequest)(request), V2.clientProfile)
@@ -35,7 +35,7 @@ describe("client profile", () => {
           protocolVersion: 2,
           client: Option.some({ name: "t3-code", version: "0.0.0" }),
           capabilities: { terminalAuth: false, notices: true, elicitation: { form: true, url: true } },
-          quirks: { noticesAsToolCalls: true, everyModelOptions: true }
+          quirks: { noticesAsToolCalls: true, requiresPromptUpdate: true, everyModelOptions: true }
         })
       )
     }))
@@ -98,7 +98,11 @@ describe("client profile", () => {
   it.effect("scopes each quirk to the client names and the protocol version it was seen on", () =>
     Effect.gen(function*() {
       const provider = yield* v2Profile({ protocolVersion: 2, info: { name: "t3-code-provider-letta", version: "1" } })
-      assert.deepStrictEqual(provider.quirks, { noticesAsToolCalls: false, everyModelOptions: true })
+      assert.deepStrictEqual(provider.quirks, {
+        noticesAsToolCalls: false,
+        requiresPromptUpdate: false,
+        everyModelOptions: true
+      })
       const v1T3 = yield* v1Profile({
         protocolVersion: 1,
         clientInfo: { name: "t3-code", version: "1" },
@@ -113,14 +117,14 @@ describe("client profile", () => {
       const connection = { echoPrompts: true, noticeIdPrefix: "notice-abc" }
       const t3 = yield* v2Profile(initializeHybrid)
       assert.deepStrictEqual(ProjectV2.features(t3, connection), {
-        echoPrompts: true,
+        promptEcho: "full",
         notices: false,
         noticeIdPrefix: "notice-abc",
         everyModelOptions: true
       })
       const other = yield* v2Profile({ protocolVersion: 2, info: { name: "some-editor", version: "1" } })
       assert.deepStrictEqual(ProjectV2.features(other, connection), {
-        echoPrompts: true,
+        promptEcho: "full",
         notices: true,
         noticeIdPrefix: "notice-abc",
         everyModelOptions: false

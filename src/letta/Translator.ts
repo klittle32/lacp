@@ -10,7 +10,7 @@
  * One translator lives per ACP session. It is synchronous and keeps only the
  * state needed to produce correct upserts, which keeps it easy to test.
  */
-import { Array as Arr, Match, Option, type Path, pipe, Schema, String as Str } from "effect"
+import { Array as Arr, Match, Option, type Path, pipe, Predicate, Schema, String as Str } from "effect"
 import type { ContentBlock, ToolKind } from "../acp/Content.ts"
 import * as Content from "../acp/Content.ts"
 import type {
@@ -176,9 +176,35 @@ export const commandOfResult = (event: SessionEvent): Option.Option<string> =>
     ? Option.some(Str.slice(event.messageId, COMMAND_RESULT.length))
     : Option.none()
 
+/** Frame one JSON object, leaving validation to the schema. An inner
+ * object can itself occupy a whole fragment. Only the outer one is input. */
+interface ArgumentStream {
+  readonly pieces: Array<string>
+  depth: number
+  quoted: boolean
+  escaped: boolean
+}
+
+const append = (stream: ArgumentStream, fragment: string) => {
+  stream.pieces.push(fragment)
+  for (const char of fragment) {
+    if (stream.escaped) stream.escaped = false
+    else if (stream.quoted && char === "\\") stream.escaped = true
+    else if (char === "\"") stream.quoted = !stream.quoted
+    else if (!stream.quoted && char === "{") stream.depth++
+    else if (!stream.quoted && char === "}") {
+      stream.depth--
+      // Schema checks the entire last fragment, including anything after this brace.
+      if (stream.depth === 0) return true
+    }
+  }
+  return false
+}
+
 interface ToolState {
   name: string
-  rawArguments: string
+  /** Closed after one object, a malformed stream, an authoritative snapshot or a result. */
+  arguments: Option.Option<ArgumentStream>
   input: Option.Option<unknown>
   hunks: ReadonlyMap<string, ReadonlyArray<DiffHunk>>
   started: boolean
@@ -194,7 +220,7 @@ interface Task {
 }
 
 const PERMISSION_ALLOW = "allow"
-export const PERMISSION_REJECT = "reject"
+const PERMISSION_REJECT = "reject"
 export const PERMISSION_ALWAYS_PREFIX = "always:"
 const LIVE_OUTPUT_PREFIX = "synthetic-tool-return-stream-"
 const MAX_OUTPUT = 20_000
@@ -398,7 +424,7 @@ export const make = (context: TranslatorContext): Translator => {
     if (state === undefined) {
       state = {
         name: name ?? "tool",
-        rawArguments: "",
+        arguments: Option.some({ pieces: [], depth: 0, quoted: false, escaped: false }),
         input: Option.none(),
         hunks: new Map(),
         started: false,
@@ -452,21 +478,24 @@ export const make = (context: TranslatorContext): Translator => {
 
   /** Merges an argument fragment; returns whether the parsed input changed. */
   const mergeArguments = (state: ToolState, fragment: string | null | undefined): boolean => {
-    if (fragment === undefined || fragment === null || fragment === "") return false
-    const whole = decodeArguments(fragment)
-    if (Option.isSome(whole)) {
-      // A delivery that parses alone is the complete value (a final message or history row).
-      state.rawArguments = fragment
-      state.input = whole
-      return true
+    if (Predicate.isNullish(fragment) || fragment === "" || Option.isNone(state.arguments)) return false
+    const stream = state.arguments.value
+    if (stream.depth === 0) {
+      // Only the four JSON whitespace characters may precede the opening brace.
+      const first = /[^ \t\n\r]/.exec(fragment)?.[0]
+      if (first === undefined) return false
+      if (first !== "{") {
+        state.arguments = Option.none()
+        return false
+      }
     }
-    state.rawArguments += fragment
-    const parsed = decodeArguments(state.rawArguments)
-    if (Option.isSome(parsed)) {
-      state.input = parsed
-      return true
-    }
-    return false
+    if (!append(stream, fragment)) return false
+    // Close even on a failed decode. A later suffix is not a new document.
+    state.arguments = Option.none()
+    const parsed = decodeArguments(Arr.join(stream.pieces, ""))
+    if (Option.isNone(parsed)) return false
+    state.input = parsed
+    return true
   }
 
   const onToolCall = (delta: typeof ToolCallDelta.Type): Array<SessionEvent> => {
@@ -498,7 +527,10 @@ export const make = (context: TranslatorContext): Translator => {
 
   const onToolStart = (delta: typeof ClientToolStart.Type): Array<SessionEvent> => {
     const state = tool(delta.tool_call_id, delta.tool_name ?? undefined)
-    mergeArguments(state, delta.tool_args)
+    // The snapshot supersedes the stream. If missing or malformed, keep the last known input.
+    state.arguments = Option.none()
+    const snapshot = Option.flatMap(nonEmpty(delta.tool_args), decodeArguments)
+    if (Option.isSome(snapshot)) state.input = snapshot
     state.started = true
     const events: Array<SessionEvent> = [{
       _tag: "ToolCall",
@@ -533,6 +565,7 @@ export const make = (context: TranslatorContext): Translator => {
       }]
     }
     state.finished = true
+    state.arguments = Option.none()
     const events: Array<SessionEvent> = []
     const presented = Option.getOrElse(state.presented, () => presentation(state))
     if (Option.isSome(state.terminal)) {
@@ -741,6 +774,7 @@ export const make = (context: TranslatorContext): Translator => {
     permission: (request) => {
       const isNew = !tools.has(request.tool_call_id)
       const state = tool(request.tool_call_id, request.tool_name)
+      state.arguments = Option.none()
       state.input = Option.some(request.input)
       state.hunks = Tools.hunksByFile(request.diffs)
       const patch: ToolCallPatch = { ...describe(request.tool_call_id, state), status: "pending" }
