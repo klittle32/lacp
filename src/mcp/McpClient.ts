@@ -12,13 +12,13 @@ import {
   PubSub,
   Queue,
   Ref,
+  Schedule,
   type Scope,
   Stream,
   String as Str
 } from "effect"
 import type { HttpClient } from "effect/http"
 import type { ChildProcessSpawner } from "effect/process"
-import type { RpcError } from "../jsonrpc/JsonRpc.ts"
 import * as Method from "../jsonrpc/Method.ts"
 import { makePeer, McpCancelled } from "../jsonrpc/Peer.ts"
 import { Transport } from "../jsonrpc/Transport.ts"
@@ -31,7 +31,7 @@ export interface McpConnection {
   readonly info: Mcp.InitializeResult
   /** The server's current tools. */
   readonly tools: Effect.Effect<ReadonlyArray<Mcp.Tool>>
-  /** Every refreshed tool list, after `notifications/tools/list_changed`. */
+  /** Each changed, complete tool list after `notifications/tools/list_changed`. */
   readonly changes: Effect.Effect<PubSub.Subscription<ReadonlyArray<Mcp.Tool>>, never, Scope.Scope>
   callTool(
     name: string,
@@ -67,30 +67,21 @@ export const connect = Effect.fnUntraced(function*(server: McpServerConfig, opti
   const invalidations = yield* Queue.sliding<void>(1)
   const tools = yield* Ref.make<ReadonlyArray<Mcp.Tool>>([])
   const changes = yield* PubSub.unbounded<ReadonlyArray<Mcp.Tool>>()
+  yield* Effect.addFinalizer(() => PubSub.shutdown(changes))
 
-  /** Every tool, from up to `MAX_PAGES` pages; each request's params carry the cursor of the page before. */
-  const listAll = Stream.paginate<typeof Mcp.ListToolsParams.Type, ReadonlyArray<Mcp.Tool>, RpcError>(
-    {},
-    (params) =>
-      peer.request(Mcp.ListTools, params, { timeout: "30 seconds" }).pipe(
-        Effect.map((result) =>
-          [
-            [result.tools],
-            Option.fromUndefinedOr(result.nextCursor).pipe(
-              Option.filter((cursor) => cursor !== ""),
-              Option.map((cursor) => ({ cursor }))
-            )
-          ] as const
-        )
+  // Start from the first page on every attempt. A partial catalog must never replace a complete one.
+  const listAll = Stream.paginate<{ params: typeof Mcp.ListToolsParams.Type; page: number }, Mcp.Tool, McpError>(
+    { params: {}, page: 1 },
+    Effect.fnUntraced(function*({ params, page }) {
+      const result = yield* peer.request(Mcp.ListTools, params, { timeout: "30 seconds" }).pipe(
+        Effect.mapError((error) => failure(`tools/list failed: ${error.message}`))
       )
-  ).pipe(
-    Stream.take(MAX_PAGES),
-    Stream.runCollect,
-    Effect.mapBoth({
-      onSuccess: Arr.flatten,
-      onFailure: (error) => failure(`tools/list failed: ${error.message}`)
+      const cursor = result.nextCursor
+      if (cursor === undefined || cursor === "") return [result.tools, Option.none()] as const
+      if (page === MAX_PAGES) return yield* failure(`tools/list exceeds ${MAX_PAGES} pages`)
+      return [result.tools, Option.some({ params: { cursor }, page: page + 1 })] as const
     })
-  )
+  ).pipe(Stream.runCollect)
 
   const refresh = Effect.gen(function*() {
     const list = yield* listAll
@@ -142,8 +133,14 @@ export const connect = Effect.fnUntraced(function*(server: McpServerConfig, opti
   yield* opened.initialized(info.protocolVersion)
   yield* peer.notify(Mcp.Initialized, {})
   if (info.capabilities.tools !== undefined) yield* refresh
+  // Keep the consumed invalidation until a full listing succeeds. Changes
+  // arriving during a retry stay queued for one more serialized refresh.
+  const refreshUntilCurrent = refresh.pipe(
+    Effect.tapError((error) => Effect.logWarning(`MCP server ${server.name}: ${error.message}`)),
+    Effect.retry(Schedule.min([Schedule.exponential("1 second"), Schedule.spaced("30 seconds")]))
+  )
   yield* Queue.take(invalidations).pipe(
-    Effect.andThen(refresh.pipe(Effect.catch((error) => Effect.logWarning(error.message)))),
+    Effect.andThen(refreshUntilCurrent),
     Effect.forever,
     Effect.forkScoped
   )

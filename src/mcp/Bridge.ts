@@ -76,8 +76,8 @@ const sanitize = (text: string) => Str.replace(text, /[^A-Za-z0-9_-]/g, "_")
 /** `mcp__<server>__<tool>`, restricted to the characters and length model APIs accept. */
 export const lettaToolName = (server: string, tool: string) => {
   const name = `mcp__${sanitize(server)}__${sanitize(tool)}`
-  const suffix = pipe(hash(name), Str.padStart(8, "0"), Str.slice(0, 8))
-  return name.length <= MAX_NAME ? name : `${Str.slice(name, 0, MAX_NAME - 9)}_${suffix}`
+  if (name.length <= MAX_NAME) return name
+  return `${Str.slice(name, 0, MAX_NAME - 9)}_${Str.padStart(hash(name), 8, "0")}`
 }
 
 const decodeContent = Schema.decodeUnknownOption(Mcp.Content)
@@ -145,44 +145,51 @@ export const connectAll = Effect.fnUntraced(function*(
   )
   for (const failure of failures) yield* Effect.logWarning(`MCP server ${failure.server}: ${failure.message}`)
 
-  // Reserve a name for its original pair for the lifetime of the bridge.
-  // An old call must never be redirected by a reordered or shortened list.
+  // A connection's slot is fixed for this bridge, even if several servers share a label.
+  // Keep reservations across removals so a stale name can never call a different tool.
   const owners = new Map<string, string>()
-  const keyOf = ({ connection, tool }: Entry) => {
-    const server = connection.server.name
-    return `${server.length}:${server}${tool.name}`
+  const reserve = (slot: number, server: string, tool: string) => {
+    const key = `${slot}:${tool}`
+    const base = lettaToolName(server, tool)
+    const name = owners.has(base) && owners.get(base) !== key
+      ? `${Str.slice(base, 0, MAX_NAME - 9)}_${Str.padStart(hash(key), 8, "0")}`
+      : base
+    if (owners.has(name) && owners.get(name) !== key) return Option.none()
+    owners.set(name, key)
+    return Option.some(name)
   }
   const subscriptions = yield* Effect.forEach(connections, (connection) => connection.changes)
   let entries = new Map<string, Entry>()
   // Servers change their tools independently; one rebuild at a time keeps the last one current.
   const rebuildLock = yield* Semaphore.make(1)
   const rebuild = Semaphore.withPermits(rebuildLock, 1)(Effect.gen(function*() {
-    const available: Array<Entry> = []
-    for (const connection of connections) {
-      for (const tool of yield* connection.tools) available.push({ connection, tool })
-    }
     const next = new Map<string, Entry>()
     const ambiguous = new Set<string>()
-    for (const entry of available) {
-      const key = keyOf(entry)
-      let name = lettaToolName(entry.connection.server.name, entry.tool.name)
-      if (owners.has(name) && owners.get(name) !== key) {
-        name = `${Str.slice(name, 0, MAX_NAME - 9)}_${Str.padStart(hash(key), 8, "0")}`
+    for (const [slot, connection] of connections.entries()) {
+      for (const tool of yield* connection.tools) {
+        const reserved = reserve(slot, connection.server.name, tool.name)
+        if (Option.isNone(reserved)) {
+          yield* Effect.logWarning(`Skipping conflicting MCP tool ${connection.server.name}: ${tool.name}`)
+          continue
+        }
+        const name = reserved.value
+        // A repeated definition from the same owner is ambiguous. A different
+        // owner cannot get this far with a name that is already reserved.
+        if (next.has(name) || ambiguous.has(name)) {
+          next.delete(name)
+          ambiguous.add(name)
+          yield* Effect.logWarning(`Skipping ambiguous MCP tool ${name}`)
+          continue
+        }
+        next.set(name, { connection, tool })
       }
-      if (next.has(name) || ambiguous.has(name) || (owners.has(name) && owners.get(name) !== key)) {
-        next.delete(name)
-        ambiguous.add(name)
-        yield* Effect.logWarning(`Skipping ambiguous MCP tool ${name}`)
-        continue
-      }
-      owners.set(name, key)
-      next.set(name, entry)
     }
     entries = next
   }))
   yield* rebuild
 
   const changes = yield* PubSub.unbounded<void>()
+  yield* Effect.addFinalizer(() => PubSub.shutdown(changes))
   for (const subscription of subscriptions) {
     yield* PubSub.take(subscription).pipe(
       Effect.andThen(rebuild),
