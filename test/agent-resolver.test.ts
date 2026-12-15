@@ -146,10 +146,16 @@ describe("AgentResolver", () => {
       assert.strictEqual((yield* resolver.retrieve(fake.connection, uuid).pipe(Effect.flip))._tag, "AgentNotFound")
       yield* fake.on("agent_retrieve", () => ({ agent: null, error: `Agent with ID ${uuid} not found` }))
       assert.strictEqual((yield* resolver.retrieve(fake.connection, uuid).pipe(Effect.flip))._tag, "AgentNotFound")
+      // Letta Cloud: HTTP status plus a JSON detail body naming the missing agent.
+      yield* fake.on(
+        "agent_retrieve",
+        () => ({ success: false, agent: null, error: `404 {"detail":"Agent with ID ${uuid} not found"}` })
+      )
+      assert.strictEqual((yield* resolver.retrieve(fake.connection, uuid).pipe(Effect.flip))._tag, "AgentNotFound")
       yield* fake.on("agent_retrieve", () => ({ agent: null, error: "401 Unauthorized" }))
       const refused = yield* resolver.retrieve(fake.connection, "agent-x").pipe(Effect.flip)
       assert.isTrue(refused._tag === "AgentUnavailable" && refused.auth)
-      for (const error of ["Agent authentication credentials not found", "Agent agent-y not found"]) {
+      for (const error of ["Agent authentication credentials not found", "Agent agent-y not found", "404"]) {
         yield* fake.on("agent_retrieve", () => ({ success: false, agent: null, error }))
         assert.strictEqual(
           (yield* resolver.retrieve(fake.connection, "agent-x").pipe(Effect.flip))._tag,

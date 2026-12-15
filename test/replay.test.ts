@@ -163,6 +163,60 @@ describe("prompt acceptance during replay", () => {
       const { handle } = yield* acceptingDuringReplay("started", ["finish"])
       assert.strictEqual((yield* handle.completion).stopReason, "cancelled")
     }))
+
+  it.live("a terminal loop_error during replay leaves foreground idle; cancel clears", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const client = yield* start(fake)
+      yield* client.request("initialize", initializeHybrid)
+      yield* client.request("session/resume", resume)
+      yield* fake.on("input", () => ({ success: true, accepted: true, disposition: "started" }))
+      const receipt = yield* fake.gate("input")
+      const prompt = yield* client.agent.prompt(CONVERSATION, [{ type: "text", text: "next" }]).pipe(
+        Effect.provideService(Scheduler.PreventSchedulerYield, true),
+        Effect.forkChild({ startImmediately: true })
+      )
+      yield* receipt.entered
+      const input = (yield* fake.waitFor(isInput)) as any
+      const id = input.payload.messages[0].client_message_id as string
+      const replay = yield* fake.gate("conversation_messages_list")
+      const resumed = yield* client.start("session/resume", resumeWithReplay)
+      yield* replay.entered
+      // Terminal loop_error while Submitted: completeTurn waits on the live gate first.
+      yield* fake.emit(Fake.delta(CONVERSATION, {
+        message_type: "loop_error",
+        message: "provider error",
+        is_terminal: true,
+        client_message_ids: [id]
+      }))
+      yield* fake.emit({
+        type: "external_tool_call_request",
+        runtime: Fake.runtime(CONVERSATION),
+        request_id: "barrier",
+        tool_call_id: "barrier",
+        tool_name: "missing",
+        input: {}
+      })
+      const barrier = fake.waitFor((c) => c.type === "external_tool_call_response").pipe(
+        Effect.timeout("200 millis"),
+        Effect.option
+      )
+      yield* Effect.sleep("20 millis")
+      yield* receipt.open
+      yield* Effect.sleep("20 millis")
+      yield* replay.open
+      yield* barrier
+      assert.isDefined((yield* resumed.response).result)
+      const handle = yield* Fiber.join(prompt)
+      const completion = yield* handle.completion
+      yield* client.dispatched
+      assert.strictEqual(completion.stopReason, "error")
+      assert.strictEqual(Option.getOrUndefined(completion.error)?.message, "provider error")
+      assert.strictEqual(yield* client.agent.foreground(CONVERSATION), "idle")
+      yield* client.notify("session/cancel", { sessionId: CONVERSATION })
+      yield* client.dispatched
+      assert.strictEqual(yield* client.agent.foreground(CONVERSATION), "idle")
+    }))
 })
 
 describe("replay holds the session's live events", () => {

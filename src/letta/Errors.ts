@@ -44,7 +44,13 @@ export type LettaError = LettaNotFound | LettaUnsupported | LettaStartFailed | L
 
 const authPattern = /\b(unauthori[sz]ed|401|api key|not logged in|login|credentials|authenticat)/i
 
-const agentNotFoundPattern = /^agent (?:with ID )?(\S+) not found[.!]?$/i
+/**
+ * Letta Code: `Agent <id> not found`. Letta Cloud wraps the same detail in an
+ * HTTP envelope (`404 {"detail":"Agent with ID <id> not found"}`). The id must
+ * be the one we asked for; a bare 404 or an auth string that merely contains
+ * "agent" and "not found" is not a missing-agent decision.
+ */
+const agentNotFoundPattern = /\bagent(?: with ID)? (\S+) not found\b/i
 
 /**
  * Does this failure mean Letta does not have the agent? Letta Code reports only
@@ -61,12 +67,23 @@ export const isAuthFailure = (error: LettaError): boolean =>
     (error._tag === "LettaRequestFailed" && error.reason !== "Timeout" && error.reason !== "InvalidResponse")) &&
   authPattern.test(`${error.message} ${"output" in error ? error.output ?? "" : ""}`)
 
-// Letta can name the rejected value in quotes or after a colon. A rejected
-// read or an "invalid model endpoint" error says nothing about the value.
+/**
+ * Letta names a rejected model or effort in quotes, after a colon, or as
+ * `Model not found. Provide a valid model_id...` from the App Server. BYOK
+ * effort uses `letta model set`, which fails as `CliFailure` with
+ * `Invalid reasoning effort '…'`.
+ */
 const rejectedValue =
-  /^(?:unsupported|invalid|unknown|unrecognized) (?:model|reasoning effort|effort)(?:[.!]?|: .+| (?:'[^']+'|"[^"]+")[.!]?)$/i
+  /^(?:(?:unsupported|invalid|unknown|unrecognized) (?:model|reasoning effort|effort)(?:[.!]?|: .+| (?:'[^']+'|"[^"]+")[.!]?)|model not found\b.*)$/i
 
-export const isSettingRejected = (error: LettaError): boolean =>
-  error._tag === "LettaRequestFailed" && error.reason === "Rejected" &&
-  (error.command === "update_model" || error.command === "conversation_update") &&
-  !isAuthFailure(error) && rejectedValue.test(error.message)
+const isModelSetCli = (command: string) => /(^|\s)model set(\s|$)/.test(command)
+
+export const isSettingRejected = (error: LettaError): boolean => {
+  if (error._tag !== "LettaRequestFailed" || isAuthFailure(error) || !rejectedValue.test(error.message)) {
+    return false
+  }
+  if (error.reason === "Rejected") {
+    return error.command === "update_model" || error.command === "conversation_update"
+  }
+  return error.reason === "CliFailure" && isModelSetCli(error.command)
+}
