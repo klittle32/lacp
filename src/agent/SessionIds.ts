@@ -115,6 +115,8 @@ export class SessionIds extends Context.Service<SessionIds, {
   readonly conversationOf: (sessionId: string) => Effect.Effect<Option.Option<string>>
   /** The provisional session id a conversation was created for, if any. */
   readonly sessionOf: (conversationId: string) => Effect.Effect<Option.Option<string>>
+  /** Listing data for a Letta conversation, absent when deleted. */
+  readonly listing: (conversationId: string) => Effect.Effect<Option.Option<SessionRecord>>
   /** Records that a provisional session now has a conversation. */
   readonly record: (sessionId: string, conversationId: string) => Effect.Effect<void>
   /** A session's record. None if it has none, or if its file cannot be read, is corrupt, or is a newer lacp's. */
@@ -158,6 +160,9 @@ export class SessionIds extends Context.Service<SessionIds, {
       const records = new Map<string, Option.Option<Stored>>()
       /** The session whose record names a conversation, for the records above. */
       const sessions = new Map<string, string>()
+      // A crash can leave a session file without its index. A loaded alias
+      // is a fallback only after checking for a newer authoritative index.
+      const loadedAliases = new Map<string, string>()
       /** Sessions whose file a newer lacp wrote. It is never overwritten. */
       const newer = new Set<string>()
       /** Files already warned about, so a bad one is reported once and not at each `session/list`. */
@@ -193,7 +198,7 @@ export class SessionIds extends Context.Service<SessionIds, {
         const temporary = `${file}.${yield* crypto.uuidV4()}.tmp`
         yield* fs.writeFileString(temporary, text).pipe(
           Effect.andThen(fs.rename(temporary, file)),
-          Effect.tapError(() => Effect.ignore(fs.remove(temporary)))
+          Effect.onError(() => Effect.ignore(fs.remove(temporary)))
         )
       })
 
@@ -220,6 +225,10 @@ export class SessionIds extends Context.Service<SessionIds, {
         if (!safe(sessionId)) return Option.none<Stored>()
         const file = fileOf("session", sessionId)
         const stored = yield* readFile(file, decodeStored)
+        // An upsert, forget or removal may have won while this cold read
+        // was in flight. Never overwrite its record or its reverse index.
+        const current = records.get(sessionId)
+        if (current !== undefined) return current
         if (Option.isNone(stored)) return stored
         if (stored.value.sessionId !== sessionId) {
           yield* warnOnce(file, `Ignoring the session record ${file}: it is for session ${stored.value.sessionId}`)
@@ -234,7 +243,11 @@ export class SessionIds extends Context.Service<SessionIds, {
           )
           return Option.none<Stored>()
         }
-        remember(stored.value)
+        // A second session can name this conversation. Its index, not whichever
+        // session file finished loading last, decides the listed alias.
+        records.set(sessionId, stored)
+        const conversation = stored.value.conversationId
+        if (conversation !== undefined && conversation !== sessionId) loadedAliases.set(conversation, sessionId)
         return stored
       })
 
@@ -273,11 +286,15 @@ export class SessionIds extends Context.Service<SessionIds, {
 
       /** Drops the index entry of a conversation, if it is this session's. */
       const unindex = Effect.fnUntraced(function*(sessionId: string, conversationId: string) {
-        if (sessions.get(conversationId) === sessionId) sessions.delete(conversationId)
-        if (conversationId === sessionId || !safe(conversationId)) return
+        if (loadedAliases.get(conversationId) === sessionId) loadedAliases.delete(conversationId)
+        if (conversationId === sessionId || !safe(conversationId)) {
+          if (sessions.get(conversationId) === sessionId) sessions.delete(conversationId)
+          return
+        }
         const file = fileOf("conversation", conversationId)
         const entry = yield* readFile(file, decodeIndex)
         if (Option.isSome(entry) && entry.value.sessionId === sessionId) yield* removeFile(file)
+        if (sessions.get(conversationId) === sessionId) sessions.delete(conversationId)
       })
 
       const upsert = Effect.fn("SessionIds.upsert")(function*(sessionId: string, fields: SessionRecordFields = {}) {
@@ -316,9 +333,37 @@ export class SessionIds extends Context.Service<SessionIds, {
       /** An index entry counts only while the session's record still names the conversation. */
       const sessionOf = Effect.fnUntraced(function*(conversationId: string) {
         const sessionId = yield* indexed(conversationId)
-        if (Option.isNone(sessionId)) return sessionId
-        const conversation = yield* conversationOf(sessionId.value)
-        return Option.contains(conversation, conversationId) ? sessionId : Option.none<string>()
+        if (Option.isSome(sessionId)) yield* load(sessionId.value)
+        // A write may have superseded either disk read. Validate against the
+        // current record before caching a reverse lookup.
+        const indexedId = sessions.get(conversationId) ?? Option.getOrUndefined(sessionId)
+        const id = indexedId ?? loadedAliases.get(conversationId)
+        if (id === undefined) return Option.none<string>()
+        const current = records.get(id)
+        if (current === undefined || !Option.exists(current, (record) => record.conversationId === conversationId)) {
+          return Option.none<string>()
+        }
+        if (indexedId !== undefined) sessions.set(conversationId, id)
+        return Option.some(id)
+      })
+
+      const listing = Effect.fn("SessionIds.listing")(function*(conversationId: string) {
+        // The tombstone always lives under the conversation's own id.
+        // Share this read with the roots lookup, including a cold miss.
+        if (dropped.has(conversationId)) return Option.none<SessionRecord>()
+        const own = yield* load(conversationId)
+        if (Option.exists(own, (record) => record.deletedAt !== undefined)) return Option.none<SessionRecord>()
+        const resolved = yield* sessionOf(conversationId)
+        const latest = records.get(conversationId) ?? own
+        if (dropped.has(conversationId) || Option.exists(latest, (record) => record.deletedAt !== undefined)) {
+          return Option.none<SessionRecord>()
+        }
+        const alias = sessions.get(conversationId) ?? Option.getOrUndefined(resolved)
+        if (alias !== undefined) {
+          const record = records.get(alias)
+          if (record !== undefined && Option.exists(record, (r) => r.conversationId === conversationId)) return record
+        }
+        return Option.some<SessionRecord>(Option.getOrElse(latest, () => ({ sessionId: conversationId })))
       })
 
       const isProvisional = (sessionId: string) => Str.startsWith(sessionId, PREFIX)
@@ -393,6 +438,7 @@ export class SessionIds extends Context.Service<SessionIds, {
         isProvisional,
         conversationOf,
         sessionOf,
+        listing,
         record: (sessionId, conversationId) => Effect.asVoid(upsert(sessionId, { conversationId })),
         read: load,
         upsert,

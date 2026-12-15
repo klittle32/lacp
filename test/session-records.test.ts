@@ -8,7 +8,9 @@ import { assert, describe, it } from "@effect/vitest"
 import {
   Array as Arr,
   Context,
+  Deferred,
   Effect,
+  Fiber,
   FileSystem,
   Layer,
   Logger,
@@ -96,6 +98,85 @@ const pairFiles = (sessionId: string, conversationId: string) => ({
 })
 
 describe("session records", () => {
+  live(
+    "recovers the resumed alias and roots if a crash left its index unwritten",
+    Effect.gen(function*() {
+      const dir = yield* home
+      const record = { sessionId: "lacp-a", conversationId: "conv-a", additionalDirectories: ["/extra"] }
+      yield* leave(dir, { "session-lacp-a.json": record })
+      const ids = yield* store(dir)
+      assert.deepStrictEqual(yield* ids.conversationOf("lacp-a"), Option.some("conv-a"))
+      assert.deepStrictEqual(yield* ids.sessionOf("conv-a"), Option.some("lacp-a"))
+      assert.deepStrictEqual(yield* ids.listing("conv-a"), Option.some(record))
+      yield* ids.remove("lacp-a")
+      assert.deepStrictEqual(yield* ids.sessionOf("conv-a"), Option.none())
+    })
+  )
+
+  live(
+    "a cold alias read cannot displace the newer index on disk",
+    Effect.gen(function*() {
+      const dir = yield* home
+      yield* leave(dir, { ...pairFiles("lacp-old", "conv"), ...pairFiles("lacp-new", "conv") })
+      const ids = yield* store(dir)
+      yield* ids.read("lacp-old")
+      assert.deepStrictEqual(yield* ids.sessionOf("conv"), Option.some("lacp-new"))
+    })
+  )
+
+  live(
+    "reading an older alias cannot replace the conversation's current index",
+    Effect.gen(function*() {
+      const dir = yield* home
+      yield* leave(dir, pairFiles("lacp-old", "conv"))
+      const ids = yield* store(dir)
+      yield* ids.record("lacp-new", "conv")
+      assert.deepStrictEqual(yield* ids.conversationOf("lacp-old"), Option.some("conv"))
+      assert.deepStrictEqual(yield* ids.sessionOf("conv"), Option.some("lacp-new"))
+      assert.strictEqual(Option.getOrThrow(yield* ids.listing("conv")).sessionId, "lacp-new")
+    })
+  )
+
+  live(
+    "a delayed disk read cannot restore an obsolete conversation or reverse index",
+    Effect.gen(function*() {
+      const dir = yield* home
+      yield* leave(dir, pairFiles("lacp-race", "old"))
+      const fs = yield* FileSystem.FileSystem
+      const read = yield* Deferred.make<void>()
+      const resume = yield* Deferred.make<void>()
+      let first = true
+      const delayed = Layer.succeed(
+        FileSystem.FileSystem,
+        FileSystem.FileSystem.of({
+          ...fs,
+          readFileString: (file, encoding) =>
+            fs.readFileString(file, encoding).pipe(
+              Effect.tap(() => {
+                if (!first) return Effect.void
+                first = false
+                return Deferred.succeed(read, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+              })
+            )
+        })
+      )
+      const context = yield* Layer.build(SessionIds.layer.pipe(
+        Layer.provide(Host.layerTest({ home: dir })),
+        Layer.provide(delayed),
+        Layer.provide(NodeServices.layer),
+        Layer.provide(SecureRandom.layerWebCrypto)
+      ))
+      const ids = Context.get(context, SessionIds)
+      const stale = yield* ids.read("lacp-race").pipe(Effect.forkChild)
+      yield* Deferred.await(read)
+      yield* ids.record("lacp-race", "new")
+      yield* Deferred.succeed(resume, undefined)
+      assert.strictEqual(Option.getOrThrow(yield* Fiber.join(stale)).conversationId, "new")
+      assert.deepStrictEqual(yield* ids.sessionOf("old"), Option.none())
+      assert.deepStrictEqual(yield* ids.sessionOf("new"), Option.some("lacp-race"))
+    })
+  )
+
   live(
     "round-trips a record through the files",
     Effect.gen(function*() {
