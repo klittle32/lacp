@@ -103,6 +103,7 @@ const setup = Effect.gen(function*() {
   const asks = new Map<string, Array<Ask>>()
   const client = AcpClient.of({
     select: () => Effect.void,
+    release: () => Effect.void,
     profile: Effect.succeedNone,
     emit: (_sessionId, event) => Ref.update(events, (all) => [...all, event]),
     requestPermission: (_sessionId, request) =>
@@ -365,6 +366,43 @@ describe("operations by request id", () => {
       assert.deepStrictEqual(Arr.map(yield* answers(fake, "perm-dup"), (c) => c.payload.decision), [{
         behavior: "allow"
       }])
+    }).pipe(Effect.scoped, Effect.provide(TestLayer)))
+
+  it.live("clears old echo IDs before handing the lock to a waiting turn", () =>
+    Effect.gen(function*() {
+      const { session, deps } = yield* setup
+      const turn = Option.getOrThrow(session.turn)
+      session.ownMessages.add("old-answer")
+      const cleaning = yield* Deferred.make<void>()
+      const resume = yield* Deferred.make<void>()
+      const started = yield* Deferred.make<void>()
+      yield* Operations.run(
+        session.questions,
+        "form",
+        Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+        {
+          onDone: () => Effect.void,
+          onStopped: () => Deferred.succeed(cleaning, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+        }
+      )
+      yield* Deferred.await(started)
+      const next = yield* Deferred.await(turn.done).pipe(
+        Effect.andThen(Effect.sync(() => {
+          session.ownMessages.add("next-prompt")
+        })),
+        Effect.forkChild
+      )
+      const finish = yield* Frames.completeTurn(
+        deps,
+        session,
+        { stopReason: "end_turn", error: Option.none() },
+        "letta"
+      ).pipe(Effect.forkChild)
+      yield* Deferred.await(cleaning)
+      assert.isFalse(yield* Deferred.isDone(turn.done))
+      yield* Deferred.succeed(resume, undefined)
+      yield* Fiber.joinAll([finish, next])
+      assert.deepStrictEqual([...session.ownMessages], ["next-prompt"])
     }).pipe(Effect.scoped, Effect.provide(TestLayer)))
 
   it.live("a cancellation racing idle behind replay cannot finish the same turn twice", () =>

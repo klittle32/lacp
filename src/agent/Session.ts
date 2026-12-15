@@ -86,13 +86,10 @@ export interface Session {
    * be sent to Letta, so a prompt that arrives after the cancel is not affected.
    */
   heldCancellations: number
-  /**
-   * The prompts that came with an idempotency key, by key: the answer of each
-   * key's first attempt, which every later attempt gets too (request fiber).
-   * An attempt that fails takes its key out again. Open while that attempt is
-   * held or being inserted.
-   */
+  /** Reserve keys before asynchronous hashing so concurrent attempts share cancellation. */
   readonly submissions: Map<string, Deferred.Deferred<PromptHandle, AgentError>>
+  /** Compact outcomes preserve retries for this session even past the disk window. */
+  readonly completedSubmissions: Map<string, Turn.TurnResult>
   /** The session was closed (request fiber): whatever prompt still gets here is dropped. */
   closed: boolean
   /**
@@ -286,6 +283,7 @@ export const makeSession = Effect.fnUntraced(function*(input: SessionInput) {
     turnLock: yield* Semaphore.make(1),
     heldCancellations: 0,
     submissions: new Map(),
+    completedSubmissions: new Map(),
     closed: false,
     live: yield* Semaphore.make(1),
     permissions: yield* Scope.provide(Operations.make, input.scope),
