@@ -316,8 +316,8 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
             })
           )
         )
-        const writer = yield* socket.writer
         const trace = yield* WireTrace.make
+        const writer = yield* socket.writer
         const frames = yield* PubSub.unbounded<Frame>()
         let nextId = 0
 
