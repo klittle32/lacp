@@ -114,11 +114,12 @@ const keyOf = (credential: Credential): string =>
     ? `${credential._tag}:${credential.selfHosted}`
     : credential._tag
 
-type Observed =
+type Observation =
   | { readonly _tag: "Nothing" }
   | { readonly _tag: "Accepted" }
-  /** The credential key is pending until the refusal's probe completes. */
-  | { readonly _tag: "Refused"; readonly key?: string }
+  | { readonly _tag: "Refused"; readonly key: string }
+
+type Observed = Observation | { readonly _tag: "Probing"; readonly previous: Observation }
 
 type Listener = (status: AuthStatusReport, isCurrent: () => boolean) => Effect.Effect<void>
 
@@ -270,9 +271,11 @@ export class AuthStatus extends Context.Service<AuthStatus, {
       })
       const current = Effect.gen(function*() {
         yield* checkBackend
-        // A fresh snapshot supersedes any older notification still reading credentials.
-        announcement++
-        return yield* report
+        // Supersede earlier notifications only after the replacement read succeeds.
+        const ticket = announcement
+        const status = yield* report
+        if (ticket === announcement) announcement++
+        return status
       })
 
       const restart = SynchronizedRef.updateEffect(looking, (existing) =>
@@ -301,12 +304,24 @@ export class AuthStatus extends Context.Service<AuthStatus, {
         refused: Effect.gen(function*() {
           // Reserve the refusal before IO so a concurrent login restarts even on
           // the first refusal. Only this exact reservation may publish its key.
-          const pending: Observed = { _tag: "Refused" }
-          yield* Ref.set(observed, pending)
-          const key = keyOf(yield* credential)
-          const committed = yield* Ref.modify(
-            observed,
-            (last) => last === pending ? [true, { _tag: "Refused", key }] as const : [false, last] as const
+          const committed = yield* Effect.acquireUseRelease(
+            Ref.modify(observed, (last) => {
+              // Never restore a superseded probe when two lookups are cancelled.
+              const previous = last._tag === "Probing" ? last.previous : last
+              const pending = { _tag: "Probing", previous } as const
+              return [pending, pending] as const
+            }),
+            (pending) =>
+              Effect.flatMap(
+                credential,
+                (has) =>
+                  Ref.modify(
+                    observed,
+                    (last) =>
+                      last === pending ? [true, { _tag: "Refused", key: keyOf(has) }] as const : [false, last] as const
+                  )
+              ),
+            (pending) => Ref.update(observed, (last) => last === pending ? pending.previous : last)
           )
           if (committed) yield* announce
         }),
@@ -316,11 +331,11 @@ export class AuthStatus extends Context.Service<AuthStatus, {
           Effect.andThen(announce)
         ),
         signedIn: Ref.get(observed).pipe(
-          Effect.flatMap((seen) => seen._tag === "Refused" ? startOver : announce)
+          Effect.flatMap((seen) => seen._tag === "Refused" || seen._tag === "Probing" ? startOver : announce)
         ),
         settle: Effect.gen(function*() {
           const seen = yield* Ref.get(observed)
-          if (seen._tag !== "Refused" || seen.key === undefined) return
+          if (seen._tag !== "Refused") return
           if (keyOf(yield* credential) !== seen.key && (yield* Ref.get(observed)) === seen) yield* startOver
         })
       })
