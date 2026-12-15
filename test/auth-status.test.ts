@@ -514,13 +514,13 @@ describe("auth/status_update", () => {
         const updates: Array<string> = []
         const waiting = yield* Deferred.make<void>()
         let block = true
-        yield* auth.listen((status, isCurrent) => Effect.gen(function*() {
+        yield* auth.listen((status, isCurrent) => Effect.suspend(() => {
           if (block) {
             block = false
-            yield* Deferred.succeed(waiting, undefined)
-            return yield* Effect.never
+            return Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Effect.never))
           }
           if (isCurrent()) updates.push(status.state)
+          return Effect.void
         }))
         const accepted = yield* pause(auth.accepted)
         const login = yield* Effect.forkChild(auth.signedIn)
