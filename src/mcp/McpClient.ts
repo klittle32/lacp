@@ -7,6 +7,7 @@ import {
   type Duration,
   Effect,
   Equal,
+  Fiber,
   Option,
   pipe,
   PubSub,
@@ -115,7 +116,7 @@ export const connect = Effect.fnUntraced(function*(server: McpServerConfig, opti
     // The peer already records the complete notification when raw capture is enabled.
     Method.handleNotification(Mcp.LogMessage, () => Effect.logDebug(`[mcp:${server.name}] notifications/message`))
   ])
-  yield* Effect.forkScoped(peer.serve(dispatcher))
+  const serving = yield* Effect.forkScoped(peer.serve(dispatcher))
 
   const info = yield* peer.request(
     Mcp.Initialize,
@@ -138,9 +139,11 @@ export const connect = Effect.fnUntraced(function*(server: McpServerConfig, opti
     Effect.tapError((error) => Effect.logWarning(`MCP server ${server.name}: ${error.message}`)),
     Effect.retry(Schedule.min([Schedule.exponential("1 second"), Schedule.spaced("30 seconds")]))
   )
+  // Serving ends with the connection. No change can arrive after it, and no listing can succeed.
   yield* Queue.take(invalidations).pipe(
     Effect.andThen(refreshUntilCurrent),
     Effect.forever,
+    Effect.raceFirst(Fiber.join(serving)),
     Effect.forkScoped
   )
 
