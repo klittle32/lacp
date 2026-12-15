@@ -281,11 +281,14 @@ export class SessionIds extends Context.Service<SessionIds, {
 
       /** Drops the index entry of a conversation, if it is this session's. */
       const unindex = Effect.fnUntraced(function*(sessionId: string, conversationId: string) {
-        if (sessions.get(conversationId) === sessionId) sessions.delete(conversationId)
-        if (conversationId === sessionId || !safe(conversationId)) return
+        if (conversationId === sessionId || !safe(conversationId)) {
+          if (sessions.get(conversationId) === sessionId) sessions.delete(conversationId)
+          return
+        }
         const file = fileOf("conversation", conversationId)
         const entry = yield* readFile(file, decodeIndex)
         if (Option.isSome(entry) && entry.value.sessionId === sessionId) yield* removeFile(file)
+        if (sessions.get(conversationId) === sessionId) sessions.delete(conversationId)
       })
 
       const upsert = Effect.fn("SessionIds.upsert")(function*(sessionId: string, fields: SessionRecordFields = {}) {
@@ -349,7 +352,10 @@ export class SessionIds extends Context.Service<SessionIds, {
           return Option.none<SessionRecord>()
         }
         const alias = sessions.get(conversationId)
-        if (alias !== undefined) return records.get(alias) ?? Option.none<SessionRecord>()
+        if (alias !== undefined) {
+          const record = records.get(alias)
+          if (record !== undefined && Option.exists(record, (r) => r.conversationId === conversationId)) return record
+        }
         return Option.some<SessionRecord>(Option.getOrElse(latest, () => ({ sessionId: conversationId })))
       })
 
