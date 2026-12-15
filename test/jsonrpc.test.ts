@@ -156,6 +156,23 @@ describe("JsonRpcPeer", () => {
       assert.deepStrictEqual(reply.map((r: any) => r.result.text), ["a", "b"])
     }))
 
+  it.live("a later batch request can release every earlier blocked handler", () =>
+    Effect.gen(function*() {
+      const { peer, receive, send } = yield* harness
+      const closed = yield* Deferred.make<void>()
+      yield* Effect.forkScoped(peer.serve(Method.router([
+        Method.handle(Slow, () => Deferred.await(closed).pipe(Effect.as({}))),
+        Method.handle(Echo, (params) => Deferred.succeed(closed, undefined).pipe(Effect.as(params)))
+      ])))
+      yield* send([
+        ...Arr.makeBy(16, (id) => ({ jsonrpc: "2.0", id, method: "slow" })),
+        { jsonrpc: "2.0", id: 16, method: "echo", params: { text: "close" } }
+      ])
+      const batch = yield* receive
+      assert.strictEqual(batch.length, 17)
+      assert.deepStrictEqual(batch[16].result, { text: "close" })
+    }))
+
   it.live("an interrupted handler cannot abandon queued requests or keep their IDs reserved", () =>
     Effect.gen(function*() {
       const { peer, receive, send } = yield* harness

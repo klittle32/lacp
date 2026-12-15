@@ -324,7 +324,9 @@ export const makePeer = Effect.fnUntraced(function*(
           return Effect.forEach(json, (raw) => classify(dispatcher, raw)).pipe(
             Effect.map(Arr.getSomes),
             Effect.flatMap((items) =>
-              Effect.all(items, { concurrency: 16 }).pipe(
+              // Later requests (such as session/close) can unblock every earlier
+              // request. Limit worker admission separately, never within a batch.
+              Effect.all(items, { concurrency: "unbounded" }).pipe(
                 Effect.flatMap((responses) => Arr.isReadonlyArrayNonEmpty(responses) ? write(responses) : Effect.void),
                 FiberSet.run(fibers),
                 Effect.asVoid
