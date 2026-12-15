@@ -266,6 +266,61 @@ export const isInput = (c: any) => c.type === "input" && c.payload.kind === "cre
 /** The `state_update` that ends a turn. */
 export const idle = (u: any) => u.sessionUpdate === "state_update" && u.state === "idle"
 
+/**
+ * T3 Nightly's `settleIdleWork` inputs when `followAgentWorkState` is on
+ * (`provider-acp` adapter). Idle alone is not enough: T3 also needs
+ * `workAccepted` (from `user_message` / `user_message_chunk`) or
+ * `interrupted`, and no open agent requests (permissions / elicitation).
+ */
+export interface T3SettleState {
+  readonly workAccepted: boolean
+  readonly interrupted: boolean
+  readonly finalized: boolean
+  readonly agentWork: { readonly state: string; readonly stopReason?: string } | null
+  readonly openAgentRequests: number
+}
+
+/** Whether T3 would finalize the turn under `settleIdleWork`. */
+export const t3WouldSettle = (s: T3SettleState): boolean =>
+  !s.finalized
+  && (s.workAccepted || s.interrupted)
+  && s.agentWork?.state === "idle"
+  && s.openAgentRequests === 0
+
+/**
+ * Folds ACP `session/update` payloads the way T3's follow-agent-work path
+ * does: `user_message` sets `workAccepted` and forces `running` (T3 returns
+ * without settling), and a later `idle` is what settle reads. If `idle`
+ * arrives before any user message, settle stays closed even after a late
+ * `user_message` rewrites work to `running`.
+ */
+export const foldT3Settle = (
+  updates: ReadonlyArray<any>,
+  openAgentRequests = 0
+): T3SettleState => {
+  let workAccepted = false
+  let agentWork: T3SettleState["agentWork"] = null
+  for (const update of updates) {
+    if (update.sessionUpdate === "user_message" || update.sessionUpdate === "user_message_chunk") {
+      workAccepted = true
+      agentWork = { state: "running" }
+      continue
+    }
+    if (update.sessionUpdate === "state_update") {
+      agentWork = update.state === "idle"
+        ? { state: "idle", stopReason: update.stopReason }
+        : { state: update.state }
+    }
+  }
+  return {
+    workAccepted,
+    interrupted: false,
+    finalized: false,
+    agentWork,
+    openAgentRequests
+  }
+}
+
 /** The commands of `type` sent to Letta so far. */
 export const sent = (fake: FakeLetta, type: string) =>
   Ref.get(fake.commands).pipe(Effect.map((all) => Arr.filter(all, (c) => c.type === type) as Array<any>))

@@ -122,9 +122,22 @@ describe("client profile", () => {
         noticeIdPrefix: "notice-abc",
         everyModelOptions: true
       })
+      // T3 still gets an id-only user_message when echoes are off (#41 / #75 settle gate).
+      assert.deepStrictEqual(ProjectV2.features(t3, { echoPrompts: false, noticeIdPrefix: "notice-abc" }), {
+        promptEcho: "id",
+        notices: false,
+        noticeIdPrefix: "notice-abc",
+        everyModelOptions: true
+      })
       const other = yield* v2Profile({ protocolVersion: 2, info: { name: "some-editor", version: "1" } })
       assert.deepStrictEqual(ProjectV2.features(other, connection), {
         promptEcho: "full",
+        notices: true,
+        noticeIdPrefix: "notice-abc",
+        everyModelOptions: false
+      })
+      assert.deepStrictEqual(ProjectV2.features(other, { echoPrompts: false, noticeIdPrefix: "notice-abc" }), {
+        promptEcho: "none",
         notices: true,
         noticeIdPrefix: "notice-abc",
         everyModelOptions: false

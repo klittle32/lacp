@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Array as Arr, Effect, Fiber, Option, pipe, Ref } from "effect"
 import { AGENT_NAME, AGENT_TITLE, VERSION } from "../src/Version.ts"
 import {
+  foldT3Settle,
   idle,
   initializeHybrid,
   initializeV1,
@@ -10,6 +11,7 @@ import {
   setupV1,
   setupV2,
   start,
+  t3WouldSettle,
   text
 } from "./helpers/AcpClient.ts"
 import * as Fake from "./helpers/FakeLetta.ts"
@@ -514,6 +516,8 @@ describe("ACP v2 sessions", () => {
             { sessionUpdate: "state_update", state: "running" },
             { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" }
           ])
+          // Idle alone is not T3 completion: settleIdleWork also needs workAccepted (#75).
+          assert.isTrue(t3WouldSettle(foldT3Settle(Arr.drop(yield* client.updates, from))))
         })
         yield* turn("first")
         yield* turn("second")
@@ -597,12 +601,40 @@ describe("ACP v2 sessions", () => {
             Option.getOrUndefined
           )
           assert.strictEqual(toolDone?.status, "completed")
+          assert.isTrue(t3WouldSettle(foldT3Settle(Arr.drop(yield* client.updates, from))))
         })
         yield* turn("run one", "sh-1")
         yield* turn("run two", "sh-2")
         assert.lengthOf(yield* sent(fake, "input"), 4)
       }))
   }
+
+  // #75: lacp 0.2.2 dropped user_message when echo was off (no requiresPromptUpdate).
+  // T3 then saw idle with workAccepted false and stayed busy until Stop.
+  it.live("T3 settleIdleWork stays closed on idle without user_message", () =>
+    Effect.sync(() => {
+      const idleOnly = foldT3Settle([
+        { sessionUpdate: "state_update", state: "running" },
+        { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" }
+      ])
+      assert.isFalse(t3WouldSettle(idleOnly))
+      assert.strictEqual(idleOnly.agentWork?.state, "idle")
+      assert.isFalse(idleOnly.workAccepted)
+      // T3 returns on user_message without re-settling; a late echo after idle leaves work running.
+      const idleThenEcho = foldT3Settle([
+        { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" },
+        { sessionUpdate: "user_message", messageId: "late" }
+      ])
+      assert.isFalse(t3WouldSettle(idleThenEcho))
+      assert.strictEqual(idleThenEcho.agentWork?.state, "running")
+      assert.isTrue(idleThenEcho.workAccepted)
+      assert.isFalse(
+        t3WouldSettle(foldT3Settle([
+          { sessionUpdate: "user_message", messageId: "m" },
+          { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" }
+        ], 1))
+      )
+    }))
 
   it.live("omits the prompt echo for other clients when echoPrompts is false", () =>
     Effect.gen(function*() {
