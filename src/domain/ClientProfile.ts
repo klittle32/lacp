@@ -47,6 +47,12 @@ export const QUIRKS = {
     protocolVersion: 2,
     appliesTo: (name) => name === "t3-code"
   },
+  requiresPromptUpdate: {
+    reason: "T3 Code ignores idle until a user message marks the turn accepted. With prompt echoes off, "
+      + "send just the message id so the next prompt can start.",
+    protocolVersion: 2,
+    appliesTo: (name) => name === "t3-code"
+  },
   /** Offer one session's config options with every model's choices. */
   everyModelOptions: {
     reason: "T3 Code (as `t3-code` and the `t3-code-provider-*` connections it checks providers with) opens a "

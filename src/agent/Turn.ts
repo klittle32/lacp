@@ -17,11 +17,13 @@ export interface TurnResult {
 
 export type Phase = Data.TaggedEnum<{
   /**
-   * Letta has not acknowledged the input yet. It may already have started the
-   * turn, and a `turn_finished` that arrives meanwhile is kept (`early`):
-   * once the input is acknowledged, it is the turn's if the turn had started.
+   * Waiting for Letta's acknowledgement or for the client to be told the
+   * turn began. A finish records whether a matching start had already arrived.
    */
-  Submitted: { readonly started: boolean; readonly early: Option.Option<TurnFinished> }
+  Submitted: {
+    readonly started: boolean
+    readonly early: Option.Option<{ readonly frame: TurnFinished; readonly started: boolean }>
+  }
   /** Acknowledged, but Letta is still on earlier work, whose end is not the turn's. */
   Queued: {}
   Running: {}
@@ -44,8 +46,8 @@ export interface Turn {
   readonly preexisting: ReadonlySet<string>
   phase: Phase
   /**
-   * A cancel arrived while the turn was `Submitted`. It is applied once Letta
-   * has answered the `input`: only then is it known whether there is a turn.
+   * A cancel arrived while the turn was `Submitted`. Apply it once the client
+   * has been told the accepted turn began.
    */
   cancelRequested: boolean
   /** An error Letta reported in the turn's stream, for its end. */
@@ -67,7 +69,7 @@ export const started = (turn: Turn): boolean =>
     Held: () => true
   })
 
-/** A start may be seen before input acknowledgement, or after queueing. */
+/** A start may arrive before publication or after queueing. */
 export const onStart = (phase: Phase): Phase =>
   Phase.$match(phase, {
     Submitted: (submitted) => Phase.Submitted({ ...submitted, started: true }),
@@ -76,14 +78,26 @@ export const onStart = (phase: Phase): Phase =>
     Held: (held) => held
   })
 
-export const onAcceptance = (phase: Phase, queued: boolean): Phase =>
-  phase._tag !== "Submitted" ? phase : phase.started || !queued ? Phase.Running() : Phase.Queued()
+/**
+ * The client has been told the turn began. Only replay a finish this input owns.
+ * A queued prompt's later dequeue or echo cannot claim an earlier turn's end.
+ */
+export const onAcceptance = (
+  phase: Phase,
+  queued: boolean
+): { readonly next: Phase; readonly early: Option.Option<TurnFinished> } => {
+  if (phase._tag !== "Submitted") return { next: phase, early: Option.none() }
+  return {
+    next: phase.started || !queued ? Phase.Running() : Phase.Queued(),
+    early: Option.flatMap(phase.early, (end) => !queued || end.started ? Option.some(end.frame) : Option.none())
+  }
+}
 
-/** Before confirmation, remember the finish. While queued, it belongs to earlier work. */
+/** Before publication, remember the finish. While queued, it belongs to earlier work. */
 export const onFinish = (phase: Phase, frame: TurnFinished): { readonly next: Phase; readonly handle: boolean } =>
   Phase.$match(phase, {
-    Submitted: (submitted) => ({
-      next: Phase.Submitted({ ...submitted, early: Option.some(frame) }),
+    Submitted: ({ started }) => ({
+      next: Phase.Submitted({ started, early: Option.some({ frame, started }) }),
       handle: false
     }),
     Queued: (next) => ({ next, handle: false }),
@@ -95,8 +109,10 @@ export const start = (turn: Turn): void => {
   turn.phase = onStart(turn.phase)
 }
 
-export const accept = (turn: Turn, queued: boolean): void => {
-  turn.phase = onAcceptance(turn.phase, queued)
+export const accept = (turn: Turn, queued: boolean): Option.Option<TurnFinished> => {
+  const { early, next } = onAcceptance(turn.phase, queued)
+  turn.phase = next
+  return early
 }
 
 export const takeFinish = (turn: Turn, frame: TurnFinished): boolean => {
