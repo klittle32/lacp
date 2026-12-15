@@ -31,6 +31,21 @@ const options = { roots: [root], clientInfo: { name: "lacp-test", version: "0.0.
 const TestLayer = Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)
 
 describe("McpClient over stdio", () => {
+  it.live("escapes delimiters in file URLs for MCP roots", () =>
+    Effect.gen(function*() {
+      const name = "a #?%.txt"
+      const extra = (yield* Path.Path).join(root, name)
+      const mcp = yield* connect(stdioServer, { ...options, roots: [root, extra] })
+      const reply = yield* mcp.callTool("roots", {}, "10 seconds")
+      assert.deepStrictEqual(reply.content, [{
+        type: "text",
+        text: yield* encodeJson([
+          { uri: pathToFileURL(root).href, name: "fixtures" },
+          { uri: pathToFileURL(extra).href, name }
+        ])
+      }])
+    }).pipe(Effect.scoped, Effect.provide(TestLayer)))
+
   it.live("initializes, pages through tools, calls them and follows list_changed", () =>
     Effect.gen(function*() {
       const mcp = yield* connect(stdioServer, options)

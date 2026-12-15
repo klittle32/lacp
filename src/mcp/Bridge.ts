@@ -23,6 +23,7 @@ import {
   String as Str
 } from "effect"
 import { HttpClient } from "effect/http"
+import { Path } from "effect/Path"
 import { ChildProcessSpawner } from "effect/process"
 import type { ToolKind } from "../acp/Content.ts"
 import type { ExternalToolDefinition, ExternalToolResult } from "../letta/Protocol.ts"
@@ -119,7 +120,11 @@ interface Entry {
 export const connectAll = Effect.fnUntraced(function*(
   servers: ReadonlyArray<McpServerConfig>,
   options: ConnectOptions
-): Effect.fn.Return<McpBridge, never, Scope.Scope | ChildProcessSpawner.ChildProcessSpawner | HttpClient.HttpClient> {
+): Effect.fn.Return<
+  McpBridge,
+  never,
+  Scope.Scope | Path | ChildProcessSpawner.ChildProcessSpawner | HttpClient.HttpClient
+> {
   if (servers.length === 0) return empty
   const parent = yield* Effect.scope
   const results = yield* Effect.forEach(
@@ -253,11 +258,13 @@ export class McpBridges extends Context.Service<McpBridges, {
   static readonly layer = Layer.effect(
     McpBridges,
     Effect.gen(function*() {
+      const path = yield* Path
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const httpClient = yield* HttpClient.HttpClient
       return McpBridges.of({
         connectAll: (servers, options) =>
           connectAll(servers, options).pipe(
+            Effect.provideService(Path, path),
             Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
             Effect.provideService(HttpClient.HttpClient, httpClient)
           )

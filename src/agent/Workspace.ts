@@ -100,8 +100,13 @@ export const listing = Effect.fnUntraced(function*(
   const seen = new Set<string>()
   const listed: Array<ListedRoot> = []
   let unlisted = 0
-  for (const root of roots) {
-    const resolved = yield* real(root)
+  // Keep the original spelling and order while probing independent roots concurrently.
+  const resolvedRoots = yield* Effect.forEach(
+    roots,
+    (root) => Effect.map(real(root), (resolved) => ({ root, resolved })),
+    { concurrency: 6 }
+  )
+  for (const { root, resolved } of resolvedRoots) {
     if (within(path, root, cwd) || within(path, resolved, realCwd) || seen.has(resolved)) continue
     seen.add(resolved)
     // A path that could close the reminder is not written into it.
