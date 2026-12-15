@@ -244,6 +244,14 @@ describe("JsonRpcPeer", () => {
       const error = yield* Fiber.join(failing)
       assert.instanceOf(error, RpcError)
       assert.strictEqual(error.code, -32000)
+
+      // Some peers serialize both members, with null for the one that does not apply.
+      const both = yield* peer.request(Ask, { q: "both?" }).pipe(Effect.forkChild)
+      yield* send({ jsonrpc: "2.0", id: (yield* receive).id, result: { a: "yes" }, error: null })
+      assert.deepStrictEqual(yield* Fiber.join(both), { a: "yes" })
+      const refused = yield* peer.request(Ask, { q: "both, refused?" }).pipe(Effect.flip, Effect.forkChild)
+      yield* send({ jsonrpc: "2.0", id: (yield* receive).id, result: null, error: { code: -32000, message: "auth" } })
+      assert.strictEqual((yield* Fiber.join(refused)).code, -32000)
     }))
 
   it.live("lets a handler call back into the client mid-request", () =>
