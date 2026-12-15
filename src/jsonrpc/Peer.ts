@@ -55,11 +55,7 @@ import { Transport } from "./Transport.ts"
 const CancelParams = Schema.Struct({ requestId: RequestIdSchema, reason: Schema.optionalKey(Schema.String) })
 
 // A broken response can still identify its waiter. Never claim a request in the opposite direction.
-const responseFields = { id: RequestIdSchema, method: Schema.optionalKey(Schema.Never) }
-const looksLikeResponse = Schema.is(Schema.Union([
-  Schema.Struct({ ...responseFields, result: Schema.Unknown }),
-  Schema.Struct({ ...responseFields, error: Schema.Unknown })
-]))
+const looksLikeResponse = Schema.is(Schema.Struct({ id: RequestIdSchema, method: Schema.optionalKey(Schema.Never) }))
 
 /** `$/cancel_request`: ACP's protocol-level cancellation, valid in both directions. */
 const CancelRequest = notification("$/cancel_request", CancelParams)
@@ -245,11 +241,7 @@ export const makePeer = Effect.fnUntraced(function*(
         Effect.raceFirst(Deferred.await(cancel).pipe(Effect.as(failure(message.id, RpcError.cancelled())))),
         // A handler may interrupt itself. Isolate that cancellation so the rest of the batch runs
         // and releases its reservations. External interruption of this worker still propagates.
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.succeed(failure(message.id, RpcError.cancelled()))
-            : Effect.failCause(cause)
-        )
+        Effect.catchCauseIf(Cause.hasInterruptsOnly, () => Effect.succeed(failure(message.id, RpcError.cancelled())))
       )
     }).pipe(Effect.ensuring(Effect.sync(() => inflight.delete(key))))
   }

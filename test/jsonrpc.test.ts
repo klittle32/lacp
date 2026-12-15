@@ -189,6 +189,9 @@ describe("JsonRpcPeer", () => {
       ])
       assert.deepStrictEqual(yield* receive, [{ jsonrpc: "2.0", id, result: { text: "separate" } }])
       assert.strictEqual((yield* Fiber.join(ask)).code, -32603)
+      const missing = yield* peer.request(Ask, { q: "missing?" }).pipe(Effect.flip, Effect.forkChild)
+      yield* send({ jsonrpc: "2.0", id: (yield* receive).id })
+      assert.strictEqual((yield* Fiber.join(missing)).code, -32603)
     }))
 
   it.live("cancels an in-flight request with $/cancel_request (-32800)", () =>
