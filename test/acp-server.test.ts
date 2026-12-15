@@ -530,6 +530,80 @@ describe("ACP v2 sessions", () => {
       }))
   }
 
+  // Same T3 lifecycle as the text turns above, with a shell tool and permission gate (#75).
+  for (const echoPrompts of [false, true]) {
+    it.live(`T3 can finish consecutive shell-tool turns (echoPrompts=${echoPrompts})`, () =>
+      Effect.gen(function*() {
+        const fake = yield* Fake.make
+        const { client, sessionId } = yield* setupV2(fake, { echoPrompts })
+        const turn = Effect.fnUntraced(function*(words: string, toolCallId: string) {
+          const from = (yield* client.updates).length
+          const prompt = text(words)
+          const receipt = yield* client.request("session/prompt", { sessionId, prompt })
+          const messageId = receipt.result.messageId
+          assert.isString(messageId)
+          const conversation = yield* fake.conversation
+          yield* fake.emit({
+            type: "control_request",
+            request_id: `perm-${toolCallId}`,
+            runtime: Fake.runtime(conversation),
+            request: {
+              subtype: "can_use_tool",
+              tool_name: "Bash",
+              input: { command: "Write-Output hi", description: "PowerShell-shaped shell" },
+              tool_call_id: toolCallId,
+              permission_suggestions: [],
+              blocked_path: null
+            }
+          })
+          yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "requires_action", from)
+          yield* fake.waitFor((c: any) => c.type === "input" && c.payload.kind === "approval_response")
+          yield* fake.emit(
+            Fake.delta(conversation, { message_type: "client_tool_start", tool_call_id: toolCallId, tool_name: "Bash" })
+          )
+          yield* fake.emit(Fake.delta(conversation, {
+            message_type: "tool_return_message",
+            id: `tool-return-${toolCallId}`,
+            tool_call_id: toolCallId,
+            status: "success",
+            tool_return: "hi\n"
+          }))
+          yield* fake.emit(
+            Fake.delta(conversation, {
+              message_type: "assistant_message",
+              id: `a-${toolCallId}`,
+              content: "done"
+            })
+          )
+          yield* fake.emit(Fake.turnFinished(conversation))
+          yield* client.update(idle, from)
+          yield* client.dispatched
+          const updates = pipe(
+            yield* client.updates,
+            Arr.drop(from),
+            Arr.filter((u) => u.sessionUpdate === "user_message" || u.sessionUpdate === "state_update")
+          )
+          assert.deepStrictEqual(updates, [
+            { sessionUpdate: "user_message", messageId, ...(echoPrompts ? { content: prompt } : {}) },
+            { sessionUpdate: "state_update", state: "running" },
+            { sessionUpdate: "state_update", state: "requires_action" },
+            { sessionUpdate: "state_update", state: "running" },
+            { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" }
+          ])
+          const toolDone = pipe(
+            yield* client.updates,
+            Arr.drop(from),
+            Arr.findLast((u) => u.sessionUpdate === "tool_call_update" && u.toolCallId === toolCallId),
+            Option.getOrUndefined
+          )
+          assert.strictEqual(toolDone?.status, "completed")
+        })
+        yield* turn("run one", "sh-1")
+        yield* turn("run two", "sh-2")
+        assert.lengthOf(yield* sent(fake, "input"), 4)
+      }))
+  }
+
   it.live("omits the prompt echo for other clients when echoPrompts is false", () =>
     Effect.gen(function*() {
       const fake = yield* Fake.make
