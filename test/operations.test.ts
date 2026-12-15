@@ -444,6 +444,42 @@ describe("operations by request id", () => {
       assert.deepStrictEqual(yield* states, ["requires_action", "idle"])
     }).pipe(Effect.scoped, Effect.provide(TestLayer)))
 
+  it.live("Letta's status while an ended turn cleans up cannot report running after its idle", () =>
+    Effect.gen(function*() {
+      const { session, deps, fake, cancelled, states } = yield* setup
+      const started = yield* Deferred.make<void>()
+      const cleaning = yield* Deferred.make<void>()
+      const resume = yield* Deferred.make<void>()
+      yield* Operations.run(
+        session.questions,
+        "form",
+        Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+        {
+          onDone: () => Effect.void,
+          onStopped: () => Deferred.succeed(cleaning, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+        }
+      )
+      yield* Deferred.await(started)
+      const finish = yield* Frames.completeTurn(
+        deps,
+        session,
+        { stopReason: "end_turn", error: Option.none() },
+        "letta"
+      ).pipe(Effect.forkChild)
+      yield* Deferred.await(cleaning)
+      assert.deepStrictEqual(yield* states, ["idle"])
+      yield* fake.emit({
+        type: "update_loop_status",
+        runtime: Fake.runtime(CONVERSATION),
+        loop_status: { status: "PROCESSING_API_RESPONSE", active_run_ids: ["run-1"] }
+      })
+      // Letta's frames are handled in order: a later call's answer means the status was handled.
+      yield* cancelled("after-status")
+      yield* Deferred.succeed(resume, undefined)
+      yield* Fiber.join(finish)
+      assert.deepStrictEqual(yield* states, ["idle"])
+    }).pipe(Effect.scoped, Effect.provide(TestLayer)))
+
   it.live("the end of a turn clears its approvals and leaves its MCP calls running", () =>
     Effect.gen(function*() {
       const { ask, deps, fake, hold, release, session, states } = yield* setup

@@ -4,7 +4,8 @@
 // Tools: `echo` (returns its text), `add` (returns a + b), and `reveal`, which
 // adds a `secret` tool and announces it with notifications/tools/list_changed.
 // tools/list is paginated (two tools per page). On `initialized` it asks the
-// client for its roots and exposes them through the `roots` tool.
+// client for its roots and exposes them through the `roots` tool. With
+// `--exit-after-reveal`, the server exits right after announcing the change.
 import { createInterface } from "node:readline"
 
 const tools = [
@@ -73,7 +74,9 @@ const handle = async (message) => {
         tools.push({ name: "secret", description: "A late tool", inputSchema: { type: "object" } })
         if (process.argv.includes("--collisions")) tools.reverse()
         reply({ content: [{ type: "text", text: "revealed" }] })
-        return send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })
+        send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })
+        if (process.argv.includes("--exit-after-reveal")) process.exit(0)
+        return
       }
       if (name === "secret") return reply({ content: [{ type: "text", text: "42" }] })
       return reply({ content: [{ type: "text", text: `unknown tool ${name}` }], isError: true })

@@ -175,6 +175,8 @@ describe("McpClient over Streamable HTTP", () => {
       assert.deepStrictEqual(Arr.map(yield* mcp.tools, (t) => t.name), ["search"])
       const result = yield* mcp.callTool("search", { q: "effect" }, "10 seconds")
       assert.deepStrictEqual(result.content, [{ type: "text", text: "found effect" }])
+      // A reply may carry both members, with null for the one that does not apply.
+      assert.deepStrictEqual((yield* mcp.callTool("both", {}, "10 seconds")).content, [])
       assert.strictEqual(sessions[0], undefined)
       assert.isTrue(Arr.every(sessions.slice(1), (s) => s === "session-123"))
       // The negotiated version is sent on every request after initialization.

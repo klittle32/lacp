@@ -336,15 +336,16 @@ export class SessionIds extends Context.Service<SessionIds, {
         if (Option.isSome(sessionId)) yield* load(sessionId.value)
         // A write may have superseded either disk read. Validate against the
         // current record before caching a reverse lookup.
+        const names = (id: string | undefined): id is string =>
+          id !== undefined &&
+          Option.exists(records.get(id) ?? Option.none(), (r) => r.conversationId === conversationId)
         const indexedId = sessions.get(conversationId) ?? Option.getOrUndefined(sessionId)
-        const id = indexedId ?? loadedAliases.get(conversationId)
-        if (id === undefined) return Option.none<string>()
-        const current = records.get(id)
-        if (current === undefined || !Option.exists(current, (record) => record.conversationId === conversationId)) {
-          return Option.none<string>()
+        if (names(indexedId)) {
+          sessions.set(conversationId, indexedId)
+          return Option.some(indexedId)
         }
-        if (indexedId !== undefined) sessions.set(conversationId, id)
-        return Option.some(id)
+        const alias = loadedAliases.get(conversationId)
+        return names(alias) ? Option.some(alias) : Option.none<string>()
       })
 
       const listing = Effect.fn("SessionIds.listing")(function*(conversationId: string) {

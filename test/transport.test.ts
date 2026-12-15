@@ -259,7 +259,7 @@ describe("stdio transport", () => {
         } else if (stop === "stdin failure") yield* failInput
         else if (stop === "stdout failure") yield* Deferred.die(gate, "broken stdout")
         else if (stop === "interruption") yield* Fiber.interrupt(serving)
-        else yield* feed(Str.repeat("[]\n", 64))
+        else yield* feed(Str.repeat("{\"jsonrpc\":\"2.0\",\"method\":\"note\",\"params\":{\"n\":3}}\n", 64))
         const exit = yield* Fiber.await(serving)
         assert.isTrue(stop === "interruption" ? Exit.hasInterrupts(exit) : Exit.isSuccess(exit))
         assert.isTrue(yield* Deferred.isDone(interrupted))
@@ -305,16 +305,39 @@ describe("stdio transport", () => {
       yield* Fiber.join(cleanup)
     }))
 
-  it.effect("ends the peer on control queue overflow instead of spawning unlimited error replies", () =>
+  it.effect("drops error replies to a burst of unparseable input past a full outbox and keeps serving", () =>
     Effect.gen(function*() {
-      const { entered, feed, peer, send } = yield* gated
-      const serving = yield* Effect.forkChild(peer.serve(Method.router([])))
+      const { close, entered, eof, feed, peer, release, send, written } = yield* gated
+      const answered = yield* Deferred.make<void>()
+      const serving = yield* Effect.forkChild(peer.serve(Method.router([
+        Method.handle(
+          Ask,
+          () => afterResponse(Deferred.succeed(answered, undefined).pipe(Effect.asVoid)).pipe(Effect.as("up"))
+        )
+      ])))
       yield* send("first")
       yield* entered
-      yield* feed(Str.repeat("[]\n", 70))
+      yield* feed(Str.repeat("{\n", 50) + Str.repeat("[]\n", 50))
+      yield* feed("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ask\"}")
+      yield* release
+      const outcome = yield* Effect.raceFirst(
+        Deferred.await(answered).pipe(Effect.as("answered")),
+        Fiber.await(serving).pipe(Effect.as("ended"))
+      )
+      assert.strictEqual(outcome, "answered")
+      yield* eof
       yield* Fiber.join(serving)
-      const error = yield* peer.request(Ask, undefined).pipe(Effect.flip)
-      assert.strictEqual(error.message, "Connection closed")
+      yield* close
+      const reply = Schema.fromJsonString(Schema.Struct({
+        id: Schema.NullOr(Schema.Int),
+        result: Schema.optionalKey(Schema.String),
+        error: Schema.optionalKey(Schema.Struct({ code: Schema.Int }))
+      }))
+      const replies = yield* Effect.forEach(Arr.drop(written, 1), (line) => Schema.decodeEffect(reply)(line))
+      assert.isTrue(Arr.some(replies, (r) => r.id === 1 && r.result === "up"))
+      const errors = Arr.filter(replies, (r) => r.error !== undefined)
+      assert.isAtLeast(errors.length, 64)
+      assert.isBelow(errors.length, 100)
     }))
 
   it.effect("fails in-flight, buffered, blocked and later sends when stdout fails", () =>

@@ -99,18 +99,22 @@ const pairFiles = (sessionId: string, conversationId: string) => ({
 
 describe("session records", () => {
   live(
-    "recovers the resumed alias and roots if a crash left its index unwritten",
-    Effect.gen(function*() {
-      const dir = yield* home
-      const record = { sessionId: "lacp-a", conversationId: "conv-a", additionalDirectories: ["/extra"] }
-      yield* leave(dir, { "session-lacp-a.json": record })
-      const ids = yield* store(dir)
-      assert.deepStrictEqual(yield* ids.conversationOf("lacp-a"), Option.some("conv-a"))
-      assert.deepStrictEqual(yield* ids.sessionOf("conv-a"), Option.some("lacp-a"))
-      assert.deepStrictEqual(yield* ids.listing("conv-a"), Option.some(record))
-      yield* ids.remove("lacp-a")
-      assert.deepStrictEqual(yield* ids.sessionOf("conv-a"), Option.none())
-    })
+    "recovers the resumed alias and roots if a crash left its index unwritten or stale",
+    Effect.forEach(
+      [{}, { "conversation-conv-a.json": { sessionId: "lacp-gone", conversationId: "conv-a" } }],
+      (index) =>
+        Effect.gen(function*() {
+          const dir = yield* home
+          const record = { sessionId: "lacp-a", conversationId: "conv-a", additionalDirectories: ["/extra"] }
+          yield* leave(dir, { "session-lacp-a.json": record, ...index })
+          const ids = yield* store(dir)
+          assert.deepStrictEqual(yield* ids.conversationOf("lacp-a"), Option.some("conv-a"))
+          assert.deepStrictEqual(yield* ids.sessionOf("conv-a"), Option.some("lacp-a"))
+          assert.deepStrictEqual(yield* ids.listing("conv-a"), Option.some(record))
+          yield* ids.remove("lacp-a")
+          assert.deepStrictEqual(yield* ids.sessionOf("conv-a"), Option.none())
+        })
+    )
   )
 
   live(

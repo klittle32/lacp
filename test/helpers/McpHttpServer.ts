@@ -52,6 +52,13 @@ const answer = (message: any): HttpReply => {
         return { status: 200, headers: { "content-type": "text/event-stream" }, body: ": ping" }
       }
       if (message.params.name === "bad") return { status: 503, body: "private-response-secret" }
+      if (message.params.name === "both") {
+        return {
+          status: 200,
+          headers: { "content-type": "application/json" },
+          body: encodeJson({ jsonrpc: "2.0", id: message.id, result: { content: [] }, error: null })
+        }
+      }
       return {
         status: 200,
         headers: { "content-type": "application/json" },
