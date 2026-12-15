@@ -113,6 +113,7 @@ export const inKeychain = Effect.fnUntraced(function*(platform: string) {
     // Without -g or -w, `security` only looks the item up; it never reads the secret.
     const code = yield* spawner.exitCode(
       ChildProcess.make("security", ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account], {
+        forceKillAfter: "250 millis",
         stdin: "ignore",
         stdout: "ignore",
         stderr: "ignore"
