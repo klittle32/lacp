@@ -1,7 +1,17 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Array as Arr, Effect, Fiber, Option, pipe, Ref } from "effect"
 import { AGENT_NAME, AGENT_TITLE, VERSION } from "../src/Version.ts"
-import { initializeHybrid, initializeV1, isInput, setupV1, setupV2, start, text } from "./helpers/AcpClient.ts"
+import {
+  idle,
+  initializeHybrid,
+  initializeV1,
+  isInput,
+  sent,
+  setupV1,
+  setupV2,
+  start,
+  text
+} from "./helpers/AcpClient.ts"
 import * as Fake from "./helpers/FakeLetta.ts"
 
 const agentInfo = { name: AGENT_NAME, title: AGENT_TITLE, version: VERSION }
@@ -511,11 +521,54 @@ describe("ACP v2 sessions", () => {
       assert.deepStrictEqual(idle, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" })
     }))
 
-  it.live("omits the prompt echo when echoPrompts is false", () =>
+  for (const echoPrompts of [false, true]) {
+    it.live(`T3 can finish consecutive turns before and after resume (echoPrompts=${echoPrompts})`, () =>
+      Effect.gen(function*() {
+        const fake = yield* Fake.make
+        const { client, sessionId } = yield* setupV2(fake, { echoPrompts })
+        const turn = Effect.fnUntraced(function*(words: string) {
+          const from = (yield* client.updates).length
+          const prompt = text(words)
+          const receipt = yield* client.request("session/prompt", { sessionId, prompt })
+          const messageId = receipt.result.messageId
+          assert.isString(messageId)
+          const conversation = yield* fake.conversation
+          yield* fake.emit(Fake.delta(conversation, { message_type: "assistant_message", id: words, content: "ok" }))
+          yield* fake.emit(Fake.turnFinished(conversation))
+          yield* client.update(idle, from)
+          yield* client.dispatched
+          // T3 ignores idle until a user message has marked the work accepted.
+          const updates = pipe(
+            yield* client.updates,
+            Arr.drop(from),
+            Arr.filter((u) => u.sessionUpdate === "user_message" || u.sessionUpdate === "state_update")
+          )
+          assert.deepStrictEqual(updates, [
+            { sessionUpdate: "user_message", messageId, ...(echoPrompts ? { content: prompt } : {}) },
+            { sessionUpdate: "state_update", state: "running" },
+            { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" }
+          ])
+        })
+        yield* turn("first")
+        yield* turn("second")
+        assert.deepStrictEqual((yield* client.request("session/close", { sessionId })).result, {})
+        const resumed = yield* client.request("session/resume", {
+          cwd: "/work",
+          sessionId,
+          replayFrom: { type: "start" }
+        })
+        assert.isDefined(resumed.result)
+        yield* turn("third")
+        yield* turn("fourth")
+        assert.lengthOf(yield* sent(fake, "input"), 4)
+      }))
+  }
+
+  it.live("omits the prompt echo for other clients when echoPrompts is false", () =>
     Effect.gen(function*() {
       const fake = yield* Fake.make
       const client = yield* start(fake, { echoPrompts: false })
-      yield* client.request("initialize", initializeHybrid)
+      yield* client.request("initialize", { protocolVersion: 2, info: { name: "other", version: "1" } })
       const created = yield* client.request("session/new", { cwd: "/work" })
       yield* client.request("session/prompt", {
         sessionId: created.result.sessionId,
