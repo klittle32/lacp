@@ -1058,18 +1058,25 @@ tools_.
 1. `acp/Mcp.ts` decodes the version-specific entries; SSE servers, servers offered over ACP (`type: "acp"`, not
    advertised: decision 0002, #16) and malformed entries are skipped, each with a warning that names the server and
    the transport and none of its other fields.
-2. While the Letta connection is prepared, `Bridge.connectAll` connects every server concurrently, each in its own
-   scope forked from the session's (so closing the session stops the servers). The MCP client reuses the JSON-RPC
-   peer over an MCP transport and answers `ping` and `roots/list` (the session's working directory). A server that
-   fails or takes longer than 30 seconds is reported as a warning notice and left out.
+2. While the Letta connection is prepared, `Bridge.connectAll` starts up to four servers at a time in the
+   configured order. Each gets a child scope so closing the session stops the servers. The MCP client reuses
+   the JSON-RPC peer over an MCP transport and answers `ping` and `roots/list` (the session's working directory).
+   A server that fails or takes longer than 30 seconds is reported as a warning notice and left out.
 3. `runtime_start` carries the tools as `external_tools`, named `mcp__<server>__<tool>` (sanitized, at most 64
-   characters) with `auto_background: false` and Letta's maximum timeout.
+   characters) with `auto_background: false` and Letta's maximum timeout. Each name stays reserved for the
+   original connection and tool throughout the bridge's lifetime, even after removal. Connection slots distinguish
+   servers with identical labels. A conflicting name gets a suffix. If the suffix is also taken, the established
+   owner keeps its route. Duplicate definitions of the same tool on one connection are skipped.
 4. Letta sends `external_tool_call_request` frames on the runtime's channel; the session runs the call with
    `tools/call` and answers with `external_tool_call_response`. Errors become `is_error` results. Each call is
    kept under its `request_id` (`agent/Operations.ts`): interrupting one (`Frames.interruptMcpCall`) or closing
    the session sends the server `notifications/cancelled` and still answers Letta once, with an error result.
-5. On `notifications/tools/list_changed` the client refreshes its list and the session sends
-   `runtime_external_tools_update` (when Letta Code advertises that capability).
+5. Each connection lists tools serially. A single pending signal covers any number of
+   `notifications/tools/list_changed` messages received during a listing. A cursor remaining after 50 pages
+   means the listing failed. Initial failures leave the server out. A later failure keeps the last complete
+   catalog and retries from page one until success or scope closure. The delay starts at one second and doubles
+   up to 30 seconds. When the catalog changes, the session sends `runtime_external_tools_update` if Letta Code
+   advertises that capability.
 
 Tool calls are presented with the MCP tool's title and its `readOnlyHint`, through the translator's
 `externalTool` hook.
