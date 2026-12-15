@@ -290,40 +290,6 @@ describe("ACP v1 sessions", () => {
       yield* Fiber.join(prompt)
     }))
 
-  it.live("maps allow-always and reject decisions", () =>
-    Effect.gen(function*() {
-      const fake = yield* Fake.make
-      const { client, sessionId } = yield* setupV1(fake)
-      yield* client.request("session/prompt", { sessionId, prompt: text("test it") }).pipe(Effect.forkChild)
-      yield* fake.waitFor(isInput)
-      const conversation = yield* fake.conversation
-      const permission = (id: string) => ({
-        type: "control_request",
-        request_id: `perm-${id}`,
-        runtime: Fake.runtime(conversation),
-        request: {
-          subtype: "can_use_tool",
-          tool_name: "Bash",
-          input: { command: "npm test", description: "Run tests" },
-          tool_call_id: id,
-          permission_suggestions: [{ id: "s1", text: "Always allow npm test" }],
-          blocked_path: null
-        }
-      })
-      const decisions: Array<unknown> = []
-      for (const [id, optionId] of [["c-always", "always:s1"], ["c-reject", "reject"]] as const) {
-        yield* client.setPermissionPolicy(() => ({ outcome: { outcome: "selected", optionId } }))
-        yield* fake.emit(permission(id))
-        const answer =
-          (yield* fake.waitFor((c: any) => c.type === "input" && c.payload.request_id === `perm-${id}`)) as any
-        decisions.push(answer.payload.decision)
-      }
-      assert.deepStrictEqual(decisions, [
-        { behavior: "allow", selected_permission_suggestion_ids: ["s1"] },
-        { behavior: "deny", message: "The user rejected this tool call." }
-      ])
-    }))
-
   it.live("switches mode and model through config options", () =>
     Effect.gen(function*() {
       const fake = yield* Fake.make
@@ -721,4 +687,53 @@ describe("ACP v2 sessions", () => {
         -32002
       )
     }))
+})
+
+describe("ACP permission decisions", () => {
+  for (const [version, setup] of [["v1", setupV1], ["v2", setupV2]] as const) {
+    it.live(`${version} accepts only permission choices offered on this request`, () =>
+      Effect.gen(function*() {
+        const fake = yield* Fake.make
+        const { client, sessionId } = yield* setup(fake)
+        yield* client.request("session/prompt", { sessionId, prompt: text("test it") }).pipe(Effect.forkChild)
+        yield* fake.waitFor(isInput)
+        const conversation = yield* fake.conversation
+        const permission = (id: string) => ({
+          type: "control_request",
+          request_id: `perm-${id}`,
+          runtime: Fake.runtime(conversation),
+          request: {
+            subtype: "can_use_tool",
+            tool_name: "Bash",
+            input: { command: "npm test", description: "Run tests" },
+            tool_call_id: id,
+            permission_suggestions: [{ id: "s1", text: "Always allow npm test" }],
+            blocked_path: null
+          }
+        })
+        const decisions: Array<unknown> = []
+        for (
+          const [id, optionId] of [
+            ["c-once", "allow"],
+            ["c-always", "always:s1"],
+            ["c-reject", "reject"],
+            ["c-unknown", "other"],
+            ["c-stale", "always:previous"],
+            ["c-empty", ""]
+          ] as const
+        ) {
+          yield* client.setPermissionPolicy(() => ({ outcome: { outcome: "selected", optionId } }))
+          yield* fake.emit(permission(id))
+          const answer =
+            (yield* fake.waitFor((c: any) => c.type === "input" && c.payload.request_id === `perm-${id}`)) as any
+          decisions.push(answer.payload.decision)
+        }
+        assert.deepStrictEqual(decisions, [
+          { behavior: "allow" },
+          { behavior: "allow", selected_permission_suggestion_ids: ["s1"] },
+          { behavior: "deny", message: "The user rejected this tool call." },
+          ...Arr.makeBy(3, () => ({ behavior: "deny", message: "The user cancelled the request." }))
+        ])
+      }))
+  }
 })
