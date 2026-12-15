@@ -4,7 +4,20 @@
  */
 import { NodePath, NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Context, Effect, Exit, Fiber, Layer, Logger, Option, Scheduler, String as Str } from "effect"
+import {
+  Array as Arr,
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  Ref,
+  Scheduler,
+  String as Str
+} from "effect"
 import * as Digest from "effect/crypto/Digest"
 import * as SecureRandom from "effect/crypto/SecureRandom"
 import { FetchHttpClient } from "effect/http"
@@ -31,7 +44,7 @@ interface Scopes {
   live: number
 }
 
-const setup = Effect.gen(function*() {
+const setupWithIdle = Effect.fnUntraced(function*(onIdle: Effect.Effect<void>) {
   const fake = yield* Fake.make
   const scopes: Scopes = { opened: 0, live: 0 }
   const interruptOnSessionInfo = { armed: false }
@@ -58,8 +71,10 @@ const setup = Effect.gen(function*() {
       select: () => Effect.void,
       release: () => Effect.void,
       profile: Effect.succeedNone,
-      emit: (_sessionId, event) =>
-        event._tag === "SessionInfo" && interruptOnSessionInfo.armed ? interruptSelf : Effect.void,
+      emit: (_sessionId, event) => {
+        if (event._tag === "State" && event.state === "idle") return onIdle
+        return event._tag === "SessionInfo" && interruptOnSessionInfo.armed ? interruptSelf : Effect.void
+      },
       requestPermission: () => Effect.die("no permission requests here"),
       askQuestions: () => Effect.die("no questions here")
     })
@@ -79,8 +94,10 @@ const setup = Effect.gen(function*() {
     Layer.provide(SecureRandom.layerWebCrypto),
     Layer.provide(Digest.layerWebCrypto)
   ))
-  return { agent: Context.get(context, Agent), scopes, interruptOnSessionInfo }
+  return { agent: Context.get(context, Agent), fake, scopes, interruptOnSessionInfo }
 })
+
+const setup = setupWithIdle(Effect.void)
 
 /** Interrupts the fiber that logs a message containing `text`, at its next step. */
 const interruptOnLog = (text: string) =>
@@ -95,6 +112,72 @@ const interruptOnLog = (text: string) =>
 
 const NEW = { cwd: "/work", roots: [], mcpServers: [] }
 const LOAD = { sessionId: "conv-old", cwd: "/work", roots: [], replay: false, mcpServers: [] }
+
+describe("waiting for autonomous cleanup", () => {
+  const heldPrompt = Effect.fnUntraced(function*(text: string) {
+    const entered = yield* Deferred.make<void>()
+    const resume = yield* Deferred.make<void>()
+    const { agent, fake } = yield* setupWithIdle(
+      Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+    )
+    const { sessionId } = yield* agent.loadSession(LOAD)
+    yield* fake.emit(Fake.delta(sessionId, {
+      message_type: "assistant_message",
+      id: "a1",
+      content: "Report",
+      run_id: "run-own"
+    }))
+    yield* fake.emit(Fake.turnFinished(sessionId, "end_turn", { run_id: "run-own" }))
+    yield* Deferred.await(entered)
+    // With the session attached and the turn lock free, run straight to the cleanup wait.
+    const submit = agent.prompt(sessionId, [{ type: "text", text }])
+    const pending = yield* submit.pipe(
+      Effect.provideService(Scheduler.PreventSchedulerYield, true),
+      Effect.forkChild({ startImmediately: true })
+    )
+    return { agent, fake, sessionId, pending, resume, submit }
+  })
+
+  for (const [text, type] of [["hello", "input"], ["/compact", "execute_command"]] as const) {
+    it.live(`rejects a held ${type} when the session is cancelled`, () =>
+      Effect.gen(function*() {
+        const { agent, fake, sessionId, pending, resume, submit } = yield* heldPrompt(text)
+        yield* agent.cancel(sessionId, "reject")
+        yield* Deferred.succeed(resume, undefined)
+        const failure = yield* Fiber.join(pending).pipe(Effect.flip)
+        assert.strictEqual(failure._tag, "PromptCancelled")
+        assert.deepStrictEqual(
+          Arr.filter(yield* Ref.get(fake.commands), (c) => c.type === "input" || c.type === "execute_command"),
+          []
+        )
+
+        // The lock is free and a prompt arriving after the cancel may run.
+        const next = yield* submit
+        yield* fake.waitFor((c) => c.type === type)
+        if (type === "input") yield* fake.emit(Fake.turnFinished(sessionId, "end_turn", { run_id: "run-next" }))
+        assert.strictEqual((yield* next.completion).stopReason, "end_turn")
+      }).pipe(Effect.scoped))
+  }
+
+  it.live("lets the caller withdraw its prompt before cleanup finishes", () =>
+    Effect.gen(function*() {
+      const { pending, resume, fake } = yield* heldPrompt("withdraw")
+      yield* Fiber.interrupt(pending)
+      assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(pending)))
+      yield* Deferred.succeed(resume, undefined)
+      assert.isFalse(Arr.some(yield* Ref.get(fake.commands), (c) => c.type === "input"))
+    }).pipe(Effect.scoped))
+
+  it.live("keeps a held prompt when cancellation only targets the current turn", () =>
+    Effect.gen(function*() {
+      const { agent, sessionId, pending, resume, fake } = yield* heldPrompt("keep")
+      yield* agent.cancel(sessionId, "keep")
+      yield* Deferred.succeed(resume, undefined)
+      const handle = yield* Fiber.join(pending)
+      yield* fake.emit(Fake.turnFinished(sessionId, "end_turn", { run_id: "run-next" }))
+      assert.strictEqual((yield* handle.completion).stopReason, "end_turn")
+    }).pipe(Effect.scoped))
+})
 
 describe("interrupting a new session", () => {
   it.live("closes it when interrupted before it was handed over", () =>

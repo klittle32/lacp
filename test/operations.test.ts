@@ -9,7 +9,7 @@
  */
 import { NodePath, NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Array as Arr, Deferred, Duration, Effect, Exit, Layer, Option, Path, Ref, Schema, Scope } from "effect"
+import { Array as Arr, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Path, Ref, Schema, Scope } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { AcpClient } from "../src/agent/Client.ts"
 import * as Frames from "../src/agent/Frames.ts"
@@ -340,6 +340,45 @@ describe("operations by request id", () => {
       assert.deepStrictEqual(Arr.map(yield* answers(fake, "perm-dup"), (c) => c.payload.decision), [{
         behavior: "allow"
       }])
+    }).pipe(Effect.scoped, Effect.provide(TestLayer)))
+
+  it.live("a cancellation racing idle behind replay cannot finish the same turn twice", () =>
+    Effect.gen(function*() {
+      const { session, deps, states, ask } = yield* setup
+      const approval = yield* ask("perm-1", "tool-1")
+      const turn = Option.getOrThrow(session.turn)
+      const entered = yield* Deferred.make<void>()
+      const resume = yield* Deferred.make<void>()
+      const gated = {
+        ...deps,
+        client: AcpClient.of({
+          ...deps.client,
+          emit: (id, event) =>
+            event._tag === "State" && event.state === "idle"
+              ? Deferred.succeed(entered, undefined).pipe(
+                Effect.andThen(Deferred.await(resume)),
+                Effect.andThen(deps.client.emit(id, event))
+              )
+              : deps.client.emit(id, event)
+        })
+      }
+      const ended = { stopReason: "end_turn", error: Option.none() } as const
+      const cancel = Frames.completeTurn(
+        deps,
+        session,
+        { stopReason: "cancelled", error: Option.none() },
+        "cancel_acknowledged"
+      )
+      const finish = yield* Frames.completeTurn(gated, session, ended, "letta").pipe(Effect.forkChild)
+      yield* Deferred.await(entered)
+      yield* cancel
+      assert.isFalse(yield* Deferred.isDone(turn.done))
+      yield* Deferred.succeed(resume, undefined)
+      assert.deepStrictEqual(yield* Deferred.await(turn.done), ended)
+      assert.isTrue(approval.cancelled)
+      yield* Fiber.join(finish)
+      yield* cancel
+      assert.deepStrictEqual(yield* states, ["requires_action", "idle"])
     }).pipe(Effect.scoped, Effect.provide(TestLayer)))
 
   it.live("the end of a turn clears its approvals and leaves its MCP calls running", () =>

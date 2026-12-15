@@ -5,7 +5,7 @@
  * (earlier background work), so where a turn is decides which of Letta's
  * reports are its own.
  */
-import { Data, type Deferred, type Option } from "effect"
+import { Data, type Deferred, Option } from "effect"
 import type { ErrorInfo, StopReason } from "../domain/Events.ts"
 import type { TurnFinished } from "../letta/Protocol.ts"
 import type { TurnTrace } from "./TurnTrace.ts"
@@ -17,11 +17,13 @@ export interface TurnResult {
 
 export type Phase = Data.TaggedEnum<{
   /**
-   * Letta has not acknowledged the input yet. It may already have started the
-   * turn, and a `turn_finished` that arrives meanwhile is kept (`early`):
-   * once the input is acknowledged, it is the turn's if the turn had started.
+   * Waiting for Letta's acknowledgement or for the client to be told the
+   * turn began. A finish records whether a matching start had already arrived.
    */
-  Submitted: { readonly started: boolean; readonly early: Option.Option<TurnFinished> }
+  Submitted: {
+    readonly started: boolean
+    readonly early: Option.Option<{ readonly frame: TurnFinished; readonly started: boolean }>
+  }
   /** Acknowledged, but Letta is still on earlier work, whose end is not the turn's. */
   Queued: {}
   Running: {}
@@ -44,8 +46,8 @@ export interface Turn {
   readonly preexisting: ReadonlySet<string>
   phase: Phase
   /**
-   * A cancel arrived while the turn was `Submitted`. It is applied once Letta
-   * has answered the `input`: only then is it known whether there is a turn.
+   * A cancel arrived while the turn was `Submitted`. Apply it once the client
+   * has been told the accepted turn began.
    */
   cancelRequested: boolean
   /** An error Letta reported in the turn's stream, for its end. */
@@ -67,16 +69,66 @@ export const started = (turn: Turn): boolean =>
     Held: () => true
   })
 
-/** Letta started the turn: it dequeued or echoed the input. */
-export const start = (turn: Turn): void => {
-  if (turn.phase._tag === "Submitted") turn.phase = Phase.Submitted({ ...turn.phase, started: true })
-  else if (turn.phase._tag === "Queued") turn.phase = Phase.Running()
+/** A start may arrive before publication or after queueing. */
+export const onStart = (phase: Phase): Phase =>
+  Phase.$match(phase, {
+    Submitted: (submitted) => Phase.Submitted({ ...submitted, started: true }),
+    Queued: () => Phase.Running(),
+    Running: (running) => running,
+    Held: (held) => held
+  })
+
+/**
+ * The client has been told the turn began. Only replay a finish this input owns.
+ * A queued prompt's later dequeue or echo cannot claim an earlier turn's end.
+ */
+export const onAcceptance = (
+  phase: Phase,
+  queued: boolean
+): { readonly next: Phase; readonly early: Option.Option<TurnFinished> } => {
+  if (phase._tag !== "Submitted") return { next: phase, early: Option.none() }
+  return {
+    next: phase.started || !queued ? Phase.Running() : Phase.Queued(),
+    early: Option.flatMap(phase.early, (end) => !queued || end.started ? Option.some(end.frame) : Option.none())
+  }
 }
 
-/** Letta acknowledged the input, queued behind earlier work or not. */
-export const accept = (turn: Turn, queued: boolean): void => {
-  if (turn.phase._tag !== "Submitted") return
-  turn.phase = turn.phase.started || !queued ? Phase.Running() : Phase.Queued()
+/** Before publication, remember the finish. While queued, it belongs to earlier work. */
+export const onFinish = (phase: Phase, frame: TurnFinished): { readonly next: Phase; readonly handle: boolean } =>
+  Phase.$match(phase, {
+    Submitted: ({ started }) => ({
+      next: Phase.Submitted({ started, early: Option.some({ frame, started }) }),
+      handle: false
+    }),
+    Queued: (next) => ({ next, handle: false }),
+    Running: (next) => ({ next, handle: true }),
+    Held: (next) => ({ next, handle: true })
+  })
+
+export const start = (turn: Turn): void => {
+  turn.phase = onStart(turn.phase)
+}
+
+export const accept = (turn: Turn, queued: boolean): Option.Option<TurnFinished> => {
+  const { early, next } = onAcceptance(turn.phase, queued)
+  turn.phase = next
+  return early
+}
+
+export const takeFinish = (turn: Turn, frame: TurnFinished): boolean => {
+  const { handle, next } = onFinish(turn.phase, frame)
+  turn.phase = next
+  return handle
+}
+
+export const hold = (turn: Turn, result: TurnResult): void => {
+  turn.phase = Phase.Held({ result, followUp: false })
+}
+
+export const beginFollowUp = (turn: Turn): boolean => {
+  if (!waitingForBackground(turn)) return false
+  turn.phase = Phase.Held({ ...turn.phase, followUp: true })
+  return true
 }
 
 /** Waiting for the turn's background work only: Letta ended it and no follow-up has started. */

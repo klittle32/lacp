@@ -72,6 +72,14 @@ export class AcpClient extends Context.Service<AcpClient, {
               }))
             }
           yield* Ref.set(selected, Option.some(projector))
+          if (projector.version === 2) {
+            yield* Effect.logDebug("ACP v2 prompt updates").pipe(
+              Effect.annotateLogs({
+                echoPrompts: config.echoPrompts,
+                requiresPromptUpdate: profile.quirks.requiresPromptUpdate
+              })
+            )
+          }
         }),
         profile: Effect.map(Ref.get(selected), Option.map((s) => s.profile)),
         release: Effect.fnUntraced(function*(sessionId) {

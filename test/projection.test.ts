@@ -91,7 +91,7 @@ describe("ACP v1 projection", () => {
 describe("ACP v2 projection", () => {
   it("empties a replayed message with its own update, also when prompts are not echoed", () => {
     const p = ProjectV2.makeProjector({
-      echoPrompts: false,
+      promptEcho: "none",
       notices: true,
       noticeIdPrefix: "notice-abc",
       everyModelOptions: false
@@ -113,7 +113,7 @@ describe("ACP v2 projection", () => {
       title: "Older messages are not shown",
       description: "Only the latest were sent."
     } as const
-    const features = { echoPrompts: true, noticeIdPrefix: "notice-abc", everyModelOptions: false }
+    const features = { promptEcho: "full" as const, noticeIdPrefix: "notice-abc", everyModelOptions: false }
     const presents = ProjectV2.makeProjector({ ...features, notices: true })
     expect(presents.project({ _tag: "ReplayComplete" })).toEqual([{ sessionUpdate: "replay_complete" }])
     expect(presents.project({ _tag: "ReplayComplete", gap })).toEqual([
@@ -148,7 +148,7 @@ describe("ACP v2 projection", () => {
       description: "Why."
     } as const
     // v2 has the replayed compaction and the gap after the marker for it.
-    const features = { echoPrompts: true, noticeIdPrefix: "notice-abc", everyModelOptions: false }
+    const features = { promptEcho: "full" as const, noticeIdPrefix: "notice-abc", everyModelOptions: false }
     for (const notices of [false, true]) {
       expect(ProjectV2.makeProjector({ ...features, notices }).project(begins)).toEqual([])
     }
@@ -162,7 +162,7 @@ describe("ACP v2 projection", () => {
     const retry = { _tag: "Notice", severity: "warning", title: "Retrying (attempt 1/3)", description: "503" } as const
     const failure = { _tag: "Notice", severity: "error", title: "Letta Code failed" } as const
     const t3 = ProjectV2.makeProjector({
-      echoPrompts: false,
+      promptEcho: "none",
       notices: false,
       noticeIdPrefix: "notice-abc",
       everyModelOptions: false
@@ -185,7 +185,7 @@ describe("ACP v2 projection", () => {
       }
     ])
     const other = ProjectV2.makeProjector({
-      echoPrompts: false,
+      promptEcho: "none",
       notices: true,
       noticeIdPrefix: "notice-abc",
       everyModelOptions: false

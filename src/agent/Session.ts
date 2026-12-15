@@ -166,6 +166,8 @@ export interface Session {
    * turn-ending fibers.
    */
   turn: Option.Option<Turn.Turn>
+  /** A terminal event is being delivered, possibly waiting behind replay. */
+  finishing: Option.Option<Deferred.Deferred<void>>
   /**
    * The state the client is shown: set by `Frames.setForeground` (frame,
    * request and permission fibers), reset to idle by the turn-ending fibers.
@@ -299,6 +301,7 @@ export const makeSession = Effect.fnUntraced(function*(input: SessionInput) {
     queuedNotifications: 0,
     mcpServers: input.mcpServers,
     turn: Option.none(),
+    finishing: Option.none(),
     foreground: "idle",
     deviceStatus: yield* Deferred.make<void>(),
     compaction: Option.none(),

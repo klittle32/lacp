@@ -61,8 +61,8 @@ export interface LacpConfigShape {
   /** How long a turn whose background work finished waits for the follow-up turn to start. */
   readonly backgroundGrace: Duration.Duration
   /**
-   * ACP v2 sends each prompt back to the client as a `user_message`. On by
-   * default. T3 Nightly finishes the turn from that update.
+   * Echo prompt content on ACP v2. T3 Code needs a `user_message` even when
+   * content is suppressed, so it still gets the message id.
    */
   readonly echoPrompts: boolean
   readonly startupTimeout: Duration.Duration

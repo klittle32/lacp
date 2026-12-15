@@ -69,10 +69,10 @@ Letta agent to talk to. Everything can be set through environment variables in y
 | Letta Code runtime    | `LACP_LETTA_RUNTIME`       | `--letta-runtime`          | `auto` (default), `node` or `bun`: what runs Letta Code. See [Node or Bun](#node-or-bun)                                                                                  |
 | Existing App Server   | `LACP_APP_SERVER_URL`      | `--app-server-url`         | Connect to a running `letta server --listen ws://…` instead of starting one                                                                                               |
 | ACP version           | `LACP_ACP_VERSION`         | `--acp-version`            | `2` (default: negotiate v1 or v2) or `1` (never negotiate the v2 draft)                                                                                                   |
-| Echo prompts          | `LACP_ECHO_PROMPTS`        | `--no-echo-prompts`        | `true` (default) or `false`. ACP v2: send each prompt back to the client as a `user_message`                                                                              |
+| Echo prompts          | `LACP_ECHO_PROMPTS`        | `--no-echo-prompts`        | `true` (default) or `false`. ACP v2: echo prompt content. T3 Code always gets the message ID                                                                              |
 | Wait for background   | `LACP_WAIT_FOR_BACKGROUND` | `--no-wait-for-background` | `true` (default) or `false`: keep a turn open until the background subagents it started report back. See below                                                            |
 | Startup timeout       | `LACP_STARTUP_TIMEOUT`     | `--startup-timeout`        | Seconds to wait for the App Server (default `60`)                                                                                                                         |
-| Log level             | `LACP_LOG_LEVEL`           | `--log-level`              | `debug`, `info` (default), `warn`, … (any case). `trace` also logs every App Server frame. Logs go to stderr                                                              |
+| Log level             | `LACP_LOG_LEVEL`           | `--log-level`              | `debug`, `info` (default), `warn`, … (any case). `trace` records wire directions and sizes. Logs go to stderr                                                             |
 | Log file              | `LACP_LOG_FILE`            | `--log-file`               | Also append the server's log to this file (`~/` is your home). Useful in T3 Code, which keeps none of an agent's stderr                                                   |
 
 Self-hosted Letta servers work through Letta Code's own `LETTA_BASE_URL` setting.
@@ -136,14 +136,16 @@ Open the Agent Panel, click **+**, and choose **Letta Code**. If Zed cannot find
 - Environment: `LACP_AUTH=cloud-oauth` and `LETTA_AGENT_ID=agent-…` (or `LACP_AUTH=api-key` with `LETTA_API_KEY`)
 - Letta's notices (a retried model request, an error, an MCP server that did not start) show as rows in the
   turn's work log: T3 Code's ACP version has no notices of its own.
-- To see what `lacp` logs, add `LACP_LOG_FILE=~/lacp.log` (and `LACP_LOG_LEVEL=debug`, or `trace` for every
-  App Server frame): T3 Code does not keep an agent's stderr. Each turn's end is logged with its stop reason and
+- To see what `lacp` logs, add `LACP_LOG_FILE=~/lacp.log` (and `LACP_LOG_LEVEL=debug`, or `trace` for wire
+  directions and sizes): T3 Code does not keep an agent's stderr. Each turn's end is logged with its stop reason and
   duration; at `debug`, so is every step in between (accepted, first output, approvals, background work,
   cancellation), which shows where a slow turn waited.
 
 T3 Code nightly speaks the ACP v2 draft, so `lacp` negotiates v2 with it: turns end with `state_update`, shell
 commands appear as terminals, and edits arrive as git patches. `lacp` sends each prompt back as a `user_message`.
-T3 Nightly finishes the turn from that update. Set `LACP_ECHO_PROMPTS=false` to suppress the echo.
+T3 Nightly needs that update before it will finish a turn on `idle`. With `LACP_ECHO_PROMPTS=false` or
+`--no-echo-prompts`, T3 still gets the message ID, with the prompt content omitted. Other v2 clients get
+no live prompt echo when this setting is off. History replay is unchanged.
 
 ### Other ACP clients
 
@@ -203,8 +205,10 @@ level=DEBUG message="The tool call Bash ended: failed after 59ms" … elapsed="1
 Letta Code queues every prompt and starts it a millisecond or two later, so the two queue lines are on every
 turn. `letta_queue` is in `waits` only when the prompt did wait there.
 
-Nothing is sent anywhere, and the log never holds a prompt, a tool's input or output, or a file's contents.
-Tool names, ids and times are all it has.
+Turn summaries use tool names, ids and timings. Logs can also contain paths, server diagnostics and errors.
+Treat them as private. Setting `LACP_CAPTURE_WIRE=true` together with trace logging records **raw ACP, MCP and
+Letta messages**, including prompts, files and potentially credentials, on stderr and in any configured log file.
+Only enable this for [isolated fixture capture](docs/development/capturing-frames.md) with synthetic data.
 
 ## How it works
 

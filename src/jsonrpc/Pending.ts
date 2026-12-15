@@ -8,7 +8,7 @@
  * (`Peer.ts`) and the Letta App Server connection (`letta/AppServer.ts`) share
  * this.
  */
-import { Deferred, Effect } from "effect"
+import { Deferred, Effect, Exit } from "effect"
 
 export interface RequestOptions {
   /** Runs when the request is interrupted while it still awaits its answer (to tell the other side). */
@@ -70,15 +70,17 @@ export const make = <E>(): Effect.Effect<Pending<E>> =>
             if (waiters.has(key)) return Effect.die(new Error(`A request with id ${key} is still outstanding`))
             const waiter = Deferred.makeUnsafe<unknown, E>()
             waiters.set(key, waiter)
-            /** Whether this request (not a later one with the same key) is still outstanding. */
-            const outstanding = () => waiters.get(key) === waiter
-            return restore(send.pipe(Effect.andThen(Deferred.await(waiter)))).pipe(
-              Effect.onInterrupt(() =>
-                outstanding() && options?.onInterrupt !== undefined ? options.onInterrupt : Effect.void
-              ),
-              Effect.ensuring(Effect.sync(() => {
-                if (outstanding()) waiters.delete(key)
-              }))
+            // An answer or close must also wake a request blocked in send.
+            // The same waiter preserves the first answer across a later close.
+            const answer = Deferred.await(waiter)
+            return restore(Effect.raceFirst(answer, send).pipe(Effect.andThen(answer))).pipe(
+              Effect.onExit((exit) => {
+                if (waiters.get(key) !== waiter) return Effect.void
+                waiters.delete(key)
+                return Exit.hasInterrupts(exit) && options?.onInterrupt !== undefined
+                  ? options.onInterrupt
+                  : Effect.void
+              })
             )
           })
         ),

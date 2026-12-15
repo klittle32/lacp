@@ -6,17 +6,19 @@ import {
   Array as Arr,
   type Duration,
   Effect,
+  Equal,
   Option,
   pipe,
   PubSub,
+  Queue,
   Ref,
+  Schedule,
   type Scope,
   Stream,
   String as Str
 } from "effect"
 import type { HttpClient } from "effect/http"
 import type { ChildProcessSpawner } from "effect/process"
-import type { RpcError } from "../jsonrpc/JsonRpc.ts"
 import * as Method from "../jsonrpc/Method.ts"
 import { makePeer, McpCancelled } from "../jsonrpc/Peer.ts"
 import { Transport } from "../jsonrpc/Transport.ts"
@@ -29,7 +31,7 @@ export interface McpConnection {
   readonly info: Mcp.InitializeResult
   /** The server's current tools. */
   readonly tools: Effect.Effect<ReadonlyArray<Mcp.Tool>>
-  /** Every refreshed tool list, after `notifications/tools/list_changed`. */
+  /** Each changed, complete tool list after `notifications/tools/list_changed`. */
   readonly changes: Effect.Effect<PubSub.Subscription<ReadonlyArray<Mcp.Tool>>, never, Scope.Scope>
   callTool(
     name: string,
@@ -62,39 +64,32 @@ export const connect = Effect.fnUntraced(function*(server: McpServerConfig, opti
   const peer = yield* makePeer({ cancelMethod: McpCancelled.name, label: `mcp:${server.name}` }).pipe(
     Effect.provideService(Transport, opened.transport)
   )
-  const scope = yield* Effect.scope
+  const invalidations = yield* Queue.sliding<void>(1)
   const tools = yield* Ref.make<ReadonlyArray<Mcp.Tool>>([])
   const changes = yield* PubSub.unbounded<ReadonlyArray<Mcp.Tool>>()
+  yield* Effect.addFinalizer(() => PubSub.shutdown(changes))
 
-  /** Every tool, from up to `MAX_PAGES` pages; each request's params carry the cursor of the page before. */
-  const listAll = Stream.paginate<typeof Mcp.ListToolsParams.Type, ReadonlyArray<Mcp.Tool>, RpcError>(
-    {},
-    (params) =>
-      peer.request(Mcp.ListTools, params, { timeout: "30 seconds" }).pipe(
-        Effect.map((result) =>
-          [
-            [result.tools],
-            Option.fromUndefinedOr(result.nextCursor).pipe(
-              Option.filter((cursor) => cursor !== ""),
-              Option.map((cursor) => ({ cursor }))
-            )
-          ] as const
-        )
+  // Start from the first page on every attempt. A partial catalog must never replace a complete one.
+  const listAll = Stream.paginate<{ params: typeof Mcp.ListToolsParams.Type; page: number }, Mcp.Tool, McpError>(
+    { params: {}, page: 1 },
+    Effect.fnUntraced(function*({ params, page }) {
+      const result = yield* peer.request(Mcp.ListTools, params, { timeout: "30 seconds" }).pipe(
+        Effect.mapError((error) => failure(`tools/list failed: ${error.message}`))
       )
-  ).pipe(
-    Stream.take(MAX_PAGES),
-    Stream.runCollect,
-    Effect.mapBoth({
-      onSuccess: (pages) => pages.flat(),
-      onFailure: (error) => failure(`tools/list failed: ${error.message}`)
+      const cursor = result.nextCursor
+      if (cursor === undefined || cursor === "") return [result.tools, Option.none()] as const
+      if (page === MAX_PAGES) return yield* failure(`tools/list exceeds ${MAX_PAGES} pages`)
+      return [result.tools, Option.some({ params: { cursor }, page: page + 1 })] as const
     })
-  )
+  ).pipe(Stream.runCollect)
 
-  const refresh = listAll.pipe(
-    Effect.tap((list) => Ref.set(tools, list)),
-    Effect.tap((list) => PubSub.publish(changes, list)),
-    Effect.tap((list) => Effect.logInfo(`MCP server ${server.name}: ${list.length} tool(s)`))
-  )
+  const refresh = Effect.gen(function*() {
+    const list = yield* listAll
+    if (Equal.equals(yield* Ref.get(tools), list)) return
+    yield* Ref.set(tools, list)
+    yield* PubSub.publish(changes, list)
+    yield* Effect.logInfo(`MCP server ${server.name}: ${list.length} tool(s)`)
+  })
 
   const dispatcher = Method.router([
     Method.handle(Mcp.Ping, () => Effect.succeed({})),
@@ -110,21 +105,11 @@ export const connect = Effect.fnUntraced(function*(server: McpServerConfig, opti
           )
         }))
       })),
-    // A notification handler runs inline in the read loop, so a refresh (itself a
-    // request awaiting a response from that loop) must be forked.
-    Method.handleNotification(Mcp.ToolsListChanged, () =>
-      refresh.pipe(
-        Effect.catch((error) => Effect.logWarning(error.message)),
-        Effect.forkIn(scope),
-        Effect.asVoid
-      )),
-    Method.handleNotification(
-      Mcp.LogMessage,
-      (message) =>
-        Effect.logDebug(
-          `[mcp:${server.name}] ${message.level}: ${typeof message.data === "string" ? message.data : ""}`
-        )
-    )
+    // Invalidate without blocking the peer that serves the replies. One
+    // pending signal covers any burst while the current list is in flight.
+    Method.handleNotification(Mcp.ToolsListChanged, () => Queue.offer(invalidations, undefined).pipe(Effect.asVoid)),
+    // The peer already records the complete notification when raw capture is enabled.
+    Method.handleNotification(Mcp.LogMessage, () => Effect.logDebug(`[mcp:${server.name}] notifications/message`))
   ])
   yield* Effect.forkScoped(peer.serve(dispatcher))
 
@@ -137,12 +122,23 @@ export const connect = Effect.fnUntraced(function*(server: McpServerConfig, opti
     },
     { timeout: options.timeout ?? "30 seconds" }
   ).pipe(Effect.mapError((error) => failure(`initialize failed: ${error.message}`)))
-  if (!Mcp.SUPPORTED_PROTOCOL_VERSIONS.includes(info.protocolVersion)) {
+  if (!Arr.contains(Mcp.SUPPORTED_PROTOCOL_VERSIONS, info.protocolVersion)) {
     return yield* failure(`unsupported MCP protocol version ${info.protocolVersion}`)
   }
   yield* opened.initialized(info.protocolVersion)
   yield* peer.notify(Mcp.Initialized, {})
   if (info.capabilities.tools !== undefined) yield* refresh
+  // Keep the consumed invalidation until a full listing succeeds. Changes
+  // arriving during a retry stay queued for one more serialized refresh.
+  const refreshUntilCurrent = refresh.pipe(
+    Effect.tapError((error) => Effect.logWarning(`MCP server ${server.name}: ${error.message}`)),
+    Effect.retry(Schedule.min([Schedule.exponential("1 second"), Schedule.spaced("30 seconds")]))
+  )
+  yield* Queue.take(invalidations).pipe(
+    Effect.andThen(refreshUntilCurrent),
+    Effect.forever,
+    Effect.forkScoped
+  )
 
   return {
     server,

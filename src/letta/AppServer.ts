@@ -32,6 +32,7 @@ import * as Socket from "effect/socket/Socket"
 import { type AuthMode, LacpConfig } from "../Config.ts"
 import { Host } from "../Host.ts"
 import * as Pending from "../jsonrpc/Pending.ts"
+import * as WireTrace from "../WireTrace.ts"
 import { LettaDisconnected, type LettaError, LettaRequestFailed, LettaStartFailed } from "./Errors.ts"
 import { LettaExecutable, type LettaInstall, spawnable } from "./Executable.ts"
 import * as Login from "./Login.ts"
@@ -315,12 +316,13 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
             })
           )
         )
+        const trace = yield* WireTrace.make
         const writer = yield* socket.writer
         const frames = yield* PubSub.unbounded<Frame>()
         let nextId = 0
 
         const route = (text: string) =>
-          Effect.logTrace("letta <-", text).pipe(
+          trace("letta <-", text).pipe(
             Effect.andThen(decodeFrame(text)),
             Effect.flatMap((raw) =>
               Option.match(decodeHeader(raw), {
@@ -343,7 +345,7 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
                 }
               })
             ),
-            Effect.catch((error) => Effect.logWarning("Ignoring a malformed Letta frame", error))
+            Effect.catch(() => Effect.logWarning("Ignoring a malformed Letta frame"))
           )
 
         yield* pull.pipe(
@@ -359,7 +361,7 @@ export class LettaAppServer extends Context.Service<LettaAppServer, {
 
         const send = (command: Command) =>
           encodeCommand(command).pipe(
-            Effect.tap((line) => Effect.logTrace("letta ->", line)),
+            Effect.tap((line) => trace("letta ->", line)),
             Effect.flatMap((line) => writer.write(line)),
             Effect.mapError((error) => new LettaDisconnected({ message: `Failed to send to Letta: ${error.message}` }))
           )

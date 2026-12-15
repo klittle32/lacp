@@ -8,7 +8,7 @@
  * The message id is derived from the session and the key (a UUIDv5), so the id
  * is all lacp has to remember: Letta stores it with the user message (as its
  * `otid`), and the session's record lists the ids of the keyed prompts Letta
- * accepted. The key itself is never stored, logged or sent anywhere.
+ * accepted. The session record and Letta receive only the derived id. Opt-in raw ACP traces include the original request.
  */
 import { Array as Arr, Effect, pipe, String as Str } from "effect"
 import * as Digest from "effect/crypto/Digest"
