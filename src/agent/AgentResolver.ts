@@ -9,7 +9,7 @@ import { Array as Arr, Context, Effect, FileSystem, Layer, Option, Path, pipe, R
 import { LacpConfig } from "../Config.ts"
 import { Host } from "../Host.ts"
 import type { LettaConnection } from "../letta/AppServer.ts"
-import { isAuthMessage } from "../letta/Errors.ts"
+import { isAuthMessage, namesMissingAgent } from "../letta/Errors.ts"
 import { AgentRetrieveResponse, type AgentState } from "../letta/Protocol.ts"
 import { agentFailure, AgentNotFound, AgentUnavailable } from "./Errors.ts"
 
@@ -85,8 +85,11 @@ export class AgentResolver extends Context.Service<AgentResolver, {
         const hint = Option.contains(config.agentId, agentId) ? " (set by --agent-id or LETTA_AGENT_ID)" : ""
         const response = yield* retrieved(conn, agentId).pipe(Effect.mapError(agentFailure(agentId, hint)))
         if (response.agent === null) {
-          // success is optional. An error alongside a null agent is not confirmation of absence.
-          if (response.error !== undefined && response.error !== null && response.error !== "") {
+          // success is optional. Classify a named absence just like a rejected call.
+          if (
+            response.error !== undefined && response.error !== null && response.error !== "" &&
+            !namesMissingAgent(response.error, agentId)
+          ) {
             return yield* new AgentUnavailable({ message: response.error, auth: isAuthMessage(response.error) })
           }
           return yield* new AgentNotFound({ message: `Letta has no agent ${agentId}${hint}` })

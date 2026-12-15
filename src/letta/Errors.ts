@@ -47,6 +47,10 @@ export const isAuthMessage = (message: string) => authPattern.test(message)
 
 const agentNotFoundPattern = /^agent (?:with ID )?(\S+) not found[.!]?$/i
 
+/** A missing-agent response must name the agent we actually asked for. */
+export const namesMissingAgent = (message: string, agentId: string) =>
+  agentNotFoundPattern.exec(message)?.[1] === agentId
+
 /**
  * Does this failure mean Letta does not have the agent? Letta Code reports only
  * a message (`Agent <id> not found`, on Letta Cloud `Agent with ID <id> not
