@@ -59,6 +59,12 @@ export interface StartedRequest {
   readonly response: Effect.Effect<Message>
 }
 
+/** One JSON-RPC message on the connection: `agent` is what lacp wrote, `client` what this client wrote. */
+export interface WireMessage {
+  readonly from: "agent" | "client"
+  readonly message: Message
+}
+
 export type PermissionPolicy = (params: any) => unknown
 
 export interface TestClient {
@@ -87,6 +93,8 @@ export interface TestClient {
   readonly agentRequests: Effect.Effect<ReadonlyArray<Message>>
   /** Agent-to-client notifications other than `session/update` received so far (`$/cancel_request`). */
   readonly agentNotifications: Effect.Effect<ReadonlyArray<Message>>
+  /** Every message either side wrote, in the order the client saw or sent it. */
+  readonly wire: Effect.Effect<ReadonlyArray<WireMessage>>
   setPermissionPolicy(policy: PermissionPolicy): Effect.Effect<void>
   /** The client profile the server resolved at `initialize` (none before it). */
   readonly profile: Effect.Effect<Option.Option<ClientProfile>>
@@ -122,6 +130,7 @@ export const startWith = <E>(
     const updates = yield* Ref.make(Chunk.empty<any>())
     const agentRequests = yield* Ref.make(Chunk.empty<Message>())
     const agentNotifications = yield* Ref.make(Chunk.empty<Message>())
+    const wire = yield* Ref.make(Chunk.empty<WireMessage>())
     const policy = yield* Ref.make<PermissionPolicy>(allowOnce)
     const pending = new Map<number, Deferred.Deferred<Message>>()
     let nextId = 1000
@@ -150,9 +159,10 @@ export const startWith = <E>(
     const server = Context.get(context, AcpServer)
     yield* Effect.forkScoped(server.serve)
 
-    const write = (message: unknown) =>
+    const write = (message: Message) =>
       Schema.encodeEffect(Json)(message).pipe(
         Effect.orDie,
+        Effect.tap(() => Ref.update(wire, Chunk.append<WireMessage>({ from: "client", message }))),
         Effect.flatMap((encoded) => Queue.offer(input, encoded)),
         Effect.asVoid
       )
@@ -164,6 +174,7 @@ export const startWith = <E>(
           const message = (yield* Schema.decodeEffect(Json)(line).pipe(Effect.orDie)) as Message
           // Subscribers can inspect history immediately after waking. Never
           // publish a request before it is recorded or after answering it.
+          yield* Ref.update(wire, Chunk.append<WireMessage>({ from: "agent", message }))
           if (message.method === "session/update") {
             yield* Ref.update(updates, Chunk.append(message.params))
           } else if (message.method !== undefined && message.id !== undefined) {
@@ -203,7 +214,7 @@ export const startWith = <E>(
         Effect.asVoid
       ),
       notify: (method, params) => write({ jsonrpc: "2.0", method, ...(params === undefined ? {} : { params }) }),
-      respond: (id, result) => write({ jsonrpc: "2.0", id, result }),
+      respond: (id, result) => write({ jsonrpc: "2.0", ...(id === undefined ? {} : { id }), result }),
       raw: (line) => Queue.offer(input, line).pipe(Effect.asVoid),
       next: (predicate) =>
         Effect.gen(function*() {
@@ -230,6 +241,7 @@ export const startWith = <E>(
         }).pipe(Effect.scoped),
       agentRequests: Ref.get(agentRequests).pipe(Effect.map(Chunk.toReadonlyArray)),
       agentNotifications: Ref.get(agentNotifications).pipe(Effect.map(Chunk.toReadonlyArray)),
+      wire: Ref.get(wire).pipe(Effect.map(Chunk.toReadonlyArray)),
       setPermissionPolicy: (p) => Ref.set(policy, p),
       profile: Context.get(context, AcpClient).profile
     }

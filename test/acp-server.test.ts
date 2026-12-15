@@ -1,5 +1,6 @@
+import { NodePath } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Array as Arr, Effect, Fiber, Option, pipe, Ref } from "effect"
+import { Array as Arr, Effect, Fiber, Option, Path, pipe, Ref } from "effect"
 import { AGENT_NAME, AGENT_TITLE, VERSION } from "../src/Version.ts"
 import {
   idle,
@@ -10,9 +11,13 @@ import {
   setupV1,
   setupV2,
   start,
-  text
+  type TestClient,
+  text,
+  unanswered,
+  type WireMessage
 } from "./helpers/AcpClient.ts"
 import * as Fake from "./helpers/FakeLetta.ts"
+import * as T3 from "./helpers/T3Settle.ts"
 
 const agentInfo = { name: AGENT_NAME, title: AGENT_TITLE, version: VERSION }
 
@@ -760,6 +765,277 @@ describe("ACP v2 sessions", () => {
         (yield* client.request("session/prompt", { sessionId, prompt: text("x") })).error?.code,
         -32002
       )
+    }))
+})
+
+// T3 Code offers its own MCP server over stdio as `t3-code` (fixtures/t3-mcp-negotiation.json). stdio servers
+// start in the session's cwd, so it has to exist.
+const t3Mcp = Effect.runSync(
+  Effect.gen(function*() {
+    const path = yield* Path.Path
+    const server = yield* path.fromFileUrl(new URL("./fixtures/mcp-server.mjs", import.meta.url))
+    return {
+      cwd: path.dirname(server),
+      server: { type: "stdio", name: "t3-code", command: process.execPath, args: [server], env: [] }
+    }
+  }).pipe(Effect.provide(NodePath.layer))
+)
+
+/** Letta Code 0.34.9x reports its queue with nothing in `removed`, so only the prompt's echo says it started. */
+const queueFrame = (conversation: string, queue: ReadonlyArray<unknown>) => ({
+  type: "update_queue",
+  runtime: Fake.runtime(conversation),
+  event_seq: 10,
+  emitted_at: "2026-12-15T17:31:17.020Z",
+  idempotency_key: "queue",
+  queue,
+  removed: []
+})
+
+const startQueued = (fake: Fake.FakeLetta, conversation: string, clientMessageId: string, run: string) =>
+  Effect.gen(function*() {
+    yield* fake.emit(queueFrame(conversation, [{ id: "q-1", client_message_id: clientMessageId, kind: "message" }]))
+    yield* fake.emit(
+      Fake.delta(conversation, { message_type: "user_message", id: `u-${run}`, otid: clientMessageId, content: "x" })
+    )
+    yield* fake.emit(queueFrame(conversation, []))
+  })
+
+const endRun = (fake: Fake.FakeLetta, conversation: string, run: string) =>
+  Effect.gen(function*() {
+    yield* fake.emit(
+      Fake.delta(conversation, { message_type: "assistant_message", id: `a-${run}`, run_id: run, content: "Done." })
+    )
+    yield* fake.emit(Fake.delta(conversation, { message_type: "usage_statistics", context_tokens: 200, run_id: run }))
+    yield* fake.emit(Fake.delta(conversation, { message_type: "stop_reason", stop_reason: "end_turn", run_id: run }))
+    yield* fake.emit({ ...Fake.turnFinished(conversation, "end_turn", { run_id: run }), event_seq: 99 })
+    yield* fake.emit(queueFrame(conversation, []))
+  })
+
+/** A tool call Letta asks approval for, approved through `can_use_tool`. */
+const approvedTool = (
+  fake: Fake.FakeLetta,
+  conversation: string,
+  run: string,
+  tool: {
+    readonly id: string
+    readonly name: string
+    readonly input: Record<string, unknown>
+    readonly arguments: string
+  }
+) =>
+  Effect.gen(function*() {
+    yield* fake.emit(Fake.delta(conversation, {
+      message_type: "approval_request_message",
+      id: `ar-${tool.id}`,
+      run_id: run,
+      tool_call: { tool_call_id: tool.id, name: tool.name, arguments: tool.arguments }
+    }))
+    yield* fake.emit(Fake.delta(conversation, { message_type: "stop_reason", stop_reason: "requires_approval" }))
+    yield* fake.emit({
+      type: "control_request",
+      request_id: `perm-${tool.id}`,
+      runtime: Fake.runtime(conversation),
+      request: {
+        subtype: "can_use_tool",
+        tool_name: tool.name,
+        input: tool.input,
+        tool_call_id: tool.id,
+        permission_suggestions: [],
+        blocked_path: null
+      }
+    })
+    yield* fake.waitFor((c: any) =>
+      c.type === "input" && c.payload.kind === "approval_response" && c.payload.request_id === `perm-${tool.id}`
+    )
+    yield* fake.emit(Fake.delta(conversation, { message_type: "approval_classification_end", run_id: run }))
+  })
+
+/** A PowerShell command and a `t3-code` MCP tool call in one queued run, each approved first, then its reply. */
+const toolRun = (fake: Fake.FakeLetta, conversation: string, run: string) =>
+  Effect.gen(function*() {
+    const shell = `sh-${run}`
+    yield* approvedTool(fake, conversation, run, {
+      id: shell,
+      name: "Bash",
+      input: { command: "Get-Date" },
+      arguments: "{\"command\":\"Get-Date\"}"
+    })
+    yield* fake.emit(Fake.delta(conversation, { message_type: "client_tool_start", tool_call_id: shell, run_id: run }))
+    yield* fake.emit(Fake.delta(conversation, {
+      message_type: "client_tool_end",
+      tool_call_id: shell,
+      status: "success",
+      run_id: run
+    }))
+    yield* fake.emit(Fake.delta(conversation, {
+      message_type: "tool_return_message",
+      id: `tr-${shell}`,
+      run_id: run,
+      tool_call_id: shell,
+      status: "success",
+      tool_return: "Tuesday\n"
+    }))
+    const mcp = `mcp-${run}`
+    yield* approvedTool(fake, conversation, run, {
+      id: mcp,
+      name: "mcp__t3-code__echo",
+      input: { text: "hi" },
+      arguments: "{\"text\":\"hi\"}"
+    })
+    yield* fake.emit({
+      type: "external_tool_call_request",
+      request_id: `ext-${run}`,
+      runtime: Fake.runtime(conversation),
+      tool_call_id: mcp,
+      tool_name: "mcp__t3-code__echo",
+      input: { text: "hi" }
+    })
+    yield* fake.waitFor((c: any) => c.type === "external_tool_call_response" && c.request_id === `ext-${run}`)
+    yield* fake.emit(Fake.delta(conversation, {
+      message_type: "tool_return_message",
+      id: `tr-${mcp}`,
+      run_id: run,
+      tool_call_id: mcp,
+      status: "success",
+      tool_return: "hi"
+    }))
+    yield* endRun(fake, conversation, run)
+  })
+
+/** T3 Code's session: its initialize, its MCP server, and Letta queueing every prompt, as in #75's log. */
+const setupT3 = (fake: Fake.FakeLetta) =>
+  Effect.gen(function*() {
+    yield* fake.on("input", (c: any) => ({
+      success: true,
+      accepted: true,
+      disposition: c.payload.kind === "create_message" ? "queued" : "started"
+    }))
+    const client = yield* start(fake, { echoPrompts: false })
+    yield* client.request("initialize", initializeHybrid)
+    const created = yield* client.request("session/new", { cwd: t3Mcp.cwd, mcpServers: [t3Mcp.server] })
+    return { client, sessionId: created.result.sessionId as string }
+  })
+
+/** Sends a prompt as T3 Code does, plays Letta's run for it, and returns once lacp reports idle. */
+const t3Turn = (
+  client: TestClient,
+  fake: Fake.FakeLetta,
+  sessionId: string,
+  words: string,
+  run: (conversation: string) => Effect.Effect<void>
+) =>
+  Effect.gen(function*() {
+    const from = (yield* client.updates).length
+    const prompt = yield* client.start("session/prompt", { sessionId, prompt: text(words) })
+    const input = (yield* fake.waitFor((c: any) => isInput(c) && c.payload.messages[0].content === words)) as any
+    yield* prompt.response
+    const conversation = yield* fake.conversation
+    yield* startQueued(fake, conversation, input.payload.messages[0].client_message_id, words)
+    yield* run(conversation)
+    yield* client.update(idle, from)
+    yield* client.dispatched
+    return prompt.id
+  })
+
+/** Waits until `check` holds. */
+const until = (check: Effect.Effect<boolean>): Effect.Effect<void> =>
+  Effect.flatMap(check, (ok) => ok ? Effect.void : Effect.sleep("5 millis").pipe(Effect.andThen(until(check))))
+
+const isIdleOnWire = ({ from, message }: WireMessage) =>
+  from === "agent" && message.method === "session/update" && idle(message.params.update)
+
+const lastIdleAt = (wire: ReadonlyArray<WireMessage>) => Option.getOrThrow(Arr.findLastIndex(wire, isIdleOnWire))
+
+describe("T3 Code settles each turn from lacp's ACP v2 wire (#75)", () => {
+  it.live("queued text turns on a session with the t3-code MCP server, as in the Windows log", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const { client, sessionId } = yield* setupT3(fake)
+      const settled: Array<T3.Settled> = []
+      for (const words of ["first", "second"]) {
+        const prompt = yield* t3Turn(client, fake, sessionId, words, (c) => endRun(fake, c, words))
+        const wire = yield* client.wire
+        settled.push({ prompt, status: "completed", at: lastIdleAt(wire) })
+        assert.deepStrictEqual(T3.replay(wire), { settled, reopened: [] })
+      }
+    }))
+
+  it.live("queued PowerShell and t3-code MCP tool turns, each approved", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const { client, sessionId } = yield* setupT3(fake)
+      const settled: Array<T3.Settled> = []
+      for (const words of ["run one", "run two"]) {
+        const prompt = yield* t3Turn(client, fake, sessionId, words, (c) => toolRun(fake, c, words))
+        const wire = yield* client.wire
+        settled.push({ prompt, status: "completed", at: lastIdleAt(wire) })
+        assert.deepStrictEqual(T3.replay(wire), { settled, reopened: [] })
+      }
+      assert.deepStrictEqual(
+        Arr.map(yield* sent(fake, "external_tool_call_response"), (c) => c.result),
+        [{ content: [{ type: "text", text: "hi" }] }, { content: [{ type: "text", text: "hi" }] }]
+      )
+    }))
+
+  // What lacp up to 0.6.1 sent T3 with prompt echoes off (the default): everything but `user_message`.
+  it.live("the same turn without its user_message never settles", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const { client, sessionId } = yield* setupT3(fake)
+      const prompt = yield* t3Turn(client, fake, sessionId, "run", (c) => toolRun(fake, c, "run"))
+      const withoutEcho = Arr.filter(
+        yield* client.wire,
+        ({ message }) => message.method !== "session/update" || message.params.update.sessionUpdate !== "user_message"
+      )
+      assert.deepStrictEqual(T3.replay(withoutEcho), {
+        settled: [],
+        reopened: [],
+        open: { prompt, workAccepted: false, agentWork: "idle", openRequests: 0 }
+      })
+    }))
+
+  it.live("a permission still open when Letta ends the turn holds it until T3 answers", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const { client, sessionId } = yield* setupT3(fake)
+      yield* client.setPermissionPolicy(unanswered)
+      const prompt = yield* t3Turn(client, fake, sessionId, "ask", (c) =>
+        Effect.gen(function*() {
+          yield* fake.emit({
+            type: "control_request",
+            request_id: "perm-open",
+            runtime: Fake.runtime(c),
+            request: {
+              subtype: "can_use_tool",
+              tool_name: "Bash",
+              input: { command: "Get-Date" },
+              tool_call_id: "open",
+              permission_suggestions: [],
+              blocked_path: null
+            }
+          })
+          yield* client.update((u) => u.sessionUpdate === "state_update" && u.state === "requires_action")
+          yield* endRun(fake, c, "ask")
+        }))
+      yield* until(Effect.map(client.agentNotifications, Arr.some((m) => m.method === "$/cancel_request")))
+      const [asked] = yield* client.agentRequests
+      assert.deepStrictEqual(T3.replay(yield* client.wire), {
+        settled: [],
+        reopened: [],
+        open: { prompt, workAccepted: true, agentWork: "idle", openRequests: 1 }
+      })
+      // T3 Code ignores `$/cancel_request`: only the user's answer to the stale card closes it.
+      yield* client.respond(asked?.id, { outcome: { outcome: "cancelled" } })
+      const wire = yield* client.wire
+      const answeredAt = Arr.findLastIndex(
+        wire,
+        ({ from, message }) => from === "client" && message.method === undefined && message.id === asked?.id
+      )
+      assert.deepStrictEqual(T3.replay(wire), {
+        settled: [{ prompt, status: "completed", at: Option.getOrThrow(answeredAt) }],
+        reopened: []
+      })
     }))
 })
 
