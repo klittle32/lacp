@@ -16,7 +16,7 @@
  * a backend that keeps it) cannot be read past such a row, and the read ends
  * there and says so.
  */
-import { Array as Arr, type Duration, Effect, Option, Predicate, Schema, String as Str } from "effect"
+import { Array as Arr, type Duration, Effect, Equal, Option, Predicate, Schema, String as Str } from "effect"
 import type { LettaConnection } from "./AppServer.ts"
 import * as Dropped from "./Dropped.ts"
 import type { LettaDisconnected, LettaRequestFailed } from "./Errors.ts"
@@ -93,7 +93,9 @@ export const read = Effect.fnUntraced(function*(
   options: ReadOptions
 ): Effect.fn.Return<Read, LettaRequestFailed | LettaDisconnected> {
   const entries: Array<Entry> = []
-  const seen = new Set<string>()
+  // A single message id can span several rows. Only compare with earlier pages,
+  // preserving distinct chunks and repeated text within the same page.
+  const seen = new Map<string, Array<unknown>>()
   let count = 0
 
   /** One page, or none when Letta dropped its answer. */
@@ -170,15 +172,12 @@ export const read = Effect.fnUntraced(function*(
   let before = Option.none<string>()
   while (true) {
     const read = entries.length
-    if (count >= options.rows) {
-      // One row past what was asked for tells a history that ends here from one that goes on.
-      const older = yield* page(1, before)
-      const more = Option.match(older, { onNone: () => true, onSome: (answer) => answer.messages.length > 0 })
-      return { entries, more, blocked: false }
-    }
-    const limit = LIMITS[step] ?? 1
+    // The one-row lookahead must follow empty pages and validate cursors too.
+    const probing = count >= options.rows
+    const limit = probing ? 1 : LIMITS[step] ?? 1
     let answer = yield* page(limit, before)
     if (Option.isNone(answer)) {
+      if (probing) return { entries, more: true, blocked: false }
       if (step < LIMITS.length - 1) {
         step += 1
         owed[step] = limit
@@ -203,14 +202,23 @@ export const read = Effect.fnUntraced(function*(
       ? Option.fromNullishOr(answer.value.next_before).pipe(Option.filter(Str.isNonEmpty))
       : Option.none<string>()
     const repeated = Option.exists(next, (cursor) => cursors.has(cursor))
-    emptyPages = answer.value.messages.length === 0 ? emptyPages + 1 : 0
+    const start = entries.length
     for (const row of answer.value.messages) {
-      // Some backends return the newest page again for a stale cursor.
-      if (repeated && Option.exists(idOf(row), (id) => seen.has(id))) continue
+      const id = idOf(row)
+      const prior = Option.isSome(id) ? seen.get(id.value) : undefined
+      if (prior !== undefined && Arr.some(prior, (previous) => Equal.equals(previous, row))) continue
       entries.push({ _tag: "Row", row })
       count++
-      const id = idOf(row)
-      if (Option.isSome(id)) seen.add(id.value)
+    }
+    emptyPages = entries.length === start ? emptyPages + 1 : 0
+    for (let i = start; i < entries.length; i++) {
+      const entry = entries[i]
+      if (entry?._tag !== "Row") continue
+      const id = idOf(entry.row)
+      if (Option.isNone(id)) continue
+      const prior = seen.get(id.value)
+      if (prior === undefined) seen.set(id.value, [entry.row])
+      else prior.push(entry.row)
     }
     if (count > options.rows) return { entries: upTo(entries, options.rows), more: true, blocked: false }
     for (const index of owed.keys()) owed[index] = (owed[index] ?? 0) - (entries.length - read)
