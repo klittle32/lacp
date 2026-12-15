@@ -195,7 +195,10 @@ const setup = Effect.gen(function*() {
   const states = Ref.get(events).pipe(
     Effect.map((all) => Arr.flatMap(all, (event) => event._tag === "State" ? [event.state] : []))
   )
-  return { fake, scope, session, deps, hold, release, cancelled, ask, states }
+  const usage = Ref.get(events).pipe(
+    Effect.map((all) => Arr.flatMap(all, (event) => event._tag === "Usage" ? [event.used] : []))
+  )
+  return { fake, scope, session, deps, hold, release, cancelled, ask, states, usage }
 })
 
 const allowOnce: PermissionDecision = { _tag: "Selected", optionId: "allow" }
@@ -403,6 +406,39 @@ describe("operations by request id", () => {
       yield* Deferred.succeed(resume, undefined)
       yield* Fiber.joinAll([finish, next])
       assert.deepStrictEqual([...session.ownMessages], ["next-prompt"])
+    }).pipe(Effect.scoped, Effect.provide(TestLayer)))
+
+  it.live("Letta's end of a turn that lacp is already ending reports nothing more", () =>
+    Effect.gen(function*() {
+      const { session, deps, fake, cancelled, states, usage } = yield* setup
+      session.settings.contextWindow = Option.some(200_000)
+      const started = yield* Deferred.make<void>()
+      const cleaning = yield* Deferred.make<void>()
+      const resume = yield* Deferred.make<void>()
+      yield* Operations.run(
+        session.questions,
+        "form",
+        Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+        {
+          onDone: () => Effect.void,
+          onStopped: () => Deferred.succeed(cleaning, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+        }
+      )
+      yield* Deferred.await(started)
+      const finish = yield* Frames.completeTurn(
+        deps,
+        session,
+        { stopReason: "cancelled", error: Option.none() },
+        "cancel_acknowledged"
+      ).pipe(Effect.forkChild)
+      yield* Deferred.await(cleaning)
+      yield* fake.emit(Fake.turnFinished(CONVERSATION, "cancelled", { usage: { context_tokens: 1234 } }))
+      // Letta's frames are handled in order: a later call's answer means the end was handled.
+      yield* cancelled("after-end")
+      yield* Deferred.succeed(resume, undefined)
+      yield* Fiber.join(finish)
+      assert.deepStrictEqual(yield* usage, [])
+      assert.deepStrictEqual(yield* states, ["idle"])
     }).pipe(Effect.scoped, Effect.provide(TestLayer)))
 
   it.live("a cancellation racing idle behind replay cannot finish the same turn twice", () =>
