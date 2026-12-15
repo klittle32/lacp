@@ -397,11 +397,10 @@ export const make = Effect.gen(function*() {
       }),
     send: (command) => record(command),
     subscribe: frames.subscribe,
-    watchRuntime: (target) =>
-      Effect.acquireRelease(
-        Ref.update(runtimes, Number.increment),
-        () => Ref.update(runtimes, Number.decrement)
-      ).pipe(Effect.andThen(frames.watch(target))),
+    watchRuntime: Effect.acquireRelease(
+      Ref.update(runtimes, Number.increment),
+      () => Ref.update(runtimes, Number.decrement)
+    ).pipe(Effect.andThen(frames.watch)),
     isAlive: Effect.succeed(true),
     closed: Effect.never
   }

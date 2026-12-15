@@ -1,15 +1,14 @@
 /** Scope-owned subscriptions for unsolicited App Server frames. */
-import { Effect, Option, PubSub } from "effect"
+import { Effect, PubSub } from "effect"
 import type { Frame } from "./AppServer.ts"
 
 export const make = Effect.sync(() => {
   type Channel = PubSub.PubSub<Frame>
-  // New conversations have no id until runtime_start answers. During
-  // startup they still need to see early replay and device status.
+  // The authoritative conversation id arrives after early replay and device status.
   const pending = new Set<Channel>()
   const conversations = new Map<string, Set<Channel>>()
 
-  const watch = Effect.fnUntraced(function*(target: Option.Option<string>) {
+  const watch = Effect.gen(function*() {
     const channel = yield* PubSub.unbounded<Frame>()
     const subscription = yield* PubSub.subscribe(channel)
     let current: string | undefined
@@ -33,12 +32,8 @@ export const make = Effect.sync(() => {
       conversations.set(id, group)
     })
     yield* Effect.acquireRelease(
-      Option.match(target, {
-        onNone: () =>
-          Effect.sync(() => {
-            pending.add(channel)
-          }),
-        onSome: bind
+      Effect.sync(() => {
+        pending.add(channel)
       }),
       () => Effect.sync(() => {
         closed = true
@@ -48,18 +43,20 @@ export const make = Effect.sync(() => {
     return { subscription, bind }
   })
 
-  const publish = (frame: Frame) => Effect.suspend(() => {
+  const publish = (frame: Frame) => Effect.sync(() => {
     const id = frame.header.runtime?.conversation_id ?? frame.header.conversation_id
     const targets = id === undefined ? undefined : conversations.get(id)
-    // Snapshot both sets before yielding so a concurrent bind cannot
-    // duplicate delivery or leave a gap between startup and normal routing.
-    const channels = [...pending, ...targets ?? []]
-    return Effect.forEach(channels, (channel) => PubSub.publish(channel, frame), { discard: true })
+    // All channels are unbounded. Deliver to both disjoint sets in one step so a
+    // concurrent bind, scope closure or interruption cannot split a broadcast.
+    for (const channel of pending) PubSub.publishUnsafe(channel, frame)
+    if (targets !== undefined) {
+      for (const channel of targets) PubSub.publishUnsafe(channel, frame)
+    }
   })
   return {
     publish,
     watch,
-    subscribe: watch(Option.none()).pipe(Effect.map((listener) => listener.subscription))
+    subscribe: watch.pipe(Effect.map((listener) => listener.subscription))
   }
 })
 export type FrameRouter = Effect.Success<typeof make>

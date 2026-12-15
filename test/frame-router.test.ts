@@ -1,15 +1,37 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Option, PubSub } from "effect"
+import { Effect, Option, PubSub, Scope } from "effect"
+import { startRuntime } from "../src/agent/Runtime.ts"
 import * as FrameRouter from "../src/letta/FrameRouter.ts"
+import * as Fake from "./helpers/FakeLetta.ts"
 
 describe("routing unsolicited frames", () => {
+  it.effect("keeps early status when Letta resolves a different conversation", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      yield* fake.on("runtime_start", () => ({
+        success: true,
+        runtime: { agent_id: "agent", conversation_id: "resolved" }
+      }))
+      const started = yield* startRuntime(fake.connection, yield* Scope.Scope, {
+        agentId: "agent",
+        conversationId: Option.some("requested"),
+        cwd: "/work",
+        tools: [],
+        mode: Option.none()
+      })
+      assert.strictEqual(yield* PubSub.remaining(started.subscription), 1)
+      assert.strictEqual((yield* PubSub.take(started.subscription)).header.type, "device_status")
+    }).pipe(Effect.scoped))
+
   it.effect("hands off early frames, isolates other sessions and supports multiple subscribers", () =>
     Effect.gen(function*() {
       const router = yield* FrameRouter.make
       const observer = yield* router.subscribe
-      const starting = yield* router.watch(Option.none())
-      const existing = yield* router.watch(Option.some("a"))
-      const other = yield* router.watch(Option.some("b"))
+      const starting = yield* router.watch
+      const existing = yield* router.watch
+      yield* existing.bind("a")
+      const other = yield* router.watch
+      yield* other.bind("b")
       const send = (conversation_id: string, raw: number) =>
         router.publish({ header: { type: "device_status", conversation_id }, raw })
       yield* send("a", 1)

@@ -73,8 +73,9 @@ export interface LettaConnection {
   ): Effect.Effect<A, LettaRequestFailed | LettaDisconnected>
   /** Sends a command without awaiting a response. */
   send(command: Command): Effect.Effect<void, LettaDisconnected>
-  /** Subscribes to all frames that are not responses to `call`s. */
+  /** Receives early replay, then only frames for the runtime's resolved conversation. */
   readonly watchRuntime: FrameRouter.FrameRouter["watch"]
+  /** Subscribes to all frames that are not responses to `call`s. */
   readonly subscribe: Effect.Effect<PubSub.Subscription<Frame>, never, Scope.Scope>
   readonly isAlive: Effect.Effect<boolean>
   /** Fails once the connection is lost. */
