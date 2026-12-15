@@ -149,16 +149,18 @@ export const makePeer = Effect.fnUntraced(function*(
       Effect.ensuring(Queue.shutdown(jobs)),
       Effect.forkScoped({ startImmediately: true })
     )
-    const offer = (job: Effect.Effect<void>, bestEffort = false) =>
+    /** `advisory` names a job that may be skipped when the queue is full. */
+    const offer = (job: Effect.Effect<void>, advisory?: string) =>
       Queue.offer(jobs, job).pipe(Effect.flatMap((accepted) => {
         // Wake an idle worker before reading the next message. Only joining
         // the worker at EOF waits for the handler to finish.
         if (accepted) return Queue.flush(jobs)
-        // Cancellation is advisory. Losing required replies or notifications
-        // would desynchronize the peer, so terminate it on capacity overflow.
-        return bestEffort
-          ? Effect.logWarning("Skipping cancellation on a saturated connection")
-          : Deferred.succeed(overflow, undefined).pipe(Effect.asVoid)
+        // Cancellations and replies no request awaits are advisory. Losing
+        // required replies or notifications would desynchronize the peer, so
+        // terminate it on capacity overflow.
+        return advisory === undefined
+          ? Deferred.succeed(overflow, undefined).pipe(Effect.asVoid)
+          : Effect.logWarning(`Skipping ${advisory} on a saturated connection`)
       }))
     return { offer, end: Queue.end(jobs), fiber }
   })
@@ -309,7 +311,8 @@ export const makePeer = Effect.fnUntraced(function*(
     trace(`${label} <-`, line).pipe(
       Effect.andThen(decodeLine(line)),
       Effect.matchEffect({
-        onFailure: (error) => control.offer(write(failure(null, RpcError.parseError({ reason: error.message })))),
+        onFailure: (error) =>
+          control.offer(write(failure(null, RpcError.parseError({ reason: error.message }))), "a parse error reply"),
         onSuccess: (json) => {
           if (!Arr.isArray(json)) {
             return classify(dispatcher, json).pipe(
@@ -320,7 +323,10 @@ export const makePeer = Effect.fnUntraced(function*(
             )
           }
           if (json.length === 0) {
-            return control.offer(write(failure(null, RpcError.invalidRequest({ reason: "empty batch" }))))
+            return control.offer(
+              write(failure(null, RpcError.invalidRequest({ reason: "empty batch" }))),
+              "an empty batch reply"
+            )
           }
           // A batch: answered by one array holding a response per request.
           return Effect.forEach(json, (raw) => classify(dispatcher, raw)).pipe(
@@ -345,7 +351,7 @@ export const makePeer = Effect.fnUntraced(function*(
 
   const sendCancel = (id: number) =>
     Schema.encodeEffect(CancelRequest.params)({ requestId: id }).pipe(
-      Effect.flatMap((params) => control.offer(write({ jsonrpc: "2.0", method: cancelMethod, params }), true)),
+      Effect.flatMap((params) => control.offer(write({ jsonrpc: "2.0", method: cancelMethod, params }), "cancellation")),
       Effect.ignore
     )
 
