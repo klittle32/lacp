@@ -96,6 +96,11 @@ export const read = Effect.fnUntraced(function*(
   // A single message id can span several rows. Only compare with earlier pages,
   // preserving distinct chunks and repeated text within the same page.
   const seen = new Map<string, Array<unknown>>()
+  const alreadyRead = (row: unknown) => {
+    const id = idOf(row)
+    const prior = Option.isSome(id) ? seen.get(id.value) : undefined
+    return prior !== undefined && Arr.some(prior, (previous) => Equal.equals(previous, row))
+  }
   let count = 0
 
   /** One page, or none when Letta dropped its answer. */
@@ -150,9 +155,9 @@ export const read = Effect.fnUntraced(function*(
         entries.push(UNREADABLE)
         continue
       }
-      if (answer.value.messages.length === 0) return "start" as const
+      if (answer.value.messages.length === 0 && answer.value.has_more !== true) return "start" as const
       // Letta's local backend ignores a cursor that is no row's id and answers from the newest row.
-      if (Arr.some(answer.value.messages, (row) => Option.exists(idOf(row), (id) => seen.has(id)))) continue
+      if (answer.value.messages.length > 0 && Arr.every(answer.value.messages, alreadyRead)) continue
       return answer.value
     }
     return "blocked" as const
@@ -204,9 +209,7 @@ export const read = Effect.fnUntraced(function*(
     const repeated = Option.exists(next, (cursor) => cursors.has(cursor))
     const start = entries.length
     for (const row of answer.value.messages) {
-      const id = idOf(row)
-      const prior = Option.isSome(id) ? seen.get(id.value) : undefined
-      if (prior !== undefined && Arr.some(prior, (previous) => Equal.equals(previous, row))) continue
+      if (alreadyRead(row)) continue
       entries.push({ _tag: "Row", row })
       count++
     }
