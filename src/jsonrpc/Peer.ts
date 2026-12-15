@@ -20,6 +20,7 @@ import {
   Deferred,
   Duration,
   Effect,
+  Exit,
   Fiber,
   FiberSet,
   Layer,
@@ -83,26 +84,18 @@ export interface PeerShape {
   serve(dispatcher: Dispatcher): Effect.Effect<void>
 }
 
-type FollowUps = Array<Effect.Effect<void>>
-const CurrentResponse = Context.Reference<Option.Option<FollowUps>>("lacp/jsonrpc/CurrentResponse", {
-  defaultValue: () => Option.none()
+type Register = (task: Effect.Effect<void>) => Effect.Effect<void>
+const CurrentResponse = Context.Reference<Register>("lacp/jsonrpc/CurrentResponse", {
+  defaultValue: () => (task) => task
 })
 
 /**
- * Run work after the ACP stdout sink consumes the successful response or
- * its entire batch. This cannot establish receipt by the remote application.
+ * Register during the handler. The peer dispatches the work at most once,
+ * after the local sink consumes the successful response or its entire batch.
+ * A child registering after handler exit is ignored. Outside a request the
+ * caller runs the work directly.
  */
-export const afterResponse = (task: Effect.Effect<void>) =>
-  Effect.flatMap(
-    CurrentResponse,
-    Option.match({
-      onNone: () => task,
-      onSome: (tasks) =>
-        Effect.sync(() => {
-          tasks.push(task)
-        })
-    })
-  )
+export const afterResponse: Register = (task) => Effect.flatMap(CurrentResponse, (register) => register(task))
 
 /** Builds a peer on the current {@link Transport}; it lives as long as the enclosing scope. */
 export const makePeer = Effect.fnUntraced(function*(
@@ -120,7 +113,7 @@ export const makePeer = Effect.fnUntraced(function*(
 
   // Attach to the exact response object, never a reusable wire ID. Failed
   // or cancelled handlers and abandoned writes have no callbacks to run.
-  const followUps = new WeakMap<ResponseMessage, FollowUps>()
+  const followUps = new WeakMap<ResponseMessage, ReadonlyArray<Effect.Effect<void>>>()
   const sent = (message: Outgoing) => Effect.suspend(() => {
     const replies: ReadonlyArray<Message> = "jsonrpc" in message ? [message] : message
     return Effect.forEach(replies, (reply) => {
@@ -192,13 +185,20 @@ export const makePeer = Effect.fnUntraced(function*(
     )
 
   const answering = (id: RequestId) => (task: Effect.Effect<unknown, RpcError>) => {
-    const tasks: FollowUps = []
+    let tasks: Array<Effect.Effect<void>> | undefined = []
+    const register: Register = (work) => Effect.sync(() => {
+      tasks?.push(work)
+    })
     return task.pipe(
-      Effect.provideService(CurrentResponse, Option.some(tasks)),
-      Effect.map((result): ResponseMessage => {
-        const response: ResponseMessage = { jsonrpc: "2.0", id, result }
-        if (tasks.length > 0) followUps.set(response, tasks)
-        return response
+      Effect.provideService(CurrentResponse, register),
+      Effect.map((result): ResponseMessage => ({ jsonrpc: "2.0", id, result })),
+      Effect.onExit((exit) => {
+        // Children inherit register. Detach the list on every exit, even if
+        // the response will wait for other batch members or a blocked sink.
+        const captured = tasks
+        tasks = undefined
+        if (Exit.isSuccess(exit) && captured !== undefined && captured.length > 0) followUps.set(exit.value, captured)
+        return Effect.void
       })
     )
   }

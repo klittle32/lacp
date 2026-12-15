@@ -92,6 +92,11 @@ the chosen model and effort to the new conversation, and records the conversatio
 status then supplies the session's real commands. A session lock serializes this with config changes made
 meanwhile.
 
+Session setup registers command updates and MCP failure notices with the request's `afterResponse`. Registration
+closes when the handler exits, including for children that inherited its context. The peer dispatches each
+successful response's follow-ups at most once, after the local stdout sink consumes the whole reply or batch.
+An interrupted dispatch can leave work unfinished. Only the client knows when it has received a reply.
+
 Opening and closing a session id take a lock of that id, and so does looking a session up for a prompt or config
 change: a request for a session that is still opening waits for it, instead of finding it without its runtime and
 giving it a new conversation. A close can be cancelled while it waits for the session's turn to end, which leaves

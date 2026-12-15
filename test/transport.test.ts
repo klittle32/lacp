@@ -113,6 +113,42 @@ describe("stdio transport", () => {
     }
   }
 
+  it.effect("closes registration when the handler returns, even for a child that outlives it", () =>
+    Effect.gen(function*() {
+      const { entered, feed, peer, release } = yield* gated
+      const scope = yield* Effect.scope
+      const registered = yield* Deferred.make<void>()
+      const dispatched = yield* Deferred.make<void>()
+      const calls: Array<string> = []
+      const record = (label: string) => afterResponse(Effect.sync(() => void calls.push(label)))
+      const echo = Method.request("echo", Schema.Struct({ n: Schema.Int }), Schema.Int)
+      yield* Effect.forkChild(peer.serve(Method.router([
+        Method.handle(echo, ({ n }) => Effect.gen(function*() {
+          if (n === 1) {
+            yield* record("handler")
+            yield* entered.pipe(
+              Effect.andThen(record("child")),
+              Effect.andThen(Deferred.succeed(registered, undefined)),
+              Effect.forkIn(scope)
+            )
+          } else {
+            // The second reply dispatches after all follow-ups on the first.
+            yield* afterResponse(Deferred.succeed(dispatched, undefined).pipe(Effect.asVoid))
+          }
+          return n
+        }))
+      ])))
+      yield* feed(
+        yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
+          Arr.map([1, 2], (n) => ({ jsonrpc: "2.0", id: n, method: "echo", params: { n } }))
+        )
+      )
+      yield* Deferred.await(registered)
+      yield* release
+      yield* Deferred.await(dispatched)
+      assert.deepStrictEqual(calls, ["handler"])
+    }))
+
   it.effect("distinguishes a rejected output offer from encoding failure", () =>
     Effect.gen(function*() {
       const input = yield* Queue.unbounded<string, Cause.Done>()
