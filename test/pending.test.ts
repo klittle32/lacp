@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Cause, Effect, Exit, Fiber, Ref } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Ref, Schema } from "effect"
 import * as Pending from "../src/jsonrpc/Pending.ts"
 
 describe("Pending", () => {
@@ -130,5 +130,83 @@ describe("Pending", () => {
       yield* Fiber.interrupt(answered)
       assert.deepStrictEqual(told, ["1"])
       assert.isFalse(yield* pending.succeed("1", "late"))
+    }))
+
+  it.effect("forgets the waiter before calling the interruption hook", () =>
+    Effect.gen(function*() {
+      const pending = yield* Pending.make<string>()
+      const removed = yield* Deferred.make<boolean>()
+      const request = yield* pending.request("id", Effect.never, {
+        onInterrupt: pending.succeed("id", "late").pipe(
+          Effect.flatMap((accepted) => Deferred.succeed(removed, !accepted)),
+          Effect.asVoid
+        )
+      }).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Fiber.interrupt(request)
+      assert.isTrue(yield* Deferred.await(removed))
+    }))
+
+  it.effect("an answer interrupts a stalled send and survives a subsequent close", () =>
+    Effect.gen(function*() {
+      const pending = yield* Pending.make<string>()
+      const started = yield* Deferred.make<void>()
+      const stopped = yield* Deferred.make<void>()
+      const sending = Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(Effect.never),
+        Effect.onInterrupt(() => Deferred.succeed(stopped, undefined))
+      )
+      const request = yield* Effect.forkChild(pending.request("id", sending))
+      yield* Deferred.await(started)
+      assert.isTrue(yield* pending.succeed("id", "answer"))
+      yield* pending.close("gone")
+      assert.strictEqual(yield* Fiber.join(request), "answer")
+      assert.isTrue(yield* Deferred.isDone(stopped))
+    }))
+
+  it.effect.prop("only the first terminal event wins and a closed connection never sends", {
+    events: Schema.Array(Schema.Literals(["register", "answer", "fail", "interrupt", "close"]))
+  }, ({ events }) =>
+    Effect.gen(function*() {
+      const pending = yield* Pending.make<string>()
+      let closed = false
+      let sent = 0
+      const register = pending.request(
+        "id",
+        Effect.sync(() => {
+          sent++
+        })
+      ).pipe(Effect.forkChild({ startImmediately: true }))
+      let request = yield* register
+      let waiting = true
+      for (const event of [...events, "close"] as const) {
+        if (event === "register") {
+          if (waiting) continue
+          const before = sent
+          request = yield* register
+          waiting = !closed
+          assert.strictEqual(sent, closed ? before : before + 1)
+          if (closed) assert.deepStrictEqual(yield* Fiber.await(request), Exit.fail("gone"))
+          continue
+        }
+        if (event === "answer") assert.strictEqual(yield* pending.succeed("id", "ok"), waiting)
+        if (event === "fail") assert.strictEqual(yield* pending.fail("id", "error"), waiting)
+        if (event === "close") {
+          closed = true
+          yield* pending.close("gone")
+        }
+        if (event === "interrupt") yield* Fiber.interrupt(request)
+        if (waiting) {
+          const exit = yield* Fiber.await(request)
+          if (event === "interrupt") assert.isTrue(Exit.hasInterrupts(exit))
+          else {
+            assert.deepStrictEqual(
+              exit,
+              event === "answer" ? Exit.succeed("ok") : Exit.fail(event === "fail" ? "error" : "gone")
+            )
+          }
+        }
+        waiting = false
+        assert.isFalse(yield* pending.succeed("id", "late"))
+      }
     }))
 })

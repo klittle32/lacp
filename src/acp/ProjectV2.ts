@@ -194,8 +194,8 @@ export interface ProjectorV2 {
 }
 
 export interface ProjectorFeatures {
-  /** Send prompts back as `user_message`. */
-  readonly echoPrompts: boolean
+  /** What to send back for a live prompt. Replay always carries the stored content. */
+  readonly promptEcho: "full" | "id" | "none"
   /** The client presents `notice` updates; otherwise each notice becomes a finished tool call. */
   readonly notices: boolean
   /** Keeps the ids of those tool calls unique beyond this connection: clients keep tool calls per thread. */
@@ -210,9 +210,9 @@ export interface ProjectorFeatures {
  */
 export const features = (
   profile: ClientProfile.ClientProfile,
-  connection: Pick<ProjectorFeatures, "echoPrompts" | "noticeIdPrefix">
+  connection: { readonly echoPrompts: boolean; readonly noticeIdPrefix: string }
 ): ProjectorFeatures => ({
-  echoPrompts: connection.echoPrompts,
+  promptEcho: connection.echoPrompts ? "full" : profile.quirks.requiresPromptUpdate ? "id" : "none",
   notices: ClientProfile.presentsNotices(profile),
   noticeIdPrefix: connection.noticeIdPrefix,
   everyModelOptions: profile.quirks.everyModelOptions
@@ -239,7 +239,11 @@ export const makeProjector = (features: ProjectorFeatures): ProjectorV2 => {
   }
   return {
     project: (event) => {
-      if (event._tag === "UserMessage" && !features.echoPrompts) return []
+      if (event._tag === "UserMessage") {
+        if (features.promptEcho === "none") return []
+        // Omitting content leaves the client's copy intact. An empty array would clear it.
+        if (features.promptEcho === "id") return [{ sessionUpdate: "user_message", messageId: event.messageId }]
+      }
       if (event._tag === "ConfigOptions") {
         return [{
           sessionUpdate: "config_option_update",
