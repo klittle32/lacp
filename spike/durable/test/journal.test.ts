@@ -44,6 +44,41 @@ const attempts = Effect.flatMap(Remote, (remote) => remote.attempts(MESSAGE))
 const stillOpen = Effect.flatMap(Journal, (journal) => Effect.map(journal.open(SESSION), Option.isSome))
 
 withLayer(NodeServices.layer)("the journal candidate", (it) => {
+  it.effect("serializes acceptance and worker updates", () =>
+    Effect.gen(function*() {
+      const dir = yield* directory
+      yield* process_(
+        dir,
+        Effect.gen(function*() {
+          const journal = yield* Journal
+          yield* journal.intend(SESSION, MESSAGE)
+          yield* Effect.all([journal.accept(SESSION, MESSAGE), journal.owe(SESSION, MESSAGE, ["worker"])], {
+            concurrency: 2
+          })
+          assert.deepStrictEqual(
+            yield* journal.open(SESSION),
+            Option.some({ messageId: MESSAGE, accepted: true, workers: ["worker"] })
+          )
+        })
+      )
+      const fs = yield* FileSystem.FileSystem
+      assert.deepStrictEqual(yield* fs.readDirectory(dir), [`session-${SESSION}.json`])
+    }))
+
+  it.effect("leaves damaged records untouched", () =>
+    Effect.gen(function*() {
+      const dir = yield* directory
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const file = path.join(dir, `session-${SESSION}.json`)
+      yield* fs.writeFileString(file, "{")
+      const attempt = yield* Effect.exit(
+        process_(dir, Effect.flatMap(Journal, (journal) => journal.intend(SESSION, MESSAGE)))
+      )
+      assert.strictEqual(attempt._tag, "Failure")
+      assert.strictEqual(yield* fs.readFileString(file), "{")
+    }))
+
   it.effect("stopped before the send: the prompt was never taken, and nothing is sent for it", () =>
     Effect.gen(function*() {
       const dir = yield* directory

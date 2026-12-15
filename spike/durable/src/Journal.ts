@@ -18,7 +18,7 @@
  * and {@link reconcile} decides what it was by asking the remote. It never
  * sends anything: nothing is submitted again on the journal's word.
  */
-import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
+import { Context, Effect, FileSystem, Layer, Option, Path, RcMap, Schema, Semaphore } from "effect"
 import { Remote } from "./Remote.ts"
 
 const OpenTurn = Schema.Struct({
@@ -73,23 +73,42 @@ export class Journal extends Context.Service<Journal, {
         yield* Effect.orDie(fs.makeDirectory(directory, { recursive: true }))
         const fileOf = (sessionId: string) => path.join(directory, `session-${sessionId}.json`)
 
+        const locks = yield* RcMap.make({ lookup: (_id: string) => Semaphore.make(1) })
+        const exclusive = <A, E, R>(sessionId: string, task: Effect.Effect<A, E, R>) =>
+          RcMap.get(locks, sessionId).pipe(
+            Effect.flatMap((lock) => Semaphore.withPermits(lock, 1)(task)),
+            Effect.scoped
+          )
+
+        // A damaged or inaccessible record is a persistence failure, never
+        // permission to overwrite a turn. Keep the spike's fail-fast contract.
         const read = (sessionId: string) =>
           fs.readFileString(fileOf(sessionId)).pipe(
             Effect.flatMap(Schema.decodeUnknownEffect(RecordJson)),
-            Effect.orElseSucceed((): Record => ({ sessionId }))
-          )
-
-        /** Whole or not at all: a kill during the write leaves the previous record. */
-        const write = (record: Record) =>
-          Schema.encodeEffect(RecordJson)(record).pipe(
-            Effect.flatMap((text) => {
-              const file = fileOf(record.sessionId)
-              return fs.writeFileString(`${file}.tmp`, text).pipe(Effect.andThen(fs.rename(`${file}.tmp`, file)))
-            }),
+            Effect.catchTag(
+              "PlatformError",
+              (error) => error.reason._tag === "NotFound" ? Effect.succeed<Record>({ sessionId }) : Effect.die(error)
+            ),
+            Effect.filterOrElse(
+              (record) => record.sessionId === sessionId,
+              () => Effect.die("Journal session mismatch")
+            ),
             Effect.orDie
           )
 
-        const update = Effect.fnUntraced(function*(
+        /** Whole or not at all: a kill during the write leaves the previous record. */
+        const write = Effect.fnUntraced(
+          function*(record: Record) {
+            const text = yield* Schema.encodeEffect(RecordJson)(record)
+            const temp = yield* fs.makeTempFileScoped({ directory, prefix: ".journal-" })
+            yield* fs.writeFileString(temp, text)
+            yield* fs.rename(temp, fileOf(record.sessionId))
+          },
+          Effect.scoped,
+          Effect.orDie
+        )
+
+        const modify = Effect.fnUntraced(function*(
           sessionId: string,
           change: (turn: Option.Option<OpenTurn>) => Option.Option<OpenTurn>
         ) {
@@ -97,6 +116,9 @@ export class Journal extends Context.Service<Journal, {
           const after = change(Option.fromUndefinedOr(before))
           yield* write(Option.isSome(after) ? { ...rest, openTurn: after.value } : rest)
         })
+
+        const update = (sessionId: string, change: Parameters<typeof modify>[1]) =>
+          exclusive(sessionId, modify(sessionId, change))
 
         /** A change to the turn `messageId` only: a record of another turn is left as it is. */
         const onTurn =
@@ -122,7 +144,7 @@ export class Journal extends Context.Service<Journal, {
             const remote = yield* Remote
             const state = yield* remote.lookup(messageId)
             if (state._tag === "Running") return { _tag: "Running", messageId }
-            yield* update(sessionId, () => Option.none())
+            yield* update(sessionId, onTurn(messageId, () => Option.none()))
             // `accepted` is not consulted: the remote is the authority on whether it has the prompt.
             if (state._tag === "Unknown") return { _tag: "NeverSent", messageId }
             return { _tag: state._tag, messageId, lostReports: workers }
