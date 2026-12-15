@@ -25,7 +25,7 @@ describe("App Server failure classification", () => {
 
   it("does not classify fragments from malformed responses as server decisions", () => {
     const bad = failure("InvalidResponse", "401 Agent test not found")
-    assert.isFalse(isAgentNotFound(bad))
+    assert.isFalse(isAgentNotFound(bad, "test"))
     const error = classify(bad)
     assert.strictEqual(error._tag, "AgentUnavailable")
     if (error._tag === "AgentUnavailable") assert.isFalse(error.auth)

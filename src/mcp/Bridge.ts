@@ -23,6 +23,7 @@ import {
   String as Str
 } from "effect"
 import { HttpClient } from "effect/http"
+import { Path } from "effect/Path"
 import { ChildProcessSpawner } from "effect/process"
 import type { ToolKind } from "../acp/Content.ts"
 import type { ExternalToolDefinition, ExternalToolResult } from "../letta/Protocol.ts"
@@ -76,8 +77,8 @@ const sanitize = (text: string) => Str.replace(text, /[^A-Za-z0-9_-]/g, "_")
 /** `mcp__<server>__<tool>`, restricted to the characters and length model APIs accept. */
 export const lettaToolName = (server: string, tool: string) => {
   const name = `mcp__${sanitize(server)}__${sanitize(tool)}`
-  const suffix = pipe(hash(name), Str.padStart(8, "0"), Str.slice(0, 8))
-  return name.length <= MAX_NAME ? name : `${Str.slice(name, 0, MAX_NAME - 9)}_${suffix}`
+  if (name.length <= MAX_NAME) return name
+  return `${Str.slice(name, 0, MAX_NAME - 9)}_${Str.padStart(hash(name), 8, "0")}`
 }
 
 const decodeContent = Schema.decodeUnknownOption(Mcp.Content)
@@ -119,7 +120,11 @@ interface Entry {
 export const connectAll = Effect.fnUntraced(function*(
   servers: ReadonlyArray<McpServerConfig>,
   options: ConnectOptions
-): Effect.fn.Return<McpBridge, never, Scope.Scope | ChildProcessSpawner.ChildProcessSpawner | HttpClient.HttpClient> {
+): Effect.fn.Return<
+  McpBridge,
+  never,
+  Scope.Scope | Path | ChildProcessSpawner.ChildProcessSpawner | HttpClient.HttpClient
+> {
   if (servers.length === 0) return empty
   const parent = yield* Effect.scope
   const results = yield* Effect.forEach(
@@ -136,7 +141,7 @@ export const connectAll = Effect.fnUntraced(function*(
         Effect.result
       )
     }),
-    { concurrency: "unbounded" }
+    { concurrency: 4 }
   )
   const connections = Arr.flatMap(results, (r) => (r._tag === "Success" ? [r.success] : []))
   const failures = Arr.flatMap(
@@ -145,15 +150,42 @@ export const connectAll = Effect.fnUntraced(function*(
   )
   for (const failure of failures) yield* Effect.logWarning(`MCP server ${failure.server}: ${failure.message}`)
 
+  // A connection's slot is fixed for this bridge, even if several servers share a label.
+  // Keep reservations across removals so a stale name can never call a different tool.
+  const owners = new Map<string, string>()
+  const reserve = (slot: number, server: string, tool: string) => {
+    const key = `${slot}:${tool}`
+    const base = lettaToolName(server, tool)
+    const name = owners.has(base) && owners.get(base) !== key
+      ? `${Str.slice(base, 0, MAX_NAME - 9)}_${Str.padStart(hash(key), 8, "0")}`
+      : base
+    if (owners.has(name) && owners.get(name) !== key) return Option.none()
+    owners.set(name, key)
+    return Option.some(name)
+  }
+  const subscriptions = yield* Effect.forEach(connections, (connection) => connection.changes)
   let entries = new Map<string, Entry>()
   // Servers change their tools independently; one rebuild at a time keeps the last one current.
   const rebuildLock = yield* Semaphore.make(1)
   const rebuild = Semaphore.withPermits(rebuildLock, 1)(Effect.gen(function*() {
     const next = new Map<string, Entry>()
-    for (const connection of connections) {
+    const ambiguous = new Set<string>()
+    for (const [slot, connection] of connections.entries()) {
       for (const tool of yield* connection.tools) {
-        let name = lettaToolName(connection.server.name, tool.name)
-        if (next.has(name)) name = lettaToolName(connection.server.name, `${tool.name}_${hash(connection.server.name)}`)
+        const reserved = reserve(slot, connection.server.name, tool.name)
+        if (Option.isNone(reserved)) {
+          yield* Effect.logWarning(`Skipping conflicting MCP tool ${connection.server.name}: ${tool.name}`)
+          continue
+        }
+        const name = reserved.value
+        // A repeated definition from the same owner is ambiguous. A different
+        // owner cannot get this far with a name that is already reserved.
+        if (next.has(name) || ambiguous.has(name)) {
+          next.delete(name)
+          ambiguous.add(name)
+          yield* Effect.logWarning(`Skipping ambiguous MCP tool ${name}`)
+          continue
+        }
         next.set(name, { connection, tool })
       }
     }
@@ -162,8 +194,8 @@ export const connectAll = Effect.fnUntraced(function*(
   yield* rebuild
 
   const changes = yield* PubSub.unbounded<void>()
-  for (const connection of connections) {
-    const subscription = yield* connection.changes
+  yield* Effect.addFinalizer(() => PubSub.shutdown(changes))
+  for (const subscription of subscriptions) {
     yield* PubSub.take(subscription).pipe(
       Effect.andThen(rebuild),
       Effect.andThen(PubSub.publish(changes, undefined)),
@@ -226,11 +258,13 @@ export class McpBridges extends Context.Service<McpBridges, {
   static readonly layer = Layer.effect(
     McpBridges,
     Effect.gen(function*() {
+      const path = yield* Path
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const httpClient = yield* HttpClient.HttpClient
       return McpBridges.of({
         connectAll: (servers, options) =>
           connectAll(servers, options).pipe(
+            Effect.provideService(Path, path),
             Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
             Effect.provideService(HttpClient.HttpClient, httpClient)
           )

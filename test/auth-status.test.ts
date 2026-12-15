@@ -200,6 +200,12 @@ describe("where Letta Code keeps its login", () => {
     assert.isTrue(Login.isSelfHosted(Option.some("http://127.0.0.1:8283")))
   })
 
+  it("ignores empty environment credentials", () => {
+    assert.isFalse(Login.hasEnvironmentKey({}))
+    assert.isFalse(Login.hasEnvironmentKey({ LETTA_API_KEY: "   " }))
+    assert.isTrue(Login.hasEnvironmentKey({ LETTA_API_KEY: "test" }))
+  })
+
   it("knows when Letta Code under Bun leaves the keychain alone", () => {
     assert.isTrue(Login.keychainInUse("darwin", {}))
     assert.isFalse(Login.keychainInUse("darwin", { LETTA_SKIP_KEYCHAIN_CHECK: "1" }))

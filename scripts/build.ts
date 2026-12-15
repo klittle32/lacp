@@ -5,7 +5,7 @@
 // `sideEffects` metadata, so Rolldown tree-shakes it down to what lacp uses. The bundle has no runtime
 // dependencies, which is why effect and @effect/platform-node are devDependencies.
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
-import { Effect, FileSystem, Path } from "effect"
+import { Effect, FileSystem, Path, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { build } from "rolldown"
 
@@ -48,11 +48,42 @@ const program = Effect.gen(function*() {
   const handle = yield* spawner.spawn(ChildProcess.make(process.execPath, [entry, "--version"], {
     cwd: root,
     stdin: "ignore",
+    forceKillAfter: "2 seconds",
     stdout: "inherit",
     stderr: "inherit"
   }))
-  const code = yield* handle.exitCode
+  const code = yield* handle.exitCode.pipe(Effect.timeout("15 seconds"))
   if (code !== 0) return yield* Effect.die(`the bundle exited with ${code} on --version`)
+  // Keep stdin open until we see the actual stdio response. A banner or a
+  // log on stdout must fail this check just as it would break an editor.
+  const request = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: { protocolVersion: 2, info: { name: "bundle-test", version: "1" }, capabilities: {} }
+  })
+  const reply = Schema.fromJsonString(Schema.Struct({
+    jsonrpc: Schema.Literal("2.0"),
+    id: Schema.Literal(1),
+    result: Schema.Struct({ protocolVersion: Schema.Literal(2) })
+  }))
+  const child = yield* spawner.spawn(ChildProcess.make(process.execPath, [entry, "--acp-version", "2"], {
+    cwd: root,
+    forceKillAfter: "2 seconds",
+    extendEnv: false,
+    env: {},
+    stdin: { stream: Stream.make(new TextEncoder().encode(`${request}\n`)), endOnDone: false },
+    stdout: "pipe",
+    stderr: "inherit"
+  }))
+  yield* child.stdout.pipe(
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.runHead,
+    Effect.flatMap(Effect.fromOption),
+    Effect.flatMap(Schema.decodeEffect(reply)),
+    Effect.timeout("15 seconds")
+  )
   return undefined
 }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
 

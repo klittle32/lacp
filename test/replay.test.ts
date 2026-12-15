@@ -4,7 +4,7 @@
  * conversation. A session's live events are held for the replay and follow it.
  */
 import { assert, describe, it } from "@effect/vitest"
-import { Array as Arr, Effect, Fiber, Option, pipe, Ref, String as Str } from "effect"
+import { Array as Arr, Effect, Fiber, Option, pipe, Ref, Scheduler, String as Str } from "effect"
 import { REPLAY_PAGE_CAP } from "../src/agent/Agent.ts"
 import { PAGE_SIZE } from "../src/letta/History.ts"
 import {
@@ -92,6 +92,78 @@ const openWithTurn = (fake: Fake.FakeLetta, client: TestClient) =>
     yield* client.update(saying("Before"))
     return (yield* settled(client)).length
   })
+
+/** Letta answers the input while replay holds the prompt echo and running state. */
+const acceptingDuringReplay = Effect.fnUntraced(function*(
+  disposition: "queued" | "started",
+  frames: ReadonlyArray<"dequeue" | "echo" | "finish">
+) {
+  const fake = yield* Fake.make
+  const client = yield* start(fake)
+  yield* client.request("initialize", initializeHybrid)
+  yield* client.request("session/resume", resume)
+  yield* fake.on("input", () => ({ success: true, accepted: true, disposition }))
+  const receipt = yield* fake.gate("input")
+  const prompt = yield* client.agent.prompt(CONVERSATION, [{ type: "text", text: "next" }]).pipe(
+    // Opening the receipt runs the prompt up to its next wait (the replay permit).
+    Effect.provideService(Scheduler.PreventSchedulerYield, true),
+    Effect.forkChild({ startImmediately: true })
+  )
+  yield* receipt.entered
+  const input = (yield* fake.waitFor(isInput)) as any
+  const id = input.payload.messages[0].client_message_id
+  const replay = yield* fake.gate("conversation_messages_list")
+  const resumed = yield* client.start("session/resume", resumeWithReplay)
+  yield* replay.entered
+  yield* receipt.open
+
+  const events = {
+    finish: Fake.turnFinished(CONVERSATION, "cancelled", { turn_id: "first" }),
+    dequeue: { ...Fake.queue(CONVERSATION, []), removed: [{ client_message_id: id, disposition: "dequeued" }] },
+    echo: Fake.delta(CONVERSATION, { message_type: "user_message", id: "u", otid: id, content: "next" })
+  }
+  for (const frame of frames) yield* fake.emit(events[frame])
+  // The frame fiber can answer an unknown tool without emitting to ACP. Its reply
+  // proves that all the frames above were processed while replay still held the gate.
+  yield* fake.emit({
+    type: "external_tool_call_request",
+    runtime: Fake.runtime(CONVERSATION),
+    request_id: "barrier",
+    tool_call_id: "barrier",
+    tool_name: "missing",
+    input: {}
+  })
+  yield* fake.waitFor((c) => c.type === "external_tool_call_response").pipe(Effect.ensuring(replay.open))
+  assert.isDefined((yield* resumed.response).result)
+  const handle = yield* Fiber.join(prompt)
+  return { fake, client, handle }
+})
+
+describe("prompt acceptance during replay", () => {
+  for (const start of ["dequeue", "echo"] as const) {
+    it.live(`ignores an earlier finish before the queued prompt's ${start}`, () =>
+      Effect.gen(function*() {
+        const { client, fake, handle } = yield* acceptingDuringReplay("queued", ["finish", start])
+        const completion = yield* handle.completion.pipe(Effect.forkChild({ startImmediately: true }))
+        assert.isUndefined(completion.pollUnsafe())
+        assert.strictEqual(yield* client.agent.foreground(CONVERSATION), "running")
+        yield* fake.emit(Fake.turnFinished(CONVERSATION, "end_turn", { turn_id: "next" }))
+        assert.strictEqual((yield* Fiber.join(completion)).stopReason, "end_turn")
+      }))
+  }
+
+  it.live("keeps a queued prompt's own finish across a second start signal", () =>
+    Effect.gen(function*() {
+      const { handle } = yield* acceptingDuringReplay("queued", ["dequeue", "finish", "echo"])
+      assert.strictEqual((yield* handle.completion).stopReason, "cancelled")
+    }))
+
+  it.live("keeps a started prompt's finish without a separate start signal", () =>
+    Effect.gen(function*() {
+      const { handle } = yield* acceptingDuringReplay("started", ["finish"])
+      assert.strictEqual((yield* handle.completion).stopReason, "cancelled")
+    }))
+})
 
 describe("replay holds the session's live events", () => {
   it.live("replays an empty history as nothing, and the session then runs as usual", () =>

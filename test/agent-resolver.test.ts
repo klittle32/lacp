@@ -111,10 +111,28 @@ describe("AgentResolver", () => {
       const fake = yield* Fake.make
       const { resolver, cwd } = yield* setup()
       yield* writeSettings(cwd, "settings.local.json", { lastAgent: "agent-project" })
-      assert.strictEqual(yield* resolver.resolve(fake.connection, cwd), "agent-project")
-      assert.strictEqual(yield* resolver.resolve(fake.connection, cwd), "agent-project")
+      assert.strictEqual((yield* resolver.resolve(fake.connection, cwd)).agentId, "agent-project")
+      assert.deepStrictEqual(yield* resolver.find(fake.connection, cwd), Option.some("agent-project"))
       const asked = Arr.filter(yield* Ref.get(fake.commands), (c) => c.type === "agent_retrieve")
       assert.strictEqual(asked.length, 1)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("replaces a removed inferred agent once and uses its replacement's response", () =>
+    Effect.gen(function*() {
+      const fake = yield* Fake.make
+      const { resolver, home, cwd } = yield* setup()
+      yield* writeSettings(cwd, "settings.local.json", { lastAgent: "agent-old" })
+      yield* writeSettings(home, "settings.json", { lastAgent: "agent-new" })
+      yield* resolver.resolve(fake.connection, cwd)
+      yield* fake.on("agent_retrieve", (command: any) =>
+        command.agent_id === "agent-old"
+          ? missing(command.agent_id)
+          : { success: true, agent: { id: command.agent_id } })
+      const found = yield* resolver.resolve(fake.connection, cwd)
+      assert.strictEqual(found.agentId, "agent-new")
+      assert.strictEqual(found.agent.id, "agent-new")
+      assert.deepStrictEqual(yield* resolver.find(fake.connection, cwd), Option.some("agent-new"))
+      assert.strictEqual(Arr.filter(yield* Ref.get(fake.commands), (c) => c.type === "agent_retrieve").length, 3)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live("tells a missing agent from a failure to look it up", () =>
@@ -124,6 +142,20 @@ describe("AgentResolver", () => {
       yield* fake.on("agent_retrieve", (command: any) => missing(command.agent_id))
       const absent = yield* resolver.retrieve(fake.connection, "agent-x").pipe(Effect.flip)
       assert.strictEqual(absent._tag, "AgentNotFound")
+      const uuid = "agent-01234567-89ab-401f-8abc-0123456789ab"
+      assert.strictEqual((yield* resolver.retrieve(fake.connection, uuid).pipe(Effect.flip))._tag, "AgentNotFound")
+      yield* fake.on("agent_retrieve", () => ({ agent: null, error: `Agent with ID ${uuid} not found` }))
+      assert.strictEqual((yield* resolver.retrieve(fake.connection, uuid).pipe(Effect.flip))._tag, "AgentNotFound")
+      yield* fake.on("agent_retrieve", () => ({ agent: null, error: "401 Unauthorized" }))
+      const refused = yield* resolver.retrieve(fake.connection, "agent-x").pipe(Effect.flip)
+      assert.isTrue(refused._tag === "AgentUnavailable" && refused.auth)
+      for (const error of ["Agent authentication credentials not found", "Agent agent-y not found"]) {
+        yield* fake.on("agent_retrieve", () => ({ success: false, agent: null, error }))
+        assert.strictEqual(
+          (yield* resolver.retrieve(fake.connection, "agent-x").pipe(Effect.flip))._tag,
+          "AgentUnavailable"
+        )
+      }
       yield* fake.on("agent_retrieve", () => ({ success: false, agent: null, error: "socket hang up" }))
       const unreachable = yield* resolver.retrieve(fake.connection, "agent-x").pipe(Effect.flip)
       assert.strictEqual(unreachable._tag, "AgentUnavailable")

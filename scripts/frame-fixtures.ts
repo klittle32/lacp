@@ -1,7 +1,7 @@
 /**
  * Turns an lacp trace log into sanitized Letta frames for test fixtures.
  *
- * At trace level lacp logs every App Server frame it receives (`letta <-`) and
+ * With raw wire capture enabled lacp logs every App Server frame it receives (`letta <-`) and
  * every command it sends (`letta ->`). Those lines hold prompts, tool input
  * and output, file paths and sometimes credentials. {@link captureFrames}
  * reads them back and keeps only what a fixture needs: the structure, the
@@ -13,7 +13,21 @@
  * like an identifier. Anything else, including a field Letta adds tomorrow,
  * becomes a placeholder.
  */
-import { Array as Arr, Option, pipe, Predicate, Record as Rec, Schema, String as Str } from "effect"
+import {
+  Array as Arr,
+  Channel,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  pipe,
+  Predicate,
+  Record as Rec,
+  Result,
+  Schema,
+  Stream,
+  String as Str
+} from "effect"
 
 /** One frame from a trace log: `received` from Letta (`letta <-`) or `sent` to it (`letta ->`). */
 export interface CapturedFrame {
@@ -206,7 +220,11 @@ const sanitizeObject = (record: { readonly [key: string]: unknown }, key: string
 export const sanitizeFrame = (frame: unknown): unknown =>
   Predicate.isObject(frame) ? sanitizeObject(frame, "", true) : sanitize(frame, "", "", false)
 
-const TRACE = /(?:^| )message="letta (<-|->)" message=/
+// Check only the discriminator. A capture must keep fields and frame types lacp doesn't yet understand.
+const isFrame = Schema.is(Schema.Struct({ type: Schema.String.check(Schema.isPattern(/\S/)) }))
+// Only the first message names the event. A later value can be a user-supplied request id.
+const FIRST_MESSAGE = /(?:^| )message=/
+const TRACE = /^"letta (<-|->)(?:"( message=)?|$)/
 const BARE_WORD = /^\S*/
 
 /** The logfmt value at the start of `text`: a JSON-quoted string, or a bare word. */
@@ -214,25 +232,92 @@ const logfmtValue = (text: string): Option.Option<string> => {
   if (!Str.startsWith(text, "\"")) return Option.fromNullishOr(BARE_WORD.exec(text)?.[0])
   let end = 1
   while (end < text.length && text[end] !== "\"") end += text[end] === "\\" ? 2 : 1
+  if (end + 1 < text.length && text[end + 1] !== " ") return Option.none()
   return decodeJsonString(Str.slice(text, 0, end + 1))
 }
 
-/** Reads the frame a trace line logged; any other log line is `None`. */
-export const parseTraceLine = (line: string): Option.Option<CapturedFrame> => {
-  const match = TRACE.exec(line)
-  if (match === null) return Option.none()
-  return pipe(
-    logfmtValue(Str.slice(line, match.index + match[0].length)),
-    Option.flatMap(decodeJson),
-    Option.map((frame): CapturedFrame => ({ direction: match[1] === "<-" ? "received" : "sent", frame }))
-  )
+class InvalidLettaFrame extends Schema.TaggedError<InvalidLettaFrame, { readonly brand: unique symbol }>()(
+  "InvalidLettaFrame",
+  { line: Schema.Int }
+) {
+  override get message() {
+    return `Invalid Letta frame at line ${this.line}. Record a new trace with LACP_CAPTURE_WIRE=true and LACP_LOG_LEVEL=trace.`
+  }
 }
 
-/** Every frame in a trace log, in order and sanitized. */
-export const captureFrames = (log: string): ReadonlyArray<CapturedFrame> =>
-  pipe(
-    Str.split(log, "\n"),
-    Arr.map(parseTraceLine),
-    Arr.getSomes,
-    Arr.map((captured): CapturedFrame => ({ direction: captured.direction, frame: sanitizeFrame(captured.frame) }))
+class InvalidTraceEncoding extends Schema.TaggedError<InvalidTraceEncoding, { readonly brand: unique symbol }>()(
+  "InvalidTraceEncoding",
+  {}
+) {
+  override get message() {
+    return "The trace contains invalid UTF-8. Record a new trace before replacing the fixture."
+  }
+}
+
+const isEncodingError = Schema.is(Schema.Struct({ code: Schema.Literal("ERR_ENCODING_INVALID_ENCODED_DATA") }))
+
+/** Ignore unrelated log lines, but never publish only the readable subset of a Letta trace. */
+export const sanitizedFrames = <E, R>(bytes: Stream.Stream<Uint8Array, E, R>) =>
+  bytes.pipe(
+    // Stream.decodeText substitutes U+FFFD. Use the strict channel so corrupt bytes cannot become a valid frame.
+    Stream.pipeThroughChannel(Channel.decodeText<E, unknown>("utf-8", { fatal: true })),
+    Stream.catchDefect((error) => isEncodingError(error) ? Stream.fail(new InvalidTraceEncoding()) : Stream.die(error)),
+    Stream.splitLines,
+    Stream.zipWithIndex,
+    Stream.filterMapEffect(([line, index]) => {
+      const first = FIRST_MESSAGE.exec(line)
+      if (first === null) return Effect.succeed(Result.failVoid)
+      const message = Str.slice(line, first.index + first[0].length)
+      const match = TRACE.exec(message)
+      if (match === null) return Effect.succeed(Result.failVoid)
+      const frame = match[2] === undefined ? Option.none() : pipe(
+        logfmtValue(Str.slice(message, match[0].length)),
+        Option.flatMap(decodeJson),
+        Option.filter(isFrame)
+      )
+      if (Option.isNone(frame)) return Effect.fail(new InvalidLettaFrame({ line: index + 1 }))
+      return Effect.succeed(Result.succeed<CapturedFrame>({
+        direction: match[1] === "<-" ? "received" : "sent",
+        frame: sanitizeFrame(frame.value)
+      }))
+    })
   )
+
+const encodeFixture = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown, { space: 2 }))
+
+class NoLettaFrames extends Schema.TaggedError<NoLettaFrames, { readonly brand: unique symbol }>()(
+  "NoLettaFrames",
+  { message: Schema.String }
+) {}
+
+/** Publish a nonempty fixture only after its writer has closed. */
+export const captureFrames = Effect.fn("captureFrames")(function*(log: string, out: string) {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  // Create the file privately from the first byte. Renaming publishes its mode too.
+  const directory = yield* fs.makeTempDirectoryScoped({ directory: path.dirname(out) })
+  const temporary = path.join(directory, "frames.json")
+  const counts = yield* Effect.scoped(Effect.gen(function*() {
+    const encoder = new TextEncoder()
+    const destination = yield* fs.open(temporary, { flag: "wx", mode: 0o600 })
+    const write = (text: string) => destination.writeAll(encoder.encode(text))
+    let total = 0
+    let received = 0
+    yield* write("[")
+    yield* sanitizedFrames(fs.stream(log)).pipe(Stream.runForEach(Effect.fnUntraced(function*(item) {
+      const encoded = yield* encodeFixture(item)
+      yield* write(`${total === 0 ? "" : ","}\n${encoded}`)
+      total++
+      if (item.direction === "received") received++
+    })))
+    if (total === 0) {
+      return yield* new NoLettaFrames({
+        message: `No Letta frames in ${log}. Record a new trace with LACP_CAPTURE_WIRE=true and LACP_LOG_LEVEL=trace.`
+      })
+    }
+    yield* write("\n]\n")
+    return { received, total }
+  }))
+  yield* fs.rename(temporary, out)
+  return counts
+}, Effect.scoped)

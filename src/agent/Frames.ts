@@ -32,6 +32,7 @@ import type { LacpConfig } from "../Config.ts"
 import type {
   CompactionStatus,
   PermissionDecision,
+  PermissionRequest,
   QuestionOutcome,
   SessionEvent,
   ToolCallPatch
@@ -58,7 +59,7 @@ import * as Translator from "../letta/Translator.ts"
 import type { AcpClient } from "./Client.ts"
 import * as Operations from "./Operations.ts"
 import type { Attachment, Session } from "./Session.ts"
-import { configOptions, decodePermissionMode } from "./Settings.ts"
+import { configOptions, decodePermissionMode, shownMode } from "./Settings.ts"
 import type { TurnResult } from "./Turn.ts"
 import * as Turn from "./Turn.ts"
 import * as TurnTrace from "./TurnTrace.ts"
@@ -88,7 +89,7 @@ export const emitAll = (deps: Deps, session: Session, events: ReadonlyArray<Sess
 
 export const setForeground = (deps: Deps, session: Session, state: "running" | "requires_action") =>
   Effect.suspend(() => {
-    if (session.foreground === state) return Effect.void
+    if (Option.isSome(session.finishing) || session.foreground === state) return Effect.void
     session.foreground = state
     return emit(deps, session, { _tag: "State", state })
   })
@@ -313,7 +314,38 @@ const startTurn = (session: Session, turn: Turn.Turn) =>
  * it took, when Letta acknowledged it and first answered, and what it waited
  * for (`TurnTrace.annotations`).
  */
-export const completeTurn = Effect.fnUntraced(function*(
+export const completeTurn = (
+  deps: Deps,
+  session: Session,
+  result: TurnResult,
+  by: TurnTrace.EndedBy,
+  expected = session.turn
+) => Effect.uninterruptibleMask((restore) => Effect.suspend(() => {
+  // Claim synchronously, before tracing or waiting for replay. A late cancel
+  // callback can still hold the previous turn after its successor has begun.
+  if (session.turn !== expected || Option.isSome(session.finishing)) return Effect.void
+  const finished = Deferred.makeUnsafe<void>()
+  session.finishing = Option.some(finished)
+  return restore(reportEnd(deps, session, result, by)).pipe(
+    Effect.ensuring(
+      cleanUpTurn(session).pipe(
+        Effect.ensuring(Effect.sync(() => {
+          session.foreground = "idle"
+          session.localCommand = false
+          session.turn = Option.none()
+          session.finishing = Option.none()
+          if (Option.isSome(expected)) {
+            session.ownMessages.delete(expected.value.clientMessageId)
+            Deferred.doneUnsafe(expected.value.done, Effect.succeed(result))
+          }
+          Deferred.doneUnsafe(finished, Effect.void)
+        }))
+      )
+    )
+  )
+}))
+
+const reportEnd = Effect.fnUntraced(function*(
   deps: Deps,
   session: Session,
   result: TurnResult,
@@ -350,19 +382,16 @@ export const completeTurn = Effect.fnUntraced(function*(
     stopReason: result.stopReason,
     error: Option.getOrUndefined(result.error)
   })
-  const turn = session.turn
-  session.turn = Option.none()
-  session.localCommand = false
-  if (Option.isSome(turn)) {
-    session.ownMessages.delete(turn.value.clientMessageId)
-    yield* Deferred.succeed(turn.value.done, result)
-  }
+})
+
+const cleanUpTurn = Effect.fnUntraced(function*(session: Session) {
   // Letta is told nothing about the approvals the turn leaves unanswered: its turn is over.
   yield* Operations.clear(session.permissions)
   session.approvals = 0
   // Nor about its questions: the client's forms are withdrawn, and Letta waits for no answer.
   yield* withdrawQuestions(session)
   session.answers.clear()
+  session.answeredQuestions.clear()
   session.heldWork = Option.none()
 })
 
@@ -428,14 +457,10 @@ export const onTurnFinished = Effect.fnUntraced(function*(deps: Deps, session: S
   // The late end of a turn lacp ended itself must not end the next one.
   if (frame.run_id != null && session.abandonedRuns.has(frame.run_id)) return
   const turn = session.turn
+  if (Option.isSome(session.finishing)) return
   // Nothing is running, so this is the late end of a turn lacp ended before seeing any of its runs.
   if (Option.isNone(turn) && session.foreground === "idle") return
-  if (Option.isSome(turn) && turn.value.phase._tag === "Submitted") {
-    turn.value.phase = Turn.Phase.Submitted({ ...turn.value.phase, early: Option.some(frame) })
-    return
-  }
-  // A turn that finished before ours was dequeued belongs to earlier (background) work.
-  if (Option.isSome(turn) && turn.value.phase._tag === "Queued") return
+  if (Option.isSome(turn) && !Turn.takeFinish(turn.value, frame)) return
   const stopReason = Translator.stopReasonOf(frame.stop_reason)
   const message = frame.error ?? Option.getOrUndefined(Option.flatMap(turn, (t) => t.error))
   if (frame.usage !== undefined && frame.usage !== null && Option.isSome(session.settings.contextWindow)) {
@@ -469,7 +494,7 @@ export const onTurnFinished = Effect.fnUntraced(function*(deps: Deps, session: S
     // Letta's own turn is over, so a compaction it left unreported will not be reported any more.
     yield* closeCompaction(deps, session, unfinishedCompaction(stopReason))
     if (Option.isSome(turn)) {
-      turn.value.phase = Turn.Phase.Held({ result, followUp: false })
+      Turn.hold(turn.value, result)
       // The time until the work reports back (its follow-up turn starts) or the turn ends.
       if (background) yield* TurnTrace.openWait(turn.value.trace, "background")
     } else session.heldWork = Option.some(result)
@@ -477,7 +502,7 @@ export const onTurnFinished = Effect.fnUntraced(function*(deps: Deps, session: S
     if (session.openQuestions > 0) yield* setForeground(deps, session, "requires_action")
     return
   }
-  yield* completeTurn(deps, session, result, "letta")
+  yield* completeTurn(deps, session, result, "letta", turn)
 })
 
 /**
@@ -504,20 +529,29 @@ const blockedOnQuestions = (session: Session) =>
   session.openQuestions > 0 &&
   (Option.isSome(session.heldWork) || Option.exists(session.turn, Turn.waitingForBackground))
 
-const decide = (decision: PermissionDecision) => {
-  if (decision._tag === "Cancelled") {
-    return { behavior: "deny" as const, message: "The user cancelled the request." }
-  }
-  if (decision.optionId === Translator.PERMISSION_REJECT) {
-    return { behavior: "deny" as const, message: "The user rejected this tool call." }
-  }
-  if (Str.startsWith(decision.optionId, Translator.PERMISSION_ALWAYS_PREFIX)) {
-    return {
-      behavior: "allow" as const,
-      selected_permission_suggestion_ids: [Str.slice(decision.optionId, Translator.PERMISSION_ALWAYS_PREFIX.length)]
-    }
-  }
-  return { behavior: "allow" as const }
+/** Only an unambiguous choice on this very request can grant permission. */
+const decide = (request: PermissionRequest, decision: PermissionDecision) => {
+  const cancelled = { behavior: "deny" as const, message: "The user cancelled the request." }
+  if (decision._tag === "Cancelled") return cancelled
+  const matches = Arr.filter(request.options, (option) => option.optionId === decision.optionId)
+  const [choice] = matches
+  if (matches.length !== 1 || choice === undefined) return cancelled
+  return Match.value(choice.kind).pipe(
+    Match.when("allow_once", () => ({ behavior: "allow" as const })),
+    Match.when("allow_always", () => {
+      const prefix = Translator.PERMISSION_ALWAYS_PREFIX
+      if (!Str.startsWith(choice.optionId, prefix) || choice.optionId.length === prefix.length) return cancelled
+      return {
+        behavior: "allow" as const,
+        selected_permission_suggestion_ids: [Str.slice(choice.optionId, prefix.length)]
+      }
+    }),
+    Match.whenOr("reject_once", "reject_always", () => ({
+      behavior: "deny" as const,
+      message: "The user rejected this tool call."
+    })),
+    Match.exhaustive
+  )
 }
 
 /**
@@ -571,7 +605,7 @@ const onControlRequest = Effect.fnUntraced(
       ),
       {
         onDone: (decision) => {
-          const decided = decide(decision)
+          const decided = decide(request, decision)
           return logTurn(session, `The client answered the approval for ${tool}: ${decided.behavior}`).pipe(
             Effect.andThen(answer(decided))
           )
@@ -606,14 +640,23 @@ export const interruptApproval = (session: Session, requestId: string): Effect.E
  */
 const answerQuestions = Effect.fnUntraced(
   function*(deps: Deps, session: Session, receipt: Questions.Receipt, answers: Option.Option<Record<string, string>>) {
+    // A replacement may have waited for the previous operation's uninterruptible answer.
+    if (session.answeredQuestions.has(receipt.toolCallId)) {
+      session.openQuestions = Math.max(0, session.openQuestions - 1)
+      return
+    }
+    session.answeredQuestions.add(receipt.toolCallId)
     const said = Option.isSome(answers) ? "answered" : "dismissed"
     const clientMessageId = yield* deps.uuid
+    // Move directly from an open form to an answer in flight. An end
+    // frame must never see both counts at zero during this handoff.
+    session.openQuestions = Math.max(0, session.openQuestions - 1)
+    session.answers.add(clientMessageId)
     const sent = yield* Effect.gen(function*() {
       const attachment = yield* Effect.fromOption(session.attachment)
       const content = yield* Questions.notification(receipt, answers)
       // Letta echoes the message with this id: it is lacp's own, and no prompt of another controller.
       session.ownMessages.add(clientMessageId)
-      session.answers.add(clientMessageId)
       const accepted = yield* attachment.connection.call(
         (request_id) => ({
           type: "input",
@@ -686,33 +729,45 @@ const onQuestion = Effect.fnUntraced(function*(deps: Deps, session: Session, rec
     yield* logTurn(session, "Letta posted questions; this client is not asked them")
     return
   }
-  if (Questions.asksForSecret(receipt)) {
-    yield* logTurn(session, "Letta posted a question that asks for a secret; it is not put in a form", "Info")
-    yield* answerQuestions(deps, session, receipt, Option.none())
-    return
-  }
+  if (session.answeredQuestions.has(receipt.toolCallId)) return
   session.openQuestions += 1
-  yield* logTurn(session, "Waiting for the client to answer Letta's questions")
+  // Even a local dismissal replaces the form for this id. Wait for that operation
+  // to stop before deciding whether this receipt still needs an answer.
+  const ask = Effect.gen(function*(): Effect.fn.Return<QuestionOutcome> {
+    if (session.answeredQuestions.has(receipt.toolCallId)) return { _tag: "Declined" }
+    if (Questions.ambiguous(receipt)) {
+      yield* emit(deps, session, {
+        _tag: "Notice",
+        severity: "warning",
+        title: "Questions dismissed",
+        description: "Two questions had identical text. Letta could not tell their answers apart."
+      })
+      return { _tag: "Declined" }
+    }
+    if (Questions.asksForSecret(receipt)) {
+      yield* logTurn(session, "Letta posted a question that asks for a secret; it is not put in a form", "Info")
+      return { _tag: "Declined" }
+    }
+    yield* logTurn(session, "Waiting for the client to answer Letta's questions")
+    return yield* deps.client.askQuestions(session.id, Questions.request(receipt)).pipe(
+      TurnTrace.waiting(traceOf(session), "question", receipt.toolCallId),
+      Effect.tap((outcome) => logTurn(session, `The client settled Letta's questions: ${outcome._tag}`))
+    )
+  })
   yield* Operations.run(
     session.questions,
     receipt.toolCallId,
-    deps.client.askQuestions(session.id, Questions.request(receipt)).pipe(
-      Effect.ensuring(Effect.sync(() => {
-        session.openQuestions = Math.max(0, session.openQuestions - 1)
-      })),
-      TurnTrace.waiting(traceOf(session), "question", receipt.toolCallId)
-    ),
+    ask,
     {
-      onDone: (outcome) =>
-        logTurn(session, `The client settled Letta's questions: ${outcome._tag}`).pipe(
-          Effect.andThen(answerQuestions(deps, session, receipt, answersIn(receipt, outcome)))
-        ),
+      onDone: (outcome) => answerQuestions(deps, session, receipt, answersIn(receipt, outcome)),
       onStopped: (why) =>
         why === "interrupted"
           ? logTurn(session, "Letta's questions were interrupted").pipe(
             Effect.andThen(answerQuestions(deps, session, receipt, Option.none()))
           )
-          : Effect.void
+          : Effect.sync(() => {
+            session.openQuestions = Math.max(0, session.openQuestions - 1)
+          })
     }
   )
 })
@@ -801,8 +856,7 @@ const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame:
   // Letta started the turn of an answer lacp sent: its echo is the first of it.
   const otid = decodeDeltaOtid(frame.delta)
   if (Option.isSome(otid)) session.answers.delete(otid.value.otid)
-  if (Option.isSome(session.turn) && Turn.waitingForBackground(session.turn.value)) {
-    session.turn.value.phase = Turn.Phase.Held({ ...session.turn.value.phase, followUp: true })
+  if (Option.isSome(session.turn) && Turn.beginFollowUp(session.turn.value)) {
     yield* endWait(session, "background")
     yield* logTurn(session, "The background work reported back; following Letta's follow-up turn")
   }
@@ -852,7 +906,7 @@ const onDelta = Effect.fnUntraced(function*(deps: Deps, session: Session, frame:
           continue
         }
         turn.value.error = Option.some(item.message)
-        if (!Turn.started(turn.value) && item.clientMessageIds.includes(turn.value.clientMessageId)) {
+        if (!Turn.started(turn.value) && Arr.contains(item.clientMessageIds, turn.value.clientMessageId)) {
           yield* completeTurn(deps, session, {
             stopReason: "error",
             error: Option.some({ code: -32603, message: item.message })
@@ -920,7 +974,7 @@ export const interruptMcpCall = (session: Session, requestId: string): Effect.Ef
 
 const onDeviceStatus = Effect.fnUntraced(function*(deps: Deps, session: Session, frame: DeviceStatus) {
   const status = frame.device_status
-  const before = configOptions(session.settings)
+  const before = shownMode(session.settings)
   const mode = Option.flatMap(Option.fromUndefinedOr(status.current_permission_mode), decodePermissionMode)
   if (Option.isSome(mode)) session.settings.mode = mode
   const commands = Commands.fromDeviceStatus(status)
@@ -931,8 +985,11 @@ const onDeviceStatus = Effect.fnUntraced(function*(deps: Deps, session: Session,
   // A session's first report goes out with its setup, unless the client already has the setup.
   if (firstReport && !session.announced) return
   if (commandsChanged) yield* emit(deps, session, { _tag: "AvailableCommands", commands })
-  const after = configOptions(session.settings)
-  if (!Equal.equals(before, after)) yield* emit(deps, session, { _tag: "ConfigOptions", options: after })
+  // Device status can change only the permission mode. Do not build and
+  // compare two complete model catalogs for every status heartbeat.
+  if (before !== shownMode(session.settings)) {
+    yield* emit(deps, session, { _tag: "ConfigOptions", options: configOptions(session.settings) })
+  }
 })
 
 const onLoopStatus = (deps: Deps, session: Session, frame: LoopStatus) =>

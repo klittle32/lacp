@@ -9,8 +9,10 @@
  * request whether the image goes out, and reports no model's input types to a client, so lacp has nothing
  * to refuse or warn on.
  */
+import { NodePath } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Array as Arr, Effect, Fiber, Ref, Schema, String as Str } from "effect"
+import { Array as Arr, Effect, Fiber, Path, Ref, Schema, String as Str } from "effect"
+import { toLettaContent } from "../src/agent/Prompt.ts"
 import { idle, initializeHybrid, initializeV1, isInput, setupV1, setupV2, start, text } from "./helpers/AcpClient.ts"
 import * as Fake from "./helpers/FakeLetta.ts"
 import { png, wav } from "./helpers/Media.ts"
@@ -36,6 +38,18 @@ const assertRejected = (reply: any, media: string) =>
   })
 
 describe("prompt content", () => {
+  it.effect("decodes Windows drive and UNC paths and preserves invalid and non-file links", () =>
+    Effect.gen(function*() {
+      const content = yield* toLettaContent(
+        yield* Path.Path,
+        Arr.map(
+          ["file:///C:/a%20b%23.txt", "file://server/share/x", "file:///bad%zz", "https://example.com/x"],
+          (uri) => ({ type: "resource_link" as const, name: "fixture", uri })
+        )
+      )
+      assert.strictEqual(content, "@C:\\a b#.txt\n\n@\\\\server\\share\\x\n\n@file:///bad%zz\n\n@https://example.com/x")
+    }).pipe(Effect.provide(NodePath.layerWin32)))
+
   it.live("ACP v2: a prompt with text and audio is rejected whole, and the session carries on", () =>
     Effect.gen(function*() {
       const fake = yield* Fake.make
@@ -44,6 +58,10 @@ describe("prompt content", () => {
       // Not advertised: a client that checks (Zed) never sends audio.
       assert.deepStrictEqual(init.result.capabilities.session.prompt, { image: {}, embeddedContext: {} })
       const sessionId = (yield* client.request("session/new", { cwd: "/work" })).result.sessionId as string
+      // Session setup follows the response. Observe it before checking
+      // that the rejected prompt itself produces no updates.
+      yield* client.update((u) => u.sessionUpdate === "available_commands_update")
+      yield* client.dispatched
       const from = (yield* client.updates).length
 
       const media = wav(120)

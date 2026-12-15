@@ -73,7 +73,9 @@ export const unavailable = (error: LettaError) =>
 
 /** A failed request about `agentId`: Letta not having the agent, or any other failure. */
 export const agentFailure = (agentId: string, hint = "") => (error: LettaError) =>
-  isAgentNotFound(error) ? new AgentNotFound({ message: `Letta has no agent ${agentId}${hint}` }) : unavailable(error)
+  isAgentNotFound(error, agentId)
+    ? new AgentNotFound({ message: `Letta has no agent ${agentId}${hint}` })
+    : unavailable(error)
 
 export const configFailure = (configId: string, value: string) => (error: LettaError) =>
   isSettingRejected(error) ? new InvalidConfigValue({ configId, value }) : unavailable(error)

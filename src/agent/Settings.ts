@@ -100,6 +100,8 @@ const shownEffort = (settings: SessionSettings) =>
     })
   )
 
+export const shownMode = (settings: SessionSettings) => Option.getOrElse(settings.mode, () => DEFAULT_PERMISSION_MODE)
+
 /**
  * Model, effort and mode, in that order. Effort lists the levels of the
  * session's model, and those of every model for clients that show one
@@ -137,7 +139,7 @@ export const configOptions = (settings: SessionSettings): ReadonlyArray<ConfigOp
     name: "Mode",
     description: "When Letta Code asks before running tools",
     category: "mode",
-    currentValue: Option.getOrElse(settings.mode, () => DEFAULT_PERMISSION_MODE),
+    currentValue: shownMode(settings),
     options: Arr.map(MODES, (m) => ({ value: m.value, name: m.name, description: m.description }))
   })
   return options
