@@ -260,6 +260,7 @@ const t3Settings = (options: {
     LACP_PERMISSION_MODE: "unrestricted",
     LACP_LOG_FILE: options.logFile,
     LACP_LOG_LEVEL: "trace",
+    LACP_CAPTURE_WIRE: "true",
     LMSTUDIO_BASE_URL: options.modelUrl,
     LETTA_BASE_URL: "http://127.0.0.1:9",
     HOME: options.lettaHome,

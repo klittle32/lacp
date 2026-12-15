@@ -32,6 +32,7 @@ import {
   type Scope,
   Stream
 } from "effect"
+import * as WireTrace from "../WireTrace.ts"
 import {
   type FailureMessage,
   isNotification,
@@ -102,6 +103,7 @@ export const makePeer = Effect.fnUntraced(function*(
   options: PeerOptions = {}
 ): Effect.fn.Return<PeerShape, never, Transport | Scope.Scope> {
   const cancelMethod = options.cancelMethod ?? CancelRequest.name
+  const trace = yield* WireTrace.make
   const label = options.label ?? "acp"
   const transport = yield* Transport
   const fibers = yield* FiberSet.make()
@@ -169,7 +171,7 @@ export const makePeer = Effect.fnUntraced(function*(
 
   const sendLine = (message: Outgoing) =>
     encodeLine(message).pipe(
-      Effect.tap((line) => Effect.logTrace(`${label} ->`, line)),
+      Effect.tap((line) => trace(`${label} ->`, line)),
       Effect.flatMap((line) => transport.send(line)),
       Effect.mapError((error) =>
         RpcError.internal(
@@ -294,7 +296,7 @@ export const makePeer = Effect.fnUntraced(function*(
     "method" in item ? execute(dispatcher, item) : Effect.succeed(item)
 
   const handleLine = (dispatcher: Dispatcher, line: string): Effect.Effect<void> =>
-    Effect.logTrace(`${label} <-`, line).pipe(
+    trace(`${label} <-`, line).pipe(
       Effect.andThen(decodeLine(line)),
       Effect.matchEffect({
         onFailure: (error) => control.offer(write(failure(null, RpcError.parseError({ reason: error.message })))),
