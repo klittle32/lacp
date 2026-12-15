@@ -86,7 +86,7 @@ export class AgentResolver extends Context.Service<AgentResolver, {
         const response = yield* retrieved(conn, agentId).pipe(Effect.mapError(agentFailure(agentId, hint)))
         if (response.agent === null) {
           // success is optional. An error alongside a null agent is not confirmation of absence.
-          if (response.error) {
+          if (response.error !== undefined && response.error !== null && response.error !== "") {
             return yield* new AgentUnavailable({ message: response.error, auth: isAuthMessage(response.error) })
           }
           return yield* new AgentNotFound({ message: `Letta has no agent ${agentId}${hint}` })
