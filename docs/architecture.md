@@ -1007,8 +1007,9 @@ When that is a link to `letta.js`, the script is run with Node or Bun (`LACP_LET
 login in the system keychain only under Bun and in `~/.letta/settings.json` under Node, so `auto` follows the
 login (`letta/Login.ts`), with Node on Windows. It then spawns `letta [--backend …] server --listen
 ws://127.0.0.1:0` with the host's environment (minus ambient Letta session variables) and connects over WebSocket
-(`effect/socket`). Responses are correlated by `request_id`; all other frames are published to a `PubSub` that
-sessions subscribe to _before_ starting their runtime, so no replayed state is missed. If the process exits or the
+(`effect/socket`). Responses are correlated by `request_id`; the frame router subscribes each session
+before runtime startup to capture early replay. Once Letta confirms the conversation id, the router sends the
+session only that conversation's frames. Pending sessions filter their startup backlog against the confirmed id. If the process exits or the
 socket drops, active turns (and work Letta started on its own) end with an error and the next use starts a new
 App Server; sessions see the new
 `generation` and re-attach their runtimes.
