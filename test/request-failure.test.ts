@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { configFailure } from "../src/agent/Errors.ts"
 import { isAgentNotFound, LettaRequestFailed } from "../src/letta/Errors.ts"
+import * as LettaMessages from "./helpers/LettaMessages.ts"
 
 describe("App Server failure classification", () => {
   const failure = (reason: LettaRequestFailed["reason"], message: string, command = "update_model") =>
@@ -9,32 +10,30 @@ describe("App Server failure classification", () => {
   const classifyEffort = configFailure("reasoning_effort", "low")
 
   it("only maps an explicit value rejection to invalid config", () => {
-    assert.strictEqual(
-      classify(
-        failure(
-          "Rejected",
-          "Model not found. Provide a valid model_id from list_models or a model_handle."
-        )
-      )._tag,
-      "InvalidConfigValue"
-    )
+    assert.strictEqual(classify(failure("Rejected", LettaMessages.modelNotFound))._tag, "InvalidConfigValue")
     assert.strictEqual(
       classify(failure("Rejected", "Model not found. Provide a valid model_id...", "conversation_retrieve"))._tag,
       "AgentUnavailable"
     )
     assert.strictEqual(classify(failure("Rejected", "fetch failed: ECONNREFUSED"))._tag, "AgentUnavailable")
     assert.strictEqual(
-      classifyEffort(failure("Rejected", "Invalid reasoning effort 'low'", "conversation_update"))._tag,
-      "InvalidConfigValue"
-    )
-    assert.strictEqual(
       classifyEffort(
-        failure("CliFailure", "Invalid reasoning effort 'low'", "letta model set --conversation c --reasoning low")
+        failure("Rejected", LettaMessages.invalidReasoningEffort("low"), "conversation_update")
       )._tag,
       "InvalidConfigValue"
     )
     assert.strictEqual(
-      classifyEffort(failure("CliFailure", "Invalid reasoning effort 'low'", "doctor"))._tag,
+      classifyEffort(
+        failure(
+          "CliFailure",
+          LettaMessages.invalidReasoningEffort("low"),
+          "letta model set --conversation c --reasoning low"
+        )
+      )._tag,
+      "InvalidConfigValue"
+    )
+    assert.strictEqual(
+      classifyEffort(failure("CliFailure", LettaMessages.invalidReasoningEffort("low"), "doctor"))._tag,
       "AgentUnavailable"
     )
     assert.strictEqual(classify(failure("Rejected", "invalid model endpoint"))._tag, "AgentUnavailable")
@@ -44,19 +43,13 @@ describe("App Server failure classification", () => {
 
   it("recognizes Letta Code and Cloud missing-agent detail strings", () => {
     const id = "agent-11111111-2222-4333-8444-555555555555"
-    assert.isTrue(isAgentNotFound(failure("Rejected", `Agent ${id} not found`, "agent_retrieve"), id))
-    assert.isTrue(isAgentNotFound(failure("Rejected", `Agent with ID ${id} not found`, "agent_retrieve"), id))
+    assert.isTrue(isAgentNotFound(failure("Rejected", LettaMessages.agentNotFound(id), "agent_retrieve"), id))
+    assert.isTrue(isAgentNotFound(failure("Rejected", LettaMessages.agentNotFoundWithId(id), "agent_retrieve"), id))
     assert.isTrue(
-      isAgentNotFound(
-        failure("Rejected", `404 {"detail":"Agent with ID ${id} not found"}`, "agent_retrieve"),
-        id
-      )
+      isAgentNotFound(failure("Rejected", LettaMessages.agentNotFoundCloud(id), "agent_retrieve"), id)
     )
     assert.isFalse(
-      isAgentNotFound(
-        failure("Rejected", `404 {"detail":"Agent with ID ${id} not found"}`, "agent_retrieve"),
-        "agent-other"
-      )
+      isAgentNotFound(failure("Rejected", LettaMessages.agentNotFoundCloud(id), "agent_retrieve"), "agent-other")
     )
     assert.isFalse(isAgentNotFound(failure("Rejected", "404", "agent_retrieve"), id))
     assert.isFalse(

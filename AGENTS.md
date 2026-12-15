@@ -88,7 +88,7 @@ Do not add another allowed module without a reason written next to it in this fi
 ```sh
 npm install        # also patches tsc with the Effect Language Service (effect-tsgo patch)
 npm run check      # tsc (TypeScript 7) with Effect diagnostics
-npm run lint       # oxlint --disable-nested-config (does not load .repos/effect/.oxlintrc.json) + dprint + the Effect gate + check-rules
+npm run lint       # oxlint --disable-nested-config (does not load .repos/effect/.oxlintrc.json) + dprint + the Effect gate + check-rules + check-agent-mistakes
 npm run lint-fix   # oxlint --disable-nested-config --fix + dprint fmt
 npm test           # vitest
 npm run verify     # check, lint, test, and build
@@ -118,3 +118,17 @@ above. A boundary is a scoped `.oxlintrc.json` override, with the reason recorde
 - Letta App Server protocol knowledge lives in `src/letta/`. Decode leniently: Letta Code ships often.
 - Tests use `@effect/vitest` (`it.effect`, `it.live`). Prefer driving behaviour through `test/helpers/FakeLetta.ts`
   and `test/helpers/AcpClient.ts` over mocking internals.
+
+## Agent mistake gates
+
+Assume every contributor is an agent that copies the nearest example. These gates make the recurring mistakes
+impossible. Prefer architecture, then types, then a lint whose error names the fix, then a test; docs last.
+`npm run lint` runs `scripts/check-agent-mistakes.ts`. Proofs live in `test/agent-mistakes.test.ts`.
+
+| Mistake                                                        | Level                      | Enforcement                                                                                                                                                                                                |
+| -------------------------------------------------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Invented Letta failure strings (interrogate findings 1–2)      | Architecture + lint + test | Real samples in `test/helpers/LettaMessages.ts`; lint bans invented phrases; `it.fails` contracts ratchet the Errors.ts fix. Exception: `lacp-allow-invented-letta-message -- reason; expires YYYY-MM-DD`. |
+| One-way additive tests only (operator; findings 5 / 9)         | Lint                       | No sibling `test/foo-bar.test.ts` when `test/foo.test.ts` exists; `src/` changes must also modify a pre-existing test file.                                                                                |
+| Unpinned `session.finishing` / `answeredQuestions` (finding 9) | Lint (source pins)         | `SOURCE_PINS` in `scripts/agent-mistakes.ts` require those guards in `Agent.ts` / `Frames.ts`.                                                                                                             |
+
+Drop a row once the mistake cannot happen.
