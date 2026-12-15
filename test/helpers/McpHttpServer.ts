@@ -4,7 +4,7 @@
  * `node:http` stays here on purpose: `effecttsgo/node-builtin-import` maps that
  * module to `HttpClient`, which does not serve. See the override in `.oxlintrc.json`.
  */
-import { Effect, Schema } from "effect"
+import { Deferred, Effect, Schema } from "effect"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 
@@ -13,7 +13,9 @@ const encodeJson = (value: unknown) => Effect.runSync(Schema.encodeEffect(Json)(
 const decodeJson = (value: unknown) => Effect.runSync(Schema.decodeUnknownEffect(Json)(value))
 
 export interface HttpFixture {
-  readonly url: string
+  url: string
+  readonly held: Deferred.Deferred<void>
+  readonly aborted: Deferred.Deferred<void>
   /** The `mcp-session-id` header of every POST, in order. */
   readonly sessions: Array<string | undefined>
   /** The `mcp-protocol-version` header of every POST, in order. */
@@ -44,6 +46,11 @@ const answer = (message: any): HttpReply => {
         body: `event: message\ndata: ${result({ tools: [{ name: "search", inputSchema: { type: "object" } }] })}\n\n`
       }
     case "tools/call":
+      if (message.params.name === "empty") return { status: 202 }
+      if (message.params.name === "early") {
+        return { status: 200, headers: { "content-type": "text/event-stream" }, body: ": ping" }
+      }
+      if (message.params.name === "bad") return { status: 503, body: "private-response-secret" }
       return {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -69,7 +76,13 @@ const handleMcp = (fixture: HttpFixture) => (req: IncomingMessage, res: ServerRe
       }
       fixture.sessions.push(header("mcp-session-id"))
       fixture.versions.push(header("mcp-protocol-version"))
-      send(answer(decodeJson(body)))
+      const message: any = decodeJson(body)
+      if (message.method === "tools/call" && message.params.name === "hold") {
+        res.once("close", () => Deferred.doneUnsafe(fixture.aborted, Effect.void))
+        Deferred.doneUnsafe(fixture.held, Effect.void)
+        return
+      }
+      send(answer(message))
     })
   }
 }
@@ -77,7 +90,9 @@ const handleMcp = (fixture: HttpFixture) => (req: IncomingMessage, res: ServerRe
 /** A Streamable HTTP MCP endpoint: JSON for most replies, SSE for tools/list, 405 for GET. */
 export const startHttpServer = Effect.acquireRelease(
   Effect.callback<{ readonly fixture: HttpFixture; readonly server: Server }>((resume) => {
-    const fixture: { url: string; sessions: Array<string | undefined>; versions: Array<string | undefined> } = {
+    const fixture: HttpFixture = {
+      held: Deferred.makeUnsafe<void>(),
+      aborted: Deferred.makeUnsafe<void>(),
       url: "",
       sessions: [],
       versions: []
