@@ -110,7 +110,9 @@ const makeHost = (
         ? { LMSTUDIO_BASE_URL: backend.lmStudioUrl }
         : { LETTA_LOCAL_BACKEND_EXECUTOR: "deterministic-reflection" })
     }
-    const made = agent === "configured" || agent === "discovered" ? createAgent(letta, env, cwd, backend) : undefined
+    const made = agent === "configured" || agent === "discovered"
+      ? yield* createAgent(letta, env, cwd, backend)
+      : undefined
     if (agent === "discovered") {
       yield* fs.makeDirectory(path.join(cwd, ".letta"), { recursive: true })
       yield* fs.writeFileString(
@@ -376,8 +378,9 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 180_000)
 
-  it.live.skipIf(!bunAvailable)("runs Letta Code under Bun with LACP_LETTA_RUNTIME=bun", () =>
+  it.live("runs Letta Code under Bun with LACP_LETTA_RUNTIME=bun", (context) =>
     Effect.gen(function*() {
+      if (!(yield* bunAvailable)) context.skip()
       const { client, cwd } = yield* startReal("bun")
       yield* client.request("initialize", initializeV1)
       const created = yield* client.request("session/new", { cwd, mcpServers: [] })
@@ -1089,7 +1092,7 @@ describe.skipIf(letta === undefined)("end-to-end with Letta Code", () => {
         const lmStudioUrl = yield* serveScriptedModel(scriptedModel)
         const host = yield* makeHost({ _tag: "Model", lmStudioUrl })
         // A window a few long prompts fill: Letta Code compacts before the model request that would overflow it.
-        setContextWindow(letta, host.env, host.cwd, yield* Effect.fromNullishOr(host.agent), 40_000)
+        yield* setContextWindow(letta, host.env, host.cwd, yield* Effect.fromNullishOr(host.agent), 40_000)
         const compactions = (updates: ReadonlyArray<any>) =>
           Arr.filter(updates, (u) => u.sessionUpdate === "compaction_update")
         const live = yield* Effect.gen(function*() {

@@ -79,7 +79,6 @@ const NATIVE_ERRORS = new Set([
 const BANNED_NODE = new Set(["fs", "path", "child_process", "crypto", "http", "https", "timers"])
 
 const NODE_ALLOW: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  ["test/helpers/E2eProcess.ts", new Set(["child_process"])],
   ["test/helpers/McpHttpServer.ts", new Set(["http"])]
 ])
 

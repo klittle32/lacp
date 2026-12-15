@@ -80,7 +80,7 @@
         },
         "overrides": [
           {
-            "include": ["test/helpers/E2eProcess.ts", "test/helpers/McpHttpServer.ts"],
+            "include": ["test/helpers/McpHttpServer.ts"],
             "options": {
               "diagnosticSeverity": { "nodeBuiltinImport": "off" }
             }
