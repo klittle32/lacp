@@ -19,16 +19,7 @@ import {
   String as Str
 } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import {
-  type CapturedFrame,
-  captureFrames,
-  parseTraceLine,
-  PATH,
-  sanitizedFrames,
-  sanitizeFrame,
-  SECRET,
-  TEXT
-} from "../scripts/frame-fixtures.ts"
+import { captureFrames, PATH, sanitizedFrames, sanitizeFrame, SECRET, TEXT } from "../scripts/frame-fixtures.ts"
 import { idle, setupV2, text } from "./helpers/AcpClient.ts"
 import * as Fake from "./helpers/FakeLetta.ts"
 
@@ -113,11 +104,11 @@ describe("capture-frames command", () => {
       assert.sameMembers(yield* files, ["trace.log", "fixture.json"])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.live("leaves the output untouched when the trace is metadata only, malformed or empty", () =>
+  it.live("leaves the output untouched when the trace contains no Letta records", () =>
     Effect.gen(function*() {
       const { files, fs, input, out, run } = yield* setup
       const original = "[{\"direction\":\"sent\",\"frame\":{\"id\":\"original\"}}]\n"
-      for (const line of ["message=\"letta <-\" message=\"420 characters\"", "message=\"letta ->\" message={bad", ""]) {
+      for (const line of ["message=\"letta connected\"", ""]) {
         yield* fs.writeFileString(input, line)
         yield* fs.writeFileString(out, original)
         const error = yield* Effect.flip(run)
@@ -129,6 +120,74 @@ describe("capture-frames command", () => {
       yield* Effect.flip(run)
       assert.deepStrictEqual(yield* files, ["trace.log"])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("rejects malformed Letta records anywhere in a capture without publishing a partial fixture", () =>
+    Effect.gen(function*() {
+      const { files, fs, input, out, run } = yield* setup
+      const good = `message="letta <-" message={"type":"future_frame","event_seq":1}`
+      const bad = `message="letta ->" message={private-canary`
+      yield* fs.writeFileString(out, "original")
+      const invalid = [
+        "null",
+        "false",
+        "0",
+        `"420 characters"`,
+        "[]",
+        "{}",
+        `{"type":0}`,
+        `{"type":""}`,
+        `{"type":" "}`,
+        `"unterminated`,
+        `${yield* Schema.encodeEffect(Json)(`{"type":"input"}`)}junk`
+      ]
+      for (const log of [
+        ...Arr.map(invalid, (value) => `message="letta <-" message=${value}`),
+        bad,
+        `${bad}\n${good}`,
+        `${good}\n${bad}`,
+        `${good}\n${bad}\n${good}`,
+        `${good}\nmessage="letta <-`,
+        `${good}\nmessage="letta ->`,
+        `${good}\nmessage="letta ->"`,
+        `${good}\nmessage="letta <-" message="420 characters"`
+      ]) {
+        yield* fs.writeFileString(input, log)
+        const error = yield* Effect.flip(run)
+        assert.strictEqual(error._tag, "InvalidLettaFrame")
+        const line = Str.startsWith(log, good) ? 2 : 1
+        assert.isTrue(Str.includes(error.message, `line ${line}.`))
+        assert.isFalse(Str.includes(error.message, "private-canary"))
+        assert.strictEqual(yield* fs.readFileString(out), "original")
+        assert.sameMembers(yield* files, ["trace.log", "fixture.json"])
+      }
+      yield* fs.remove(out)
+      yield* Effect.flip(run)
+      assert.deepStrictEqual(yield* files, ["trace.log"])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("rejects invalid UTF-8 in a frame or at EOF without replacing the fixture", () =>
+    Effect.gen(function*() {
+      const { files, fs, input, out, run } = yield* setup
+      const encode = (text: string) => new TextEncoder().encode(text)
+      const good = encode(`message="letta <-" message={"type":"input"}\n`)
+      yield* fs.writeFileString(out, "original")
+      for (const tail of [
+        [...encode(`message="letta ->" message={"type":"`), 0xff, ...encode(`"}`)],
+        [0xc3]
+      ]) {
+        yield* fs.writeFile(input, Uint8Array.from([...good, ...tail]))
+        assert.strictEqual((yield* Effect.flip(run))._tag, "InvalidTraceEncoding")
+        assert.strictEqual(yield* fs.readFileString(out), "original")
+        assert.sameMembers(yield* files, ["trace.log", "fixture.json"])
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("ignores a direction in the second message of an unrelated log line", () =>
+    Effect.gen(function*() {
+      const log = `level=WARN message="Received a response for an unknown request id" message="letta ->"`
+      const bytes = Stream.succeed(new TextEncoder().encode(log))
+      assert.deepStrictEqual(yield* Stream.runCollect(sanitizedFrames(bytes)), [])
+    }))
 
   it.live("preserves the old fixture if writing the opening bracket, frame or closing bracket fails", () =>
     Effect.gen(function*() {
@@ -163,7 +222,7 @@ describe("capture-frames command", () => {
       const { files, fs, out, run } = yield* setup
       yield* fs.writeFileString(out, "original")
       const waiting = yield* Deferred.make<void>()
-      const first = new TextEncoder().encode("message=\"letta <-\" message={}\n")
+      const first = new TextEncoder().encode(`message="letta <-" message={"type":"input_response"}\n`)
       const blocked = Stream.fromEffect(Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Effect.never)))
       const fiber = yield* run.pipe(
         Effect.provideService(FileSystem.FileSystem, {
@@ -183,7 +242,7 @@ describe("frame fixtures", () => {
   it.effect("streaming capture handles single bytes and split lines", () =>
     Effect.gen(function*() {
       const log =
-        "message=\"letta ->\" message={\"type\":\"input\"}\r\nmessage=\"letta <-\" message={\"type\":\"input_response\"}"
+        "message=\"letta ->\" message={\"type\":\"input\"} x=1\r\nmessage=\"letta <-\" message={\"type\":\"input_response\"}"
       const bytes = new TextEncoder().encode(log)
       const chunks = Stream.fromIterable(bytes).pipe(Stream.map((byte) => Uint8Array.of(byte)))
       assert.deepStrictEqual(yield* Stream.runCollect(sanitizedFrames(chunks)), [
@@ -197,7 +256,7 @@ describe("frame fixtures", () => {
   ], ([sizes]) =>
     Effect.gen(function*() {
       // U+00A0 matches the whitespace in Bearer credentials. Replacement characters would yield TEXT instead.
-      const raw = yield* Schema.encodeEffect(Json)({ id: "kept", content: "Bearer\u00a0canary" })
+      const raw = yield* Schema.encodeEffect(Json)({ type: "future", id: "kept", content: "Bearer\u00a0canary" })
       const line = `message="letta <-" message=${yield* Schema.encodeEffect(Json)(raw)}\r\n`
       const bytes = new TextEncoder().encode(line)
       const split = bytes.indexOf(0xc2) + 1
@@ -210,7 +269,7 @@ describe("frame fixtures", () => {
       }
       chunks.push(bytes.subarray(offset, split), bytes.subarray(split))
       assert.deepStrictEqual(yield* Stream.runCollect(sanitizedFrames(Stream.fromIterable(chunks))), [
-        { direction: "received", frame: { id: "kept", content: SECRET } }
+        { direction: "received", frame: { type: "future", id: "kept", content: SECRET } }
       ])
     }))
 
@@ -236,14 +295,6 @@ describe("frame fixtures", () => {
         "received stream_delta",
         "received turn_finished"
       ])
-      assert.deepStrictEqual(
-        parseTraceLine("timestamp=2026-12-01T10:00:00.000Z level=DEBUG fiber=#2 message=\"Letta accepted the prompt\""),
-        Option.none()
-      )
-      assert.deepStrictEqual(
-        parseTraceLine("timestamp=2026-12-01T10:00:00.000Z level=TRACE fiber=#2 message=\"letta <-\" message=[] x=1"),
-        Option.some<CapturedFrame>({ direction: "received", frame: [] })
-      )
     }))
 
   it.effect("removes text, tool payloads, paths and secrets", () =>

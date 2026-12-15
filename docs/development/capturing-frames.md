@@ -40,7 +40,16 @@ The script reads the log file's format (logfmt, one line per entry). It does not
 npm run capture:frames -- ~/lacp-trace.log test/fixtures/my-case.json
 ```
 
-The output is a JSON array, in log order, of `{ "direction": "received" | "sent", "frame": … }`. `received` frames came from Letta; `sent` ones are lacp's commands. Log lines that are not frames are skipped.
+The output is a JSON array, in log order, of `{ "direction": "received" | "sent", "frame": … }`. A `received` frame came from Letta. A `sent` frame records an attempted command.
+
+The log must be valid UTF-8. Capture uses the first logfmt `message` field to identify the event and skips unrelated
+lines. Each `letta <-` or `letta ->` entry must contain a JSON object with a nonblank
+string `type`. Unknown types and fields are useful for debugging and go through the same sanitizer. Capture checks
+this minimum structure without requiring a known protocol version or a complete conversation.
+
+A missing payload, a size-only entry or a malformed frame anywhere in the log fails the entire capture. The error
+reports the line number without echoing the payload. Invalid UTF-8 fails before line parsing. In either case, start
+a fresh log with raw capture enabled.
 
 Capture writes a temporary file beside the destination and replaces the fixture only after closing a complete,
 nonempty result. On POSIX, new and replacement fixtures are private to the owner (`0600`). If the log is empty,
