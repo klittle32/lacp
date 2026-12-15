@@ -7,6 +7,7 @@ import {
   Effect,
   Logger,
   Option,
+  Path,
   PubSub,
   Queue,
   References,
@@ -315,7 +316,7 @@ describe("MCP catalogs", () => {
       assert.strictEqual(calls, 3)
     }).pipe(Effect.provide(NodeServices.layer)))
 
-  it.effect("caps retry delays and stops retrying when the connection closes", () =>
+  it.effect("caps retry delays and stops retrying when its scope closes", () =>
     Effect.gen(function*() {
       let calls = 0
       const entered = yield* Deferred.make<void>()
@@ -338,4 +339,23 @@ describe("MCP catalogs", () => {
       yield* TestClock.adjust("2 minutes")
       assert.strictEqual(calls, 9)
     }).pipe(Effect.provide(NodeServices.layer)))
+
+  it.effect("stops listing once the server's connection closes", () => {
+    const lines: Array<string> = []
+    return Effect.gen(function*() {
+      const path = yield* Path.Path
+      const fixture = yield* path.fromFileUrl(new URL("./fixtures/mcp-server.mjs", import.meta.url))
+      const args = [fixture, "--exit-after-reveal"]
+      const mcp = yield* connect({ _tag: "Stdio", name: "dying", command: process.execPath, args, env: {} }, options)
+      // The server announces a change and exits before it can be listed.
+      yield* mcp.callTool("reveal", {}, "5 seconds")
+      const closed = yield* Effect.flip(mcp.callTool("echo", { text: "after exit" }, "5 seconds"))
+      assert.strictEqual(closed.message, "Connection closed")
+      yield* TestClock.adjust("10 minutes")
+      assert.isAtMost(Arr.filter(lines, (line) => Str.includes(line, "tools/list failed")).length, 1)
+    }).pipe(
+      Effect.provide(NodeServices.layer),
+      Effect.provide(Logger.layer([Logger.map(Logger.formatLogFmt, (line) => void lines.push(line))]))
+    )
+  })
 })
