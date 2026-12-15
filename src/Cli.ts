@@ -10,7 +10,7 @@
  * Every flag falls back to an environment variable, so editors can configure
  * the server through `env` alone.
  */
-import { Array as Arr, Config, Console, Duration, Effect, Layer, Option, type Redacted, Schema } from "effect"
+import { Array as Arr, Config, Console, Duration, Effect, Layer, Option, Redacted, Schema, String as Str } from "effect"
 import { Command, Flag } from "effect/cli"
 import * as Digest from "effect/crypto/Digest"
 import * as SecureRandom from "effect/crypto/SecureRandom"
@@ -58,7 +58,7 @@ const flags = {
     literals(AuthMode.literals),
     "How Letta Code authenticates: host (use the host's own setup), cloud-oauth (`letta setup` login), " +
       "api-key (LETTA_API_KEY), or local (on-device backend)."
-  ).pipe(Flag.withDefault<AuthMode>("host")),
+  ).pipe(Flag.withDefault<AuthMode>(LacpConfig.defaults.auth)),
   agentId: envFlag(
     Flag.String("agent-id"),
     "LETTA_AGENT_ID",
@@ -89,7 +89,7 @@ const flags = {
     literals(LettaRuntime.literals),
     "Runtime for Letta Code: auto (Node while ~/.letta/settings.json holds your login, else Bun if installed), " +
       "node, or bun. Letta Code keeps its login in the system keychain only under Bun."
-  ).pipe(Flag.withDefault<LettaRuntime>("auto")),
+  ).pipe(Flag.withDefault<LettaRuntime>(LacpConfig.defaults.lettaRuntime)),
   appServerUrl: envFlag(
     Flag.String("app-server-url"),
     "LACP_APP_SERVER_URL",
@@ -101,26 +101,26 @@ const flags = {
     "LACP_ACP_VERSION",
     literals(AcpVersion.literals),
     "Highest ACP protocol version to negotiate (2 = draft v2 when the client asks)."
-  ).pipe(Flag.withDefault<AcpVersion>("2")),
+  ).pipe(Flag.withDefault<AcpVersion>(LacpConfig.defaults.maxAcpVersion === 1 ? "1" : "2")),
   echoPrompts: envFlag(
     Flag.Boolean("echo-prompts"),
     "LACP_ECHO_PROMPTS",
     Config.Boolean,
     "ACP v2 sends each prompt back as a user_message. On by default. T3 Nightly finishes the turn from it."
-  ).pipe(Flag.withDefault(true)),
+  ).pipe(Flag.withDefault(LacpConfig.defaults.echoPrompts)),
   waitForBackground: envFlag(
     Flag.Boolean("wait-for-background"),
     "LACP_WAIT_FOR_BACKGROUND",
     Config.Boolean,
     "Keep a turn open until background subagents it started report back (--no-wait-for-background to end it " +
       "right away)."
-  ).pipe(Flag.withDefault(true)),
+  ).pipe(Flag.withDefault(LacpConfig.defaults.waitForBackground)),
   startupTimeout: envFlag(
     Flag.Int("startup-timeout"),
     "LACP_STARTUP_TIMEOUT",
     Config.Int,
     "Seconds to wait for the Letta Code App Server to start."
-  ).pipe(Flag.withDefault(60)),
+  ).pipe(Flag.withDefault(Duration.toSeconds(LacpConfig.defaults.startupTimeout))),
   logFile: envFlag(
     Flag.String("log-file"),
     "LACP_LOG_FILE",
@@ -143,7 +143,13 @@ const configLayer = (input: Flags) =>
   Layer.effect(
     LacpConfig,
     Effect.gen(function*() {
-      const apiKey: Option.Option<Redacted.Redacted> = yield* Config.option(Config.Redacted("LETTA_API_KEY"))
+      if (input.startupTimeout <= 0) {
+        return yield* new InvalidConfiguration({ message: "--startup-timeout must be a positive number of seconds" })
+      }
+      const apiKey = Option.filter(
+        yield* Config.option(Config.Redacted("LETTA_API_KEY")),
+        (value) => Str.isNonEmpty(Str.trim(Redacted.value(value)))
+      )
       if (input.auth === "api-key" && Option.isNone(apiKey)) {
         return yield* new InvalidConfiguration({ message: "--auth api-key requires LETTA_API_KEY to be set" })
       }

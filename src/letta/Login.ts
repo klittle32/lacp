@@ -20,7 +20,8 @@ const Settings = Schema.Struct({
 })
 const decodeSettings = Schema.decodeUnknownOption(Schema.fromJsonString(Settings))
 
-const isNonEmptyString = (value: unknown): value is string => Predicate.isString(value) && value !== ""
+const isNonEmptyString = (value: unknown): value is string =>
+  Predicate.isString(value) && Str.isNonEmpty(Str.trim(value))
 
 /** Whether `LETTA_API_KEY` is set (to something) in `env`. */
 export const hasEnvironmentKey = (env: Readonly<Record<string, string | undefined>>): boolean =>
@@ -102,11 +103,12 @@ export const keychainInUse = (platform: string, env: Readonly<Record<string, str
 
 /**
  * Whether the macOS keychain holds Letta Code's login. `None` on other
- * platforms, where this is not checked.
+ * platforms and whenever a probe cannot establish presence or absence.
  */
 export const inKeychain = Effect.fnUntraced(function*(platform: string) {
   if (platform !== "darwin") return Option.none<boolean>()
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  let uncertain = false
   for (const account of KEYCHAIN_ACCOUNTS) {
     // Without -g or -w, `security` only looks the item up; it never reads the secret.
     const code = yield* spawner.exitCode(
@@ -115,8 +117,10 @@ export const inKeychain = Effect.fnUntraced(function*(platform: string) {
         stdout: "ignore",
         stderr: "ignore"
       })
-    ).pipe(Effect.orElseSucceed(() => -1))
-    if (code === 0) return Option.some(true)
+    ).pipe(Effect.option, Effect.timeoutOption("1 second"), Effect.map(Option.flatten))
+    if (Option.exists(code, (value) => value === 0)) return Option.some(true)
+    // macOS security exits with the low byte of errSecItemNotFound (-25300).
+    if (!Option.exists(code, (value) => value === 44)) uncertain = true
   }
-  return Option.some(false)
+  return uncertain ? Option.none<boolean>() : Option.some(false)
 })
