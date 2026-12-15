@@ -191,6 +191,19 @@ const runDoctor = Effect.fnUntraced(function*(root: string, evidence: string, la
   }
 })
 
+/** Prints the doctor's verdict. Only a missing Letta install is a failure the run records and survives. */
+const doctorVerdict = Effect.fnUntraced(function*(
+  doctor: { readonly ok: boolean; readonly lettaMissing: boolean },
+  evidence: string
+) {
+  yield* Console.log(
+    doctor.ok ? "doctor: pass" : doctor.lettaMissing ? "doctor: LettaNotFound (recorded)" : "doctor: fail"
+  )
+  if (!doctor.ok && !doctor.lettaMissing) {
+    return yield* new VerifyFailed({ message: `doctor failed; see ${evidence}` })
+  }
+})
+
 const runDrive = Effect.fnUntraced(function*(root: string, evidence: string, feature: Exclude<FeatureId, "doctor">) {
   const path = yield* Path.Path
   const drive = drives[feature]
@@ -302,15 +315,8 @@ const prove = Effect.fnUntraced(function*(feature: FeatureId, runIdOption: Optio
   yield* Console.log(`run-id: ${runId}`)
   yield* Console.log(`evidence: ${dirs.evidence}`)
   yield* Console.log(`scratch: ${dirs.scratch}`)
-  yield* Console.log(
-    feature === "doctor"
-      ? (doctor.ok ? "doctor: pass" : doctor.lettaMissing ? "doctor: LettaNotFound (recorded)" : "doctor: fail")
-      : `feature ${feature}: pass (harness FakeLetta)`
-  )
-  if (feature === "doctor" && !doctor.ok && !doctor.lettaMissing) {
-    return yield* new VerifyFailed({ message: `doctor failed; see ${dirs.evidence}` })
-  }
-  return yield* Effect.void
+  if (feature === "doctor") return yield* doctorVerdict(doctor, dirs.evidence)
+  yield* Console.log(`feature ${feature}: pass (harness FakeLetta)`)
 })
 
 const driveOnly = Effect.fnUntraced(function*(feature: FeatureId, runIdOption: Option.Option<string>) {
@@ -357,9 +363,7 @@ const doctorOnly = Effect.fnUntraced(function*(runIdOption: Option.Option<string
     commands: [`${process.execPath} ${lacp} doctor`]
   })
   yield* Console.log(`evidence: ${dirs.evidence}`)
-  yield* Console.log(
-    doctor.ok ? "doctor: pass" : doctor.lettaMissing ? "doctor: LettaNotFound (recorded)" : "doctor: fail"
-  )
+  yield* doctorVerdict(doctor, dirs.evidence)
 })
 
 const cleanup = Effect.fnUntraced(function*(runId: string) {
