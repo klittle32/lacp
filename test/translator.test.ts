@@ -1,6 +1,6 @@
 import { NodePath } from "@effect/platform-node"
 import { assert, describe, expect, it } from "@effect/vitest"
-import { Array as Arr, Effect, Option, Path, Schema } from "effect"
+import { Array as Arr, Effect, Option, Path, Schema, String as Str } from "effect"
 import * as Translator from "../src/letta/Translator.ts"
 
 const make = Effect.gen(function*() {
@@ -13,6 +13,17 @@ const encodeJson = (value: unknown) => Effect.runSync(Schema.encodeEffect(Json)(
 
 const events = (items: ReadonlyArray<Translator.TranslatedEvent>) =>
   Arr.flatMap(items, (item) => (item._tag === "Event" ? [item.event] : []))
+
+const inputs = (t: Translator.Translator, id: string, parts: ReadonlyArray<string>) =>
+  Arr.flatMap(parts, (part) =>
+    Arr.flatMap(
+      events(t.delta({
+        message_type: "tool_call_message",
+        id,
+        tool_call: { tool_call_id: id, name: "test", arguments: part }
+      })),
+      (e) => e._tag === "ToolCall" && e.patch.rawInput !== undefined ? [e.patch.rawInput] : []
+    ))
 
 describe("Translator", () => {
   it.effect("keys assistant and reasoning fragments by otid and drops replays", () =>
@@ -55,6 +66,134 @@ describe("Translator", () => {
         rawInput: { file_path: "src/index.ts", offset: 10, limit: 5 },
         status: "pending"
       })
+    }))
+
+  it.effect("every split of a nested argument produces exactly one complete input", () =>
+    Effect.gen(function*() {
+      const t = yield* make
+      const input = { outer: [{ item: "x\"}\\{☃" }] }
+      const value = yield* Schema.encodeEffect(Json)(input)
+      for (let i = 1; i < value.length; i++) {
+        for (let j = i; j < value.length; j++) {
+          const parts = [Str.slice(value, 0, i), Str.slice(value, i, j), Str.slice(value, j)]
+          assert.deepStrictEqual(inputs(t, `${i}-${j}`, parts), [input])
+        }
+      }
+    }))
+
+  it.effect("never treats the suffix of malformed arguments as a new input", () =>
+    Effect.gen(function*() {
+      const t = yield* make
+      assert.deepStrictEqual(inputs(t, "c", ["}", "{\"x\":", "1}"]), [])
+      for (const prefix of ["x", "\u00a0", "[]", "{\"x\":]}", "{\"x\":\"\\q\"}", "{}junk", "{\"unfinished\":"]) {
+        assert.deepStrictEqual(inputs(t, prefix, [prefix, "{\"ok\":true}"]), [], prefix)
+      }
+    }))
+
+  it.effect("accepts JSON whitespace, escapes and split surrogate pairs one code unit at a time", () =>
+    Effect.gen(function*() {
+      const t = yield* make
+      const text = " \t\r\n{\"x\":[[[{\"emoji\":\"🌍\",\"escape\":\"\\u007d\"}]]]} \n"
+      assert.deepStrictEqual(inputs(t, "c", Str.split(text, "")), [{ x: [[[{ emoji: "🌍", escape: "}" }]]] }])
+      assert.deepStrictEqual(inputs(t, "empty", [" ", "{", "}", "\n"]), [{}])
+    }))
+
+  it.effect.prop("publishes generated objects only when complete, regardless of fragment sizes", {
+    input: Schema.JsonObject,
+    sizes: Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32 })))
+  }, ({ input, sizes }) =>
+    Effect.gen(function*() {
+      const t = yield* make
+      const value = yield* Schema.encodeEffect(Json)(input)
+      let offset = 0
+      for (const size of sizes) {
+        if (offset + size >= value.length) break
+        assert.deepStrictEqual(inputs(t, "valid", [Str.slice(value, offset, offset + size)]), [])
+        offset += size
+      }
+      const expected = yield* Schema.decodeEffect(Json)(value)
+      assert.deepStrictEqual(inputs(t, "valid", [Str.slice(value, offset)]), [expected])
+    }))
+
+  it.effect.prop("never accepts a generated object after an invalid prefix", {
+    prefix: Schema.Literals(["}", "[}", "{\"a\":}", "null", "!", "\u00a0"]),
+    input: Schema.JsonObject
+  }, ({ prefix, input }) =>
+    Effect.gen(function*() {
+      const t = yield* make
+      const value = yield* Schema.encodeEffect(Json)(input)
+      assert.deepStrictEqual(inputs(t, "invalid", [prefix, value]), [])
+    }))
+
+  it.effect("a tool start supersedes an incomplete stream with its full arguments", () =>
+    Effect.gen(function*() {
+      const t = yield* make
+      t.delta({
+        message_type: "tool_call_message",
+        id: "x",
+        tool_call: { tool_call_id: "c", name: "Read", arguments: "{\"file_path\":\"par" }
+      })
+      const [started] = events(t.delta({
+        message_type: "client_tool_start",
+        tool_call_id: "c",
+        tool_args: "{\"file_path\":\"final\"}"
+      }))
+      assert.deepStrictEqual(started?._tag === "ToolCall" && started.patch.rawInput, { file_path: "final" })
+    }))
+
+  it.effect("isolates interleaved calls and accepts snapshots after bad arguments", () =>
+    Effect.gen(function*() {
+      const t = yield* make
+      assert.deepStrictEqual(inputs(t, "a", ["{\"x\":"]), [])
+      assert.deepStrictEqual(inputs(t, "b", ["}", "{\"x\":2}"]), [])
+      assert.deepStrictEqual(inputs(t, "a", ["1}"]), [{ x: 1 }])
+      assert.deepStrictEqual(inputs(t, "a", ["}", "{}"]), [])
+      const [start] = events(t.delta({ message_type: "client_tool_start", tool_call_id: "b", tool_args: "{\"x\":3}" }))
+      assert.deepStrictEqual(start?._tag === "ToolCall" && start.patch.rawInput, { x: 3 })
+      assert.deepStrictEqual(inputs(t, "b", ["{\"x\":4}"]), [])
+
+      assert.deepStrictEqual(inputs(t, "c", ["{\"x\":}"]), [])
+      const { request } = t.permission({
+        subtype: "can_use_tool",
+        tool_name: "test",
+        input: { x: 5 },
+        tool_call_id: "c"
+      })
+      assert.deepStrictEqual(request.toolCall.rawInput, { x: 5 })
+      assert.deepStrictEqual(inputs(t, "c", ["{\"x\":6}"]), [])
+    }))
+
+  it.effect("keeps the last decoded input when a start snapshot is absent or malformed", () =>
+    Effect.gen(function*() {
+      const t = yield* make
+      for (const id of ["absent", "malformed"]) {
+        assert.deepStrictEqual(inputs(t, id, ["{\"x\":1}"]), [{ x: 1 }])
+        const [start] = events(t.delta({
+          message_type: "client_tool_start",
+          tool_call_id: id,
+          ...(id === "absent" ? {} : { tool_args: "{\"x\":" })
+        }))
+        assert.deepStrictEqual(start?._tag === "ToolCall" && start.patch.rawInput, { x: 1 })
+        assert.deepStrictEqual(inputs(t, id, ["2}"]), [])
+      }
+    }))
+
+  it.effect("drops late arguments after a result and clears unfinished streams at cancellation", () =>
+    Effect.gen(function*() {
+      const t = yield* make
+      assert.deepStrictEqual(inputs(t, "done", ["{\"x\":"]), [])
+      t.delta({
+        message_type: "tool_return_message",
+        id: "result",
+        tool_call_id: "done",
+        status: "success",
+        tool_return: "ok"
+      })
+      assert.deepStrictEqual(inputs(t, "done", ["{\"x\":1}"]), [])
+      assert.isFalse(t.isOpen("done"))
+      assert.deepStrictEqual(inputs(t, "cancelled", ["{\"x\":"]), [])
+      t.finishTurn("cancelled")
+      assert.deepStrictEqual(inputs(t, "cancelled", ["{\"fresh\":true}"]), [{ fresh: true }])
     }))
 
   it.effect("completes tools with their output and status", () =>

@@ -237,12 +237,6 @@ export class AcpServer extends Context.Service<AcpServer, {
 
       // --- v2 ---------------------------------------------------------------
 
-      /** v2 `session/resume` must report the current foreground state before responding. */
-      const snapshot = (sessionId: string) =>
-        agent.foreground(sessionId).pipe(
-          Effect.flatMap((state) => client.emit(sessionId, { _tag: "State", state }))
-        )
-
       /**
        * A v2 request's `additionalDirectories` as the session's roots. A path
        * that is not absolute is `-32602`, and nothing is opened: the spec says
@@ -360,7 +354,7 @@ export class AcpServer extends Context.Service<AcpServer, {
                     mcpServers
                   }))
                 ),
-                Effect.tap((setup) => snapshot(setup.sessionId)),
+                Effect.tap((setup) => agent.snapshot(setup.sessionId)),
                 Effect.map((setup) => ({
                   configOptions: ProjectV2.configOptions(setup.configOptions, everyModel),
                   availableCommands: ProjectV2.commands(setup.commands)

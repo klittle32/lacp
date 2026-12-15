@@ -88,7 +88,7 @@ G14; the order here is by effect on users.
 | R4  | `session/cancel` does not answer prompts held behind the turn with `-32800`.                                | A follow-up sent during a turn still runs after Stop.                                   | no         |
 | R5  | Replay rebuilds messages from chunks without first sending the message emptied.                             | A client that already holds the messages shows doubled text.                            | no         |
 | R6  | A turn stays `running` while only background work remains. The spec wants `idle` plus a `background` list.  | Deliberate (`waitForBackground`), for clients that hide agent-started turns.            | no         |
-| R7  | The prompt echo can be switched off (`--no-echo-prompts`, `LACP_ECHO_PROMPTS=false`). The default conforms. | Off: a T3 Code turn never ends (#8) and Zed shows no user message.                      | no         |
+| R7  | The prompt echo can be switched off (`--no-echo-prompts`, `LACP_ECHO_PROMPTS=false`). The default conforms. | Off: T3 gets only the id (#41) and Zed shows no user message.                           | no         |
 | R8  | Replay stops at 1,000 messages and says nothing.                                                            | Older history is missing with no sign. `loadSession` now reports it; nothing uses that. | #14        |
 | R9  | A repeated `initialize` is always refused.                                                                  | A client that downgrades by repeating fails. None does today.                           | no         |
 | R10 | Unadvertised content is accepted: an `audio` block becomes a text note.                                     | The client is not told audio is unsupported.                                            | partly #20 |
@@ -162,10 +162,10 @@ These came out of the T3 Code reading and are not confirmed by a run unless the 
 
 - The spec requires the agent to report the inserted user message, with the `messageId` of the prompt
   response. lacp does this by default, and the two ids are equal.
-- `--no-echo-prompts` and `LACP_ECHO_PROMPTS=false` are a nonstandard opt-out. With it off, a T3 Code turn
-  never finalizes (T3 Code ends a turn only if a user message arrived before `idle`), and Zed shows no user
-  message at all, because Zed draws the user's message only from the echo. Nothing in the reviewed clients
-  needs the opt-out.
+- `--no-echo-prompts` and `LACP_ECHO_PROMPTS=false` are a nonstandard opt-out. T3 Code ignores `idle` until
+  a user message arrives (#8). Since #41, the `requiresPromptUpdate` quirk sends T3 Code a `user_message`
+  with just the receipt's id when echoes are off. Omitting `content` leaves T3's copy intact. Zed still
+  shows no user message with echoes off because it draws the user's message only from the echo.
 - Regression check: `test/acp-server.test.ts`, "v2" prompt tests, asserts that the `user_message` echo precedes
   the `running` state and carries the receipt's `messageId`; `test/e2e.test.ts` asserts the same against a
   real Letta Code. Order matters as well as presence: T3 Code ignores an echo that arrives after `idle`.

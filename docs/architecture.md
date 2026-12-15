@@ -92,6 +92,11 @@ the chosen model and effort to the new conversation, and records the conversatio
 status then supplies the session's real commands. A session lock serializes this with config changes made
 meanwhile.
 
+Session setup registers command updates and MCP failure notices with the request's `afterResponse`. Registration
+closes when the handler exits, including for children that inherited its context. The peer dispatches each
+successful response's follow-ups at most once, after the local stdout sink consumes the whole reply or batch.
+An interrupted dispatch can leave work unfinished. Only the client knows when it has received a reply.
+
 Opening and closing a session id take a lock of that id, and so does looking a session up for a prompt or config
 change: a request for a session that is still opening waits for it, instead of finding it without its runtime and
 giving it a new conversation. A close can be cancelled while it waits for the session's turn to end, which leaves
@@ -676,10 +681,13 @@ Cancellation sends `abort_message` and ends the turn as soon as Letta acknowledg
 of an aborted turn only once the model request settles, which takes as long as the model stays silent. If Letta
 has nothing to abort and never reports the end of the turn, the turn is ended locally after 15 seconds. Either way
 the turn's late output and end are dropped. A queued input (Letta still finishing earlier work) only counts as
-started once Letta dequeues or echoes it, so a `turn_finished` for the earlier work cannot end the new turn. These
-rules are the turn's phases in `src/agent/Turn.ts`: Submitted (sent, not yet acknowledged), Queued, Running, and
-Held (waiting for background work). A Submitted turn is not cancelled until Letta has answered its `input` (see
-"A prompt interrupted while it is inserted").
+started once Letta dequeues or echoes it, so a `turn_finished` for the earlier work cannot end the new turn.
+
+A turn stays Submitted until Letta accepts its `input` and lacp publishes the prompt echo and running state.
+Replay can hold those updates after acknowledgement. Each buffered finish records whether a matching start
+had arrived **before that finish**. For a queued input, only a finish after that start belongs to the prompt.
+An immediately started input needs no separate start signal. The other phases in `src/agent/Turn.ts` are
+Queued, Running and Held (waiting for background work).
 
 ### Compactions
 
@@ -898,8 +906,8 @@ cannot take it back, so the prompt is treated as inserted from the moment its `i
   until it has the turn's handle: the `input` call, the idempotency record, the "told" directories, the
   `user_message` and `running`. Before that it is interruptible only where the table says "withdrawn". An
   interrupt in between used to leave a turn Letta ran with nobody to end it, and the session stayed `running`.
-- **A cancel waits for Letta's answer.** A turn that is `Submitted` is not ended by `Agent.cancel`: the cancel is
-  noted on the turn (`cancelRequested`) and applied when the receipt arrives. Ending it earlier reported an `idle`
+- **A cancel waits for publication.** A cancel while the turn is `Submitted` is recorded on the turn
+  (`cancelRequested`) and applied once lacp has announced the accepted turn. Ending it earlier reported an `idle`
   for a turn that had no `running`, and the receipt then reported `running` with nothing left to end it.
 - **Accepted:** the prompt is inserted as usual (`user_message`, `running`, its key recorded), then cancelled as
   any accepted turn is: `abort_message`, and `idle` with `cancelled`. v2 answers the prompt with its receipt
@@ -1058,18 +1066,25 @@ tools_.
 1. `acp/Mcp.ts` decodes the version-specific entries; SSE servers, servers offered over ACP (`type: "acp"`, not
    advertised: decision 0002, #16) and malformed entries are skipped, each with a warning that names the server and
    the transport and none of its other fields.
-2. While the Letta connection is prepared, `Bridge.connectAll` connects every server concurrently, each in its own
-   scope forked from the session's (so closing the session stops the servers). The MCP client reuses the JSON-RPC
-   peer over an MCP transport and answers `ping` and `roots/list` (the session's working directory). A server that
-   fails or takes longer than 30 seconds is reported as a warning notice and left out.
+2. While the Letta connection is prepared, `Bridge.connectAll` starts up to four servers at a time in the
+   configured order. Each gets a child scope so closing the session stops the servers. The MCP client reuses
+   the JSON-RPC peer over an MCP transport and answers `ping` and `roots/list` (the session's working directory).
+   A server that fails or takes longer than 30 seconds is reported as a warning notice and left out.
 3. `runtime_start` carries the tools as `external_tools`, named `mcp__<server>__<tool>` (sanitized, at most 64
-   characters) with `auto_background: false` and Letta's maximum timeout.
+   characters) with `auto_background: false` and Letta's maximum timeout. Each name stays reserved for the
+   original connection and tool throughout the bridge's lifetime, even after removal. Connection slots distinguish
+   servers with identical labels. A conflicting name gets a suffix. If the suffix is also taken, the established
+   owner keeps its route. Duplicate definitions of the same tool on one connection are skipped.
 4. Letta sends `external_tool_call_request` frames on the runtime's channel; the session runs the call with
    `tools/call` and answers with `external_tool_call_response`. Errors become `is_error` results. Each call is
    kept under its `request_id` (`agent/Operations.ts`): interrupting one (`Frames.interruptMcpCall`) or closing
    the session sends the server `notifications/cancelled` and still answers Letta once, with an error result.
-5. On `notifications/tools/list_changed` the client refreshes its list and the session sends
-   `runtime_external_tools_update` (when Letta Code advertises that capability).
+5. Each connection lists tools serially. A single pending signal covers any number of
+   `notifications/tools/list_changed` messages received during a listing. A cursor remaining after 50 pages
+   means the listing failed. Initial failures leave the server out. A later failure keeps the last complete
+   catalog and retries from page one until success or scope closure. The delay starts at one second and doubles
+   up to 30 seconds. When the catalog changes, the session sends `runtime_external_tools_update` if Letta Code
+   advertises that capability.
 
 Tool calls are presented with the MCP tool's title and its `readOnlyHint`, through the translator's
 `externalTool` hook.
