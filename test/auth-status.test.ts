@@ -13,6 +13,7 @@ import {
   FileSystem,
   Layer,
   Logger,
+  Number as Num,
   Option,
   Path,
   pipe,
@@ -403,11 +404,12 @@ describe("auth/status_update", () => {
     Effect.gen(function*() {
       const fake = yield* Fake.make
       const up = yield* Deferred.make<LettaConnection>()
+      const attempts = yield* Ref.make(0)
       const client = yield* startWith(
         Layer.succeed(
           LettaAppServer,
           LettaAppServer.of({
-            connection: Deferred.await(up),
+            connection: Ref.update(attempts, Num.increment).pipe(Effect.andThen(Deferred.await(up))),
             warmup: Effect.void,
             cli: fake.cli,
             runtime: Effect.succeedSome("node"),
@@ -418,9 +420,13 @@ describe("auth/status_update", () => {
       )
       yield* client.request("initialize", initializeHybrid)
       const asked = yield* client.start("auth/status")
+      const concurrent = yield* client.start("auth/status")
       const tick = Effect.yieldNow.pipe(Effect.andThen(TestClock.adjust("1 second")))
       const status = yield* Effect.raceFirst(asked.response, Effect.forever(tick))
       assert.deepStrictEqual(status.result, { state: "unknown" })
+      const second = yield* Effect.raceFirst(concurrent.response, Effect.forever(tick))
+      assert.deepStrictEqual(second.result, status.result)
+      assert.strictEqual(yield* Ref.get(attempts), 1)
 
       const update = yield* Effect.forkChild(client.next((m) => m.method === "auth/status_update"))
       yield* Effect.yieldNow

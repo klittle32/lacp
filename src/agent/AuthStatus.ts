@@ -21,7 +21,7 @@
  * An expired or revoked credential is therefore found at the next session
  * request Letta refuses, not before.
  */
-import { Context, Duration, Effect, Fiber, FileSystem, Layer, Match, Option, Path, Ref } from "effect"
+import { Context, Duration, Effect, Fiber, FileSystem, Layer, Match, Option, Path, Ref, SynchronizedRef } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { LacpConfig } from "../Config.ts"
 import { Host } from "../Host.ts"
@@ -223,23 +223,46 @@ export class AuthStatus extends Context.Service<AuthStatus, {
         }))
       )
 
-      const current = Effect.gen(function*() {
-        if (Option.isNone(chosenBackend)) {
-          const looking = yield* Effect.forkIn(learnBackend, layerScope)
-          const answered = yield* Fiber.join(looking).pipe(Effect.timeoutOption(LETTA_WAIT))
-          if (Option.isNone(answered)) {
-            yield* Effect.forkIn(Effect.andThen(Fiber.join(looking), announce), layerScope)
-          }
-        }
-        return yield* report
+      // The App Server already owns the connection. Share only an ongoing
+      // lookup and its one late notification, keeping credential reads fresh.
+      const begin = Effect.gen(function*() {
+        const fiber = yield* Effect.forkIn(Effect.interruptible(learnBackend), layerScope)
+        const ready = Fiber.join(fiber)
+        const notify = yield* Effect.cached(Effect.forkIn(Effect.andThen(ready, announce), layerScope))
+        return { fiber, ready, notify }
       })
+      const looking = yield* SynchronizedRef.make(Option.none<Effect.Success<typeof begin>>())
+      const lookup = SynchronizedRef.modifyEffect(looking, (existing) => {
+        if (Option.isSome(existing) && existing.value.fiber.pollUnsafe() === undefined) {
+          return Effect.succeed([existing.value, existing] as const)
+        }
+        return Effect.map(begin, (next) => [next, Option.some(next)] as const)
+      })
+
+      const checkBackend = Effect.gen(function*() {
+        if (Option.isNone(chosenBackend)) {
+          const pending = yield* lookup
+          const answered = yield* Effect.timeoutOption(pending.ready, LETTA_WAIT)
+          if (Option.isNone(answered)) yield* pending.notify
+        }
+      })
+      const current = Effect.andThen(checkBackend, report)
+
+      const restart = SynchronizedRef.updateEffect(looking, (existing) =>
+        Effect.gen(function*() {
+          if (Option.isSome(existing)) yield* Fiber.interrupt(existing.value.fiber)
+          yield* appServer.restart
+          yield* Ref.set(backendSeen, Option.none())
+          return Option.none()
+        }))
 
       /** Forgets a refusal and restarts the App Server, which read its login when it started. */
       const startOver = Effect.logInfo(
         "Restarting the Letta Code App Server so that it reads the Letta login again"
       ).pipe(
-        Effect.andThen(appServer.restart),
+        Effect.andThen(restart),
         Effect.andThen(Ref.set(observed, { _tag: "Nothing" })),
+        Effect.andThen(checkBackend),
         Effect.andThen(announce)
       )
 
