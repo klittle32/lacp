@@ -240,7 +240,9 @@ export class SessionIds extends Context.Service<SessionIds, {
           )
           return Option.none<Stored>()
         }
-        remember(stored.value)
+        // A second session can name this conversation. Its index, not whichever
+        // session file finished loading last, decides the listed alias.
+        records.set(sessionId, stored)
         return stored
       })
 
@@ -322,9 +324,17 @@ export class SessionIds extends Context.Service<SessionIds, {
       /** An index entry counts only while the session's record still names the conversation. */
       const sessionOf = Effect.fnUntraced(function*(conversationId: string) {
         const sessionId = yield* indexed(conversationId)
-        if (Option.isNone(sessionId)) return sessionId
-        const conversation = yield* conversationOf(sessionId.value)
-        return Option.contains(conversation, conversationId) ? sessionId : Option.none<string>()
+        if (Option.isSome(sessionId)) yield* load(sessionId.value)
+        // A write may have superseded either disk read. Validate against the
+        // current record before caching a reverse lookup.
+        const id = sessions.get(conversationId) ?? Option.getOrUndefined(sessionId)
+        if (id === undefined) return Option.none<string>()
+        const current = records.get(id)
+        if (current === undefined || !Option.exists(current, (record) => record.conversationId === conversationId)) {
+          return Option.none<string>()
+        }
+        sessions.set(conversationId, id)
+        return Option.some(id)
       })
 
       const listing = Effect.fn("SessionIds.listing")(function*(conversationId: string) {
@@ -333,9 +343,14 @@ export class SessionIds extends Context.Service<SessionIds, {
         if (dropped.has(conversationId)) return Option.none<SessionRecord>()
         const own = yield* load(conversationId)
         if (Option.exists(own, (record) => record.deletedAt !== undefined)) return Option.none<SessionRecord>()
-        const alias = yield* sessionOf(conversationId)
-        if (Option.isSome(alias)) return yield* load(alias.value)
-        return Option.some<SessionRecord>(Option.getOrElse(own, () => ({ sessionId: conversationId })))
+        yield* sessionOf(conversationId)
+        const latest = records.get(conversationId) ?? own
+        if (dropped.has(conversationId) || Option.exists(latest, (record) => record.deletedAt !== undefined)) {
+          return Option.none<SessionRecord>()
+        }
+        const alias = sessions.get(conversationId)
+        if (alias !== undefined) return records.get(alias) ?? Option.none<SessionRecord>()
+        return Option.some<SessionRecord>(Option.getOrElse(latest, () => ({ sessionId: conversationId })))
       })
 
       const isProvisional = (sessionId: string) => Str.startsWith(sessionId, PREFIX)

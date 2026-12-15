@@ -99,6 +99,19 @@ const pairFiles = (sessionId: string, conversationId: string) => ({
 
 describe("session records", () => {
   live(
+    "reading an older alias cannot replace the conversation's current index",
+    Effect.gen(function*() {
+      const dir = yield* home
+      yield* leave(dir, pairFiles("lacp-old", "conv"))
+      const ids = yield* store(dir)
+      yield* ids.record("lacp-new", "conv")
+      assert.deepStrictEqual(yield* ids.conversationOf("lacp-old"), Option.some("conv"))
+      assert.deepStrictEqual(yield* ids.sessionOf("conv"), Option.some("lacp-new"))
+      assert.strictEqual(Option.getOrThrow(yield* ids.listing("conv")).sessionId, "lacp-new")
+    })
+  )
+
+  live(
     "a delayed disk read cannot restore an obsolete conversation or reverse index",
     Effect.gen(function*() {
       const dir = yield* home
